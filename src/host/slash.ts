@@ -21,10 +21,11 @@ export class SlashCommandRegistry {
   private readonly commands = new Map<string, SlashCommand>()
 
   register(command: SlashCommand): Result<void> {
-    if (!/^[a-z][a-z0-9_-]*$/.test(command.name) || !command.description.trim())
-      return failure("命令需要小写英文名称和说明")
+    if (typeof command?.name !== "string" || !/^[a-z][a-z0-9_-]*$/.test(command.name) ||
+        typeof command.description !== "string" || !command.description.trim() || typeof command.run !== "function")
+      return failure("命令需要小写英文名称、说明和处理函数")
     if (this.commands.has(command.name)) return failure("命令已注册：" + command.name)
-    this.commands.set(command.name, { ...command })
+    this.commands.set(command.name, { name: command.name, description: command.description, run: command.run.bind(command) })
     return success(undefined)
   }
 

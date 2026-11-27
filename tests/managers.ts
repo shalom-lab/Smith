@@ -135,4 +135,45 @@ assert(seen.slice(4).map(event => event.phase).join(",") === "providers_changed,
 assert(seen.every(event => event.type === "status_change") &&
   ![key, ref, "private-", "example.invalid", "test-model"].some(value => JSON.stringify(seen).includes(value)),
   "sensitive config data escaped through host events")
+
+// Start from an older persisted catalog with no revisions and race an in-flight probe against another host.
+for (const action of ["remove", "replace", "recreate", "other", "create-delete"] as const) {
+  const store = new MemoryStorage()
+  if (action !== "create-delete") {
+    data(await store.set("smith:providers", { providers: [input], selection: { providerId: input.id, modelName: input.models[0] } }))
+  }
+  const bus = new EventBus()
+  let committed = 0
+  bus.subscribeStandard(() => { committed++ })
+  let began!: () => void, resume!: () => void
+  const started = new Promise<void>(resolve => { began = resolve })
+  const waiting = new Promise<void>(resolve => { resume = resolve })
+  const old = new ProviderManager(store, async () => success(key), async () => {
+    began()
+    await waiting
+    return success(undefined)
+  }, undefined, bus)
+  const peer = new ProviderManager(store, async () => success(key), async () => success(undefined))
+  const saving = old.saveAfterTest({ ...input, name: "slow" }, signal2)
+  await started
+  if (action === "remove" || action === "recreate") data(await peer.remove(input.id))
+  if (action === "recreate") data(await peer.saveAfterTest(input, signal2))
+  if (action === "replace") data(await peer.saveAfterTest({ ...input, name: "newer" }, signal2))
+  if (action === "other") data(await peer.saveAfterTest({ ...input, id: "another" }, signal2))
+  if (action === "create-delete") {
+    data(await peer.saveAfterTest(input, signal2))
+    data(await peer.remove(input.id))
+    const deleted = JSON.stringify(data(await store.get("smith:providers")))
+    data(await peer.remove(input.id))
+    data(await peer.remove("never-existed"))
+    assert(JSON.stringify(data(await store.get("smith:providers"))) === deleted,
+      "deleting an absent provider changed the revision or created a tombstone")
+  }
+  resume()
+  const outcome = await saving
+  assert(action === "other" ? outcome.ok && committed === 1 : !outcome.ok && outcome.code === 409 && committed === 0,
+    "a stale provider probe committed or confused an unrelated edit with a conflict")
+  const expectedName = { remove: undefined, replace: "newer", recreate: input.name, other: "slow", "create-delete": undefined }[action]
+  assert(data(await peer.get(input.id))?.name === expectedName, "stale probe changed the stored provider")
+}
 console.log("config, prompts and providers passed")

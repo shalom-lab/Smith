@@ -25,7 +25,7 @@ CLI 支持连续对话，也可以用 `npm run smith -- "你好，Smith"` 带入
 | 把系统预设用于当前会话 | `/preset apply 评审` |
 | 存一句常用提问，作为用户消息发送 | `/prompt save 总结 请用三点总结以上内容。`，再执行 `/prompt use 总结` |
 
-两类预设都支持 `list / show / save / edit / delete / default`。默认保存在用户目录下的 `.smith/presets.sqlite`。可通过 `SMITH_PRESETS_DB` 指定其他文件或 `:memory:`。
+两类预设都支持 `list / show / save / edit / rename / delete / default`。名称含空格时可用双引号，例如 `/prompt save "Code review" 请检查这次修改的回归风险。`。改名后仍保留原来的默认选择。预设默认保存在用户目录下的 `.smith/presets.sqlite`，可通过 `SMITH_PRESETS_DB` 指定其他文件或 `:memory:`。
 
 ## 接入大模型
 

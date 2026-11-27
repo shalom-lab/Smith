@@ -20,11 +20,18 @@ async function select(presets: PromptManager, ref: string): Promise<Result<Promp
   return matches.length ? success(matches[0]) : failure("预设不存在")
 }
 
+function presetReference(input: string, takesContent: boolean): Result<[string, string]> {
+  if (!input.startsWith('"')) return success(takesContent ? splitCommand(input) : [input, ""])
+  const quoted = /^"([^"]+)"(?:\s+([\s\S]*))?$/.exec(input)
+  if (!quoted || (!takesContent && quoted[2])) return failure("请检查预设名称的双引号和多余参数")
+  return success([quoted[1], quoted[2] ?? ""])
+}
+
 function presetCommand(name: "preset" | "prompt", presets: PromptManager,
   apply: (item: PromptTemplate, extra: string) => Promise<Result<SlashOutcome>>) {
   const system = name === "preset"
   const use = system ? "apply" : "use"
-  const usage = "/" + name + " list | show [名称或ID] | save 名称 正文 | edit 名称或ID 正文 | default 名称或ID | delete 名称或ID | " +
+  const usage = "/" + name + " list | show [名称或ID] | save 名称 正文 | edit 名称或ID 正文 | rename 名称或ID 新名称 | default 名称或ID | delete 名称或ID | " +
     use + " [名称或ID]" + (system ? "" : " [补充文本]")
   return {
     name, description: (system ? "系统预设 " : "快捷提示词 ") + usage,
@@ -37,22 +44,30 @@ function presetCommand(name: "preset" | "prompt", presets: PromptManager,
         if (!all.ok) return all
         return display(all.data.map(t => (t.isDefault ? "★ " : "  ") + t.name + "  " + t.id).join("\n") || "还没有预设")
       }
-      const [ref, content] = splitCommand(tail)
+      if (!["save", "show", "edit", "rename", "default", "delete", use].includes(action)) return failure(usage)
+      const writesText = ["save", "edit", "rename"].includes(action)
+      const parsed = presetReference(tail, writesText || (!system && action === use))
+      if (!parsed.ok) return parsed
+      const [ref, content] = parsed.data
+      if ((writesText && (!ref || !content)) || (["default", "delete"].includes(action) && !ref)) return failure(usage)
       if (action === "save") {
         const result = await presets.create({ name: ref, content })
         return result.ok ? display("已保存 " + result.data.name + "  " + result.data.id) : result
       }
-      if (!["show", "edit", "default", "delete", use].includes(action)) return failure(usage)
-      if (["edit", "default", "delete"].includes(action) && !ref) return failure(usage)
-      const item = await select(presets, action === "edit" || (!system && action === use) ? ref : tail)
+      const item = await select(presets, ref)
       if (!item.ok) return item
       if (action === "show") return display(item.data.name + "\n" + item.data.content)
       if (action === use) return apply(item.data, content)
       const id = item.data.id
-      if (action === "edit" && !content) return failure(usage)
       if (action === "edit") {
         const changed = await presets.update(id, { content })
         return changed.ok ? display("已更新 " + item.data.name) : changed
+      }
+      if (action === "rename") {
+        const next = presetReference(content, false)
+        if (!next.ok) return next
+        const changed = await presets.update(id, { name: next.data[0] })
+        return changed.ok ? display("已改名为 " + next.data[0]) : changed
       }
       if (action === "default") {
         const changed = await presets.setDefault(id)

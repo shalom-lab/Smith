@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { waitWithSignal } from "../core/abort.js"
 import { describe, failure, success, type Result } from "../core/result.js"
 import type { EventSink, EventOrigin } from "../core/events.js"
 import type { LLMAdapter, ToolCall, ModelBinding } from "../model/adapter.js"
@@ -74,7 +75,7 @@ export class AgentRuntime {
       if (tool.name === "spawn_agent") return delegation?.spawn
         ? [{ ...tool, description: tool.description + " Roles: " + delegation.roles.join(", ") }] : []
       return [tool]
-    })
+    }).map(tool => structuredClone(tool))
   }
 
   /** Builtins and entries advertised by the host scope; listing never expands the model's tools. */
@@ -85,6 +86,7 @@ export class AgentRuntime {
 
   async steer(text: string): Promise<Result<void>> {
     if (!text.trim()) return failure("补充输入不能为空")
+    if (this.options.abortSignal?.aborted) return failure("执行已停止")
     await this.inputReady
     const { sessions, sessionId } = this.options
     if (!sessions.inbox) return failure("会话仓库未配置输入收件箱")
@@ -95,6 +97,7 @@ export class AgentRuntime {
     return sessions.inbox.append(sessionId, text, taskId, async () => {
       const current = await sessions.load(sessionId)
       if (!current.ok) return current
+      if (this.options.abortSignal?.aborted) return failure("执行已停止")
       return current.data?.active && current.data.taskId === taskId ? success(undefined) : failure("该执行已结束")
     })
   }
@@ -103,7 +106,10 @@ export class AgentRuntime {
     if (!text.trim()) return failure("排队输入不能为空")
     const { sessions, sessionId } = this.options
     if (!sessions.inbox) return failure("会话仓库未配置输入收件箱")
-    const queued = await sessions.inbox.append(sessionId, text, null)
+    const { abortSignal } = this.options
+    if (abortSignal?.aborted) return failure("执行已停止")
+    const queued = await sessions.inbox.append(sessionId, text, null, abortSignal
+      ? async () => abortSignal.aborted ? failure("执行已停止") : success(undefined) : undefined)
     if (queued.ok) {
       if (this.current) this.wakeQueue = true
       else {
@@ -131,11 +137,14 @@ export class AgentRuntime {
     try {
       return await this.withController(controller, async () => {
         const signal = this.signalFor(controller)
+        let firstFailure: Result<void> | undefined
+        let failedReceipt: string | undefined
         while (!signal.aborted) {
           const loaded = await sessions.load(sessionId)
           if (!loaded.ok) return loaded
           const state = loaded.data
-          if (state?.pending || state?.approval) return success(undefined)
+          // A failed task must reach a durable idle checkpoint before another task starts.
+          if (state?.pending || state?.approval || (state?.active && firstFailure)) return firstFailure ?? success(undefined)
           const items = await sessions.inbox!.read(sessionId)
           if (!items.ok) return items
           // Holding the session lock proves no other writer is executing this snapshot.
@@ -145,8 +154,10 @@ export class AgentRuntime {
             const steering = items.data.some(item => item.taskId === state.taskId && !state.consumedInputIds?.includes(item.id))
             if (steering) {
               const resumed = await this.executeAction({ recoverSteering: true }, signal)
-              if (!resumed.ok) { this.event("error", resumed.msg); return resumed }
-              if (resumed.data.status !== "done") return success(undefined)
+              if (!resumed.ok) {
+                this.event("error", resumed.msg)
+                firstFailure = resumed
+              } else if (resumed.data.status !== "done") return success(undefined)
             } else {
               const closed = await this.persistInterruption(state)
               if (!closed.ok) return closed
@@ -155,10 +166,14 @@ export class AgentRuntime {
             continue
           }
           const next = items.data.find(item => item.taskId === null && !state?.consumedInputIds?.includes(item.id))
-          if (!next) return success(undefined)
+          // If the receipt was never committed, leave it in place for explicit recovery.
+          if (!next || next.id === failedReceipt) return firstFailure ?? success(undefined)
           const result = await this.executeAction({ input: next.text, receipt: next.id }, signal)
-          if (!result.ok) { this.event(signal.aborted ? "stopped" : "error", result.msg); return result }
-          if (result.data.status !== "done") return success(undefined)
+          if (!result.ok) {
+            this.event(signal.aborted ? "stopped" : "error", result.msg)
+            firstFailure ??= result
+            failedReceipt = next.id
+          } else if (result.data.status !== "done") return firstFailure ?? success(undefined)
         }
         return failure("执行已停止")
       })
@@ -602,20 +617,26 @@ export class AgentRuntime {
       if (state.rounds >= maxModelRequests) return failure("达到配置的模型请求上限")
       const visible = [...this.builtins(), ...tools.visible(state.expanded)]
       const selection = this.options.currentModel ? this.options.currentModel() : this.options.budget
-      if ("supportsTools" in selection && !selection.supportsTools) {
+      const supportsTools = !("supportsTools" in selection) || selection.supportsTools
+      if (!supportsTools) {
         this.event("model_capabilities", "当前模型支持对话，工具调用不可用")
       }
       const model = "adapter" in selection ? selection.adapter : this.options.model
       if (!model) return failure("模型未配置")
-      const request = await (this.options.buildContext ?? buildContext)(state.prompt, state.history, visible, selection, signal)
+      const request = await waitWithSignal(signal, () =>
+        (this.options.buildContext ?? buildContext)(state.prompt, structuredClone(state.history), visible, selection, signal))
       if (!request.ok) return request
       signal.throwIfAborted()
+      // Host callbacks receive a request to transform or serialize. Its mutable fields
+      // cannot change the capability decision for a reply already in flight.
+      const allowsToolReply = supportsTools && request.data.tools.length > 0
+      const modelRequest = request.data.model ? { ...request.data, model: { ...request.data.model } } : request.data
       this.event("context_ready", `第 ${state.rounds + 1} 轮，发送 ${request.data.messages.length} 条消息和 ${request.data.tools.length} 个工具定义`)
       this.event("model_start", "")
       let streaming = true
-      const rawReply = await model.generate(request.data, signal, text => {
+      const rawReply = await waitWithSignal(signal, () => model.generate(modelRequest, signal, text => {
         if (streaming && !signal.aborted) this.event("model_delta", text)
-      }).finally(() => { streaming = false })
+      })).finally(() => { streaming = false })
       signal.throwIfAborted()
       const reply = parseModelReply(rawReply, "LLMAdapter.generate")
       if (!reply.ok) return reply
@@ -623,7 +644,7 @@ export class AgentRuntime {
       if (reply.data.stopReason === "length") return failure("模型输出已截断，请缩短请求或增加输出预算")
       state.rounds++
       let calls = reply.data.calls ?? []
-      if (calls.length && !request.data.tools.length) return failure("当前模型不支持工具调用")
+      if (calls.length && !allowsToolReply) return failure("当前模型不支持工具调用")
       if (new Set(calls.map(call => call.id)).size !== calls.length) return failure("模型返回了重复调用 ID")
       if (calls.length) {
         const used = new Set(state.history.flatMap(row => row.role === "assistant" ? (row.calls ?? []).map(c => c.id) : []))

@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { z } from "zod"
 import { AgentRuntime, MemorySessions, ToolRegistry, STALE_APPROVAL, failure, registerMcpTools, success,
-  type LLMAdapter, type McpToolClient } from "../src/index.js"
+  type GuardedTool, type LLMAdapter, type McpToolClient } from "../src/index.js"
 
 const signal = new AbortController().signal
 const ask = { visibility: "resident", permission: "ask" } as const
@@ -133,7 +133,7 @@ test("MCP publishes the remote identity and uses a host-owned preview and condit
     async listTools() { return { tools: [spec] } },
     async callTool() { throw Error("approved execution should use the conditional host RPC") }
   }
-  const linked = await registerMcpTools(registry, "notes", client, signal, { guardFor: () => ({
+  const guard: GuardedTool<Record<string, unknown>, unknown> = {
     revision: "service-a-v1",
     async prepare() { return success({ preview: "Update note", preconditionToken: String(value) }) },
     async executeApproved(input, token) {
@@ -141,7 +141,8 @@ test("MCP publishes the remote identity and uses a host-owned preview and condit
       value += Number(input.amount)
       return success(value)
     }
-  }) })
+  }
+  const linked = await registerMcpTools(registry, "notes", client, signal, { guardFor: () => guard })
   assert.ok(linked.ok)
   const [name] = linked.data
   const info = registry.describe(name)
@@ -152,6 +153,8 @@ test("MCP publishes the remote identity and uses a host-owned preview and condit
   const args = { amount: 2 }
   const preview = await scope.prepare(name, args, [], signal)
   assert.ok(preview.ok)
+  // Reusing the host's configuration object for another connection cannot change this registration.
+  guard.executeApproved = async () => failure("different connection")
   assert.ok((await scope.executeApproved(name, args, preview.data.preconditionToken, [], signal)).ok)
   assert.equal(value, 3)
 })
@@ -172,4 +175,71 @@ test("MCP catalog budgets fail atomically", async () => {
     assert.equal(count, options.maxPages ? 1 : 2)
     assert.equal(registry.list().filter(tool => tool.source.kind === "mcp").length, 0)
   }
+})
+
+test("each runtime and model request gets isolated tool schemas", async () => {
+  const schema = { type: "object", properties: { item: { type: "string" } } }
+  const registry = new ToolRegistry()
+  assert.ok(registry.registerCatalog([{ name: "item", description: "item", inputSchema: schema,
+    handler: async () => success("ok") }]).ok)
+  schema.properties.item.type = "number"
+  const grants = new Map([["item", "resident" as const]])
+  for (let i = 0; i < 2; i++) {
+    const runtime = new AgentRuntime({ sessionId: "schema-" + i, systemPrompt: "test", sessions: new MemorySessions(),
+      model: { async generate(request) {
+        const item = request.tools.find(tool => tool.name === "item")!.inputSchema as typeof schema
+        assert.equal(item.properties.item.type, "string")
+        item.properties.item.type = "boolean"
+        const search = request.tools.find(tool => tool.name === "search_tools")!.inputSchema as { type: string }
+        assert.equal(search.type, "object")
+        search.type = "string"
+        return success({ role: "assistant", content: "done" })
+      } },
+      tools: registry.scope(grants), maxModelRequests: 1,
+      budget: { window: 10000, reserve: 50, count: () => 10 } })
+    const result = await runtime.run("inspect")
+    assert.ok(result.ok, result.msg)
+  }
+})
+
+test("stale disconnect retires only tools from that connection; observer failures do not interrupt cleanup", async () => {
+  const registry = new ToolRegistry({ emit() { throw new Error("unavailable observer") } })
+  const oldConnection = new AbortController(), newConnection = new AbortController()
+  const names = ["one", "two"]
+  const client: McpToolClient = {
+    async listTools() { return { tools: names.map(name => ({ name, inputSchema: { type: "object" } })) } },
+    async callTool() { return { content: [] } }
+  }
+  const old = await registerMcpTools(registry, "server", client, signal, { connectionSignal: oldConnection.signal })
+  assert.ok(old.ok, old.msg)
+  const [replaced, retired] = old.data
+  registry.unregister(replaced)
+  names.pop()
+  const discovery = new AbortController()
+  const fresh = await registerMcpTools(registry, "server", client, discovery.signal, { connectionSignal: newConnection.signal })
+  assert.ok(fresh.ok, fresh.msg)
+  discovery.abort()
+  oldConnection.abort()
+  const scope = registry.scope(new Map([[replaced, "resident"], [retired, "resident"]]))
+  assert.equal(scope.has(retired), false)
+  assert.ok((await scope.execute(replaced, {}, [], signal)).ok)
+  newConnection.abort()
+  assert.equal(scope.has(replaced), false)
+})
+
+test("closing a connection cancels pending discovery even if the transport ignores cancellation", { timeout: 3000 }, async () => {
+  const registry = new ToolRegistry()
+  const connection = new AbortController()
+  let started!: () => void, finish!: (page: unknown) => void
+  const listing = new Promise<void>(resolve => { started = resolve })
+  const page = new Promise<unknown>(resolve => { finish = resolve })
+  const result = registerMcpTools(registry, "slow", {
+    async listTools() { started(); return page },
+    async callTool() { throw Error("no tools") }
+  }, signal, { connectionSignal: connection.signal })
+  await listing
+  connection.abort()
+  assert.equal((await result).ok, false)
+  finish({ tools: [{ name: "late", inputSchema: { type: "object" } }] })
+  assert.equal(registry.describe("mcp__slow__late"), undefined)
 })

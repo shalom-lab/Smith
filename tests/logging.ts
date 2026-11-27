@@ -113,3 +113,52 @@ storage.failAt = ""
 value(await logs.retainPages(1))
 check(value(await storage.get("smith:logs:v1:page:0")) === null, "到期页已移除")
 check(value(await reopened.listPage({}, 0, 1)).entries[0].id === "remote-110", "旧游标从新保留边界继续")
+
+const updates = new EventBus()
+let calls = 0
+const received: string[] = []
+function render() {
+  calls++
+  // Bound the regression even when run against an older live-Set dispatcher.
+  if (calls < 3) {
+    unsubscribe()
+    unsubscribe = updates.subscribe(render)
+  }
+}
+let unsubscribe = updates.subscribe(render)
+updates.subscribe((event, standard) => {
+  event.detail = "changed by renderer"
+  standard.content = "changed by renderer"
+  standard.phase = "model_delta"
+})
+updates.subscribe((event, standard) => { received.push(event.detail, standard.content) })
+const messages: string[] = []
+attachLogger(updates, { log(_level, message) { messages.push(message) } })
+const notification = { type: "error" as const, sessionId: "s", detail: "Authorization: Bearer testcredential" }
+updates.emit(notification)
+check(calls === 1 && notification.detail === "Authorization: Bearer testcredential" &&
+  received.every(text => text === notification.detail) && messages.length === 1 && !messages[0].includes("testcredential"),
+  "订阅者重订阅或修改副本时影响了当前分发与诊断")
+updates.emit(notification)
+check(Number(calls) === 2, "新订阅从下一条事件开始")
+const replacedBus = new EventBus()
+let laterCalls = 0
+const later = () => { laterCalls++ }
+const replace = replacedBus.subscribe(() => {
+  replace()
+  oldSubscription()
+  replacedBus.subscribe(later)
+})
+const oldSubscription = replacedBus.subscribe(later)
+replacedBus.emit(notification)
+check(laterCalls === 0, "同一回调重新注册后不应收到先前已发出的事件")
+oldSubscription()
+replacedBus.emit(notification)
+check(Number(laterCalls) === 1, "过期的取消句柄不应移除新版订阅")
+let failures = 0
+const rejected = async () => { failures++; throw Error("failed to display diagnostic") }
+attachLogger(updates, { log() { throw Error("synchronous storage failure") } }, rejected)
+attachLogger(updates, { async log() { return failure("asynchronous storage failure") } }, rejected)
+updates.emit(notification)
+await new Promise(resolve => setTimeout(resolve, 0))
+check(failures === 2, "同步和异步日志失败应各通知一次，观察回调拒绝应被隔离")

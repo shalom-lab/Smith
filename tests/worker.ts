@@ -34,6 +34,29 @@ if (!isMainThread) {
   const runtime = smith.open({ sessionId: "same-id", systemPrompt: "测试", allowNetwork: false, allowDelete: false })
   bindWorkerAgent(port, runtime, smith.events)
 } else {
+  const { port1: port, port2: peer } = new MessageChannel()
+  const client = new WorkerAgentClient(port)
+  const done = { status: "done", text: "back online" }
+  const replies = new Map<string, unknown>([
+    ["bad-result", { ok: true, data: done }], ["missing-outcome", success(undefined)],
+    ["bad-question", success({ status: "waiting_user_reply", pending: { callId: "q", questions: [] } })],
+    ["bad-approval", success({ status: "waiting_approval", pending: { approvalId: "a" } })],
+    ["failure", failure("still waiting", 409)]
+  ])
+  peer.on("message", message => {
+    if (message.type !== "smith/command") return
+    const result = replies.get(message.command.input) ?? success(done)
+    peer.postMessage({ type: "smith/reply", id: message.id, result })
+  })
+  try {
+    const invalid = await Promise.all(["bad-result", "missing-outcome", "bad-question", "bad-approval"].map(text => client.run(text)))
+    check(invalid.every(result => !result.ok && result.data === null), "Worker 的损坏回复进入了成功路径")
+    check(!(await client.stop()).ok, "stop 错误接受了 run 的成功结果")
+    check((await client.run("failure")).code === 409, "Worker 业务错误码丢失")
+    const healthy = await client.run("valid")
+    check(healthy.ok && healthy.data.status === "done" && healthy.data.text === done.text, "损坏回复影响了后续命令")
+  } finally { client.close(); port.close(); peer.close() }
+
   function start(onEvent?: (event: AgentStandardEvent) => void) {
     const { port1, port2 } = new MessageChannel()
     const worker = new Worker(new URL(import.meta.url), { workerData: { port: port2 }, transferList: [port2] })

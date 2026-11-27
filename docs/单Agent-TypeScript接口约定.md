@@ -70,7 +70,7 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 
 - **检索与翻页**　`search_tools({query})` 兼容原有数组返回值。有更多结果时 `msg` 给出续页线索。显式传入 `limit` 或 `cursor` 返回 `{items, hasMore, nextCursor?}`，用同一个查询继续。注册表默认每页 8 项，最多 32 项。
 - **批准写入**　只读 `prepare` 产生预览和目标版本。注册表将目标版本与工具来源、注册身份和修订绑定，再持久化待审批项。宿主可声明稳定的 `revision` 以便重启后验证同一实现，行为改变时应更换修订。热替换、版本不匹配或缺少跨重启身份证据都需重新预览。实际写入由工具原子比较目标版本，变化时返回 `STALE_APPROVAL`。[工具注册表](../src/tools/registry.ts)
-- **MCP 接入**　`McpCatalogOptions.guardFor(remoteName)` 由可信宿主提供远程写操作的预览和条件提交。宿主可通过 `supportsApproval` 判断能否开放逐次审批。目录有 `maxPages/maxTools` 上限，默认 64 页、1024 项，超限返回失败。[MCP 接口](../src/tools/mcp.ts)
+- **MCP 接入**　`McpCatalogOptions.guardFor(remoteName)` 由可信宿主提供远程写操作的预览和条件提交。宿主可通过 `supportsApproval` 判断能否开放逐次审批。目录上限 `maxPages/maxTools` 默认为 64 页、1024 项。第四个参数 `signal` 管理本次目录发现，宿主可另传 `options.connectionSignal` 并在该连接关闭时取消它，让 Smith 移除这条连接仍持有的工具。每次重连使用新的信号。[MCP 接口](../src/tools/mcp.ts)
 
 ## 宿主斜杠命令
 
@@ -89,13 +89,13 @@ export function submitAnswers(runtime: AgentRuntime, callId: string, answers: An
 - `run(input)` 启动一次执行。`send(input)` 是 UI 的普通发送入口，忙时返回 `{status: "steered"}`。旧快照标为运行中时，通过共享会话锁区分正在执行和已经中断的任务，保持待答、待批状态。`SessionOwnership.tryRunExclusive?` 可无等待地判断当前锁能否取得。`queue(input)` 将新任务持久化，`runQueued()` 取得执行权后处理遗留状态及队列。
 - `ask_user` 接受一组题目。文本答案为 `{questionId, text}`，选择答案为 `{questionId, optionIds, otherText?}`。人类回答和角色回答共用结构及选项校验，未填写的可选字段在保存前移除。单选自填可替代已有选项，多选自填可补充选项。问题用 callId 恢复，每题按 questionId 核对。
 - `Outcome` 区分 `done`、`waiting_user_reply` 和 `waiting_approval`。提交答案调用 `resume`，审批用 `approve/deny`。保存待办后才发布等待事件。
-- `stop()` 停止当前执行，保留正式历史和已接收的输入。排队任务使用新的运行信号。宿主传入的外部 `abortSignal` 取消该实例的后续工作。
+- `stop()` 会结束对上下文构造器和模型回复的等待，保留正式历史和已接收的输入。排队任务使用新的运行信号。`runQueued()` 遇到已持久化并结束的失败任务时继续后续独立任务，并向调用方返回首个错误。存储拒绝记下输入时，原项留下待恢复。宿主传入的外部 `abortSignal` 取消该实例的后续工作，包括新的补充和排队输入。
 - Runtime 在向 handler 派发前保存 `operationId` 与调用快照。中断后通过 `checkOperation(id)` 只读核实。`completed` 回填历史，`not_completed` 与 `unknown` 保留记录供用户决定。`retryOperation(id)` 显式发起一次新调用，保留旧操作的核实入口，并关联重试调用和实际派发 ID。等待重试审批时若原操作已核实完成，旧预览失效。[恢复回归](../tests/interaction.ts)
 
 ## 事件、日志与多 Agent 扩展
 
-标准事件有 `agentId`、`traceId`、可选 `subTraceId/sessionId/callId`、`type/phase/content/isInnerThought/timestamp`。EventBus 隔离同步异常和异步订阅者拒绝，UI 可消费实时文本。诊断订阅跳过 `model_delta`，`done` 和 `tool_progress` 仅记录阶段名，其他日志按规则脱敏。`StoredLogs.listPage(filter?, cursor?, limit?)` 通过绝对游标分页，`retainPages(n)` 显式保留最近 n 个存储页，每页 128 条。全量读写接口继续可用。[标准事件](../src/core/events.ts) · [日志](../src/logging/logger.ts)
+标准事件有 `agentId`、`traceId`、可选 `subTraceId/sessionId/callId`、`type/phase/content/isInnerThought/timestamp`。EventBus 给各订阅者独立的事件副本，隔离同步异常和异步拒绝。分发期间新注册的监听器从下一条事件起接收通知，取消句柄只对原注册生效。UI 可消费实时文本。诊断订阅跳过 `model_delta`，`done` 和 `tool_progress` 仅记录阶段名，交给宿主日志器的其他消息按规则脱敏。`StoredLogs.listPage(filter?, cursor?, limit?)` 通过绝对游标分页，`retainPages(n)` 显式保留最近 n 个存储页，每页 128 条。[标准事件](../src/core/events.ts) · [日志](../src/logging/logger.ts)
 
-`bindWorkerAgent(port, runtime, events?)` 在 Worker 内绑定已组装的单会话实例。宿主通过 `new WorkerAgentClient(port)` 发送 run、resume、approve、deny 或 stop，请求和事件经 MessagePort 传递。线程内的工具白名单和模型由宿主初始化代码决定。[Worker 宿主](../src/host/worker.ts)
+`bindWorkerAgent(port, runtime, events?)` 在 Worker 内绑定已组装的单会话实例。宿主通过 `new WorkerAgentClient(port)` 发送 run、resume、approve、deny 或 stop，请求和事件经 MessagePort 传递。客户端按发出的命令校验返回值，待答和审批状态复用会话快照的结构约束。破损回复使对应请求失败，端口仍可处理后续请求。线程内的工具白名单和模型由宿主初始化代码决定。[Worker 宿主](../src/host/worker.ts)
 
 `Orchestrator(smith, { roles, concurrency, maxQueued?, maxDepth?, handleWaiting? })` 按宿主角色表构造子实例。为父实例注入 `delegation: orchestrator.delegation(parentGrants, roleNames)` 后开放 `spawn_agent`。每个子实例分配新 sessionId 和 subTraceId，共享根 traceId、工具目录和底层服务。授权取父实例当前权限与角色允许范围的交集。默认叶角色关闭追问和再次委派。父模型可提交单项任务或 `tasks` 数组。顶层等待队列默认上限 64，满时返回 429。角色互答使用 `ask_user.responder`，可用 `context` 显式附加最多 4000 个字符的背景，按序讨论使用 `discuss`。[编排实现](../src/orchestration/orchestrator.ts) · [多角色验收](../tests/orchestration.ts)

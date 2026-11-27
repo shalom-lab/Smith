@@ -25,15 +25,27 @@ test("slash commands dispatch locally, keep literal input and report registratio
   assert.equal((await registry.dispatch("/broken")).msg, "handler failed")
   registry.register({ ...command, name: "invalid", run: () => null } as unknown as SlashCommand)
   assert.equal((await registry.dispatch("/invalid")).ok, false)
+  class HostCommand {
+    name = "hello"
+    description = "显示问候"
+    #greeting = "你好"
+    run() { return success({ kind: "display" as const, text: this.#greeting }) }
+  }
+  assert.ok(registry.register(new HostCommand()).ok)
+  assert.deepEqual((await registry.dispatch("/hello")).data, { kind: "display", text: "你好" })
 })
 
 /** A preload in the child captures the actual adapter's outgoing messages without opening a socket. */
 function installModelStub() {
   let requests = 0
   globalThis.fetch = async (_url, init) => {
-    console.log("REQUEST " + JSON.stringify(JSON.parse(String(init?.body)).messages))
-    const delta = { content: "reply-" + ++requests }
-    const chunk = { choices: [{ index: 0, delta, finish_reason: "stop" }] }
+    const messages = JSON.parse(String(init?.body)).messages
+    console.log("REQUEST " + JSON.stringify(messages))
+    const ask = messages.at(-1)?.content === "ask for a command"
+    const delta = ask ? { tool_calls: [{ index: 0, id: "q", type: "function", function: {
+      name: "ask_user", arguments: JSON.stringify({ questions: [{ id: "cmd", kind: "text", prompt: "输入一条命令" }] })
+    } }] } : { content: "reply-" + ++requests }
+    const chunk = { choices: [{ index: 0, delta, finish_reason: ask ? "tool_calls" : "stop" }] }
     return new Response("data: " + JSON.stringify(chunk) + "\n\ndata: [DONE]\n\n", {
       headers: { "Content-Type": "text/event-stream" }
     })
@@ -85,9 +97,28 @@ test("a pending question or approval can end the chat normally", async () => {
   assert.doesNotMatch(duringApproval, /已写入本次运行的笔记本/)
 })
 
+test("a literal exit command can be submitted as the answer to a model question", async () => {
+  const output = await runChat(["ask for a command"], "//exit\n/exit\n", true, true)
+  const last = output.split(/\r?\n/).filter(line => line.startsWith("REQUEST ")).at(-1)!
+  const answer = JSON.parse(last.slice(8)).at(-1)
+  assert.equal(answer.role, "tool")
+  assert.deepEqual(JSON.parse(answer.content).data, [{ questionId: "cmd", text: "/exit" }])
+})
+
 test("a failed slash command exits with an error for scripted input", async () => {
   await assert.rejects(runChat(["/prompt use missing-template"], "", true),
     (error: NodeJS.ErrnoException) => Number(error.code) === 1 && error.message.includes("预设不存在"))
+})
+
+test("a preset with spaces can be edited, renamed and sent under its original default selection", async () => {
+  const output = await runChat([], ['/prompt save "Review code" first', '/prompt default "Review code"',
+    '/prompt edit "Review code" updated', '/prompt rename "Review code" "Code review"', '/prompt use',
+    '/prompt use "Code review" with extra', '/prompt delete "Code review"', "/prompt list", "/exit"].join("\n"),
+    true, true)
+  const messages = output.split(/\r?\n/).filter(line => line.startsWith("REQUEST "))
+    .map(line => JSON.parse(line.slice(8)).at(-1))
+  assert.deepEqual(messages, [{ role: "user", content: "updated" }, { role: "user", content: "updated\nwith extra" }])
+  assert.match(output, /还没有预设/)
 })
 
 test("saved slash presets survive restart, preserve the current system snapshot and expand once as user input", async () => {
@@ -110,5 +141,23 @@ test("saved slash presets survive restart, preserve the current system snapshot 
     const second = messages(await runChat([], "/prompt use\n//literal\n/prompt edit review revised\n/prompt use review\n/prompt delete review\n/exit\n", true, true, file))
     assert.equal(second[0][0].content, "Review carefully.")
     assert.deepEqual(second.map(turn => turn.at(-1)?.content), ["/exit", "/literal", "revised"])
+  } finally { await rm(folder, { recursive: true, force: true }) }
+})
+
+test("concurrent CLI processes keep every preset and exactly one default", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "smith-cli-concurrent-"))
+  const file = join(folder, "presets.sqlite")
+  const names = ["alpha", "bravo", "charlie", "delta"]
+  try {
+    await Promise.all(names.map(name => runChat([], [
+      "/prompt save " + name + " saved-" + name, "/prompt default " + name, "/exit"
+    ].join("\n"), true, false, file)))
+    const listing = await runChat([], "/prompt list\n/prompt use\n/exit\n", true, true, file)
+    const rows = [...listing.matchAll(/^(★ |  )(\w+)  [a-f\d-]+$/gm)]
+    assert.deepEqual(rows.map(row => row[2]).sort(), names)
+    const defaults = rows.filter(row => row[1] === "★ ")
+    assert.equal(defaults.length, 1)
+    const request = listing.split(/\r?\n/).find(line => line.startsWith("REQUEST "))!
+    assert.equal(JSON.parse(request.slice(8)).at(-1).content, "saved-" + defaults[0][2])
   } finally { await rm(folder, { recursive: true, force: true }) }
 })

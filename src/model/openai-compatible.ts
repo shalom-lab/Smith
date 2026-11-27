@@ -123,41 +123,58 @@ class Completion {
   }
 }
 
-async function readStream(response: Response, signal: AbortSignal, output: Completion, onText?: (text: string) => void) {
+async function* responseChunks(response: Response, signal: AbortSignal) {
   if (!response.body) throw new ModelResponseError("缺少响应流")
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   const cancel = () => { void reader.cancel().catch(() => {}) }
   signal.addEventListener("abort", cancel, { once: true })
-  let pending = ""
-  let data: string[] = []
   try {
     while (true) {
       signal.throwIfAborted()
       const { done, value } = await reader.read()
       signal.throwIfAborted()
-      pending += decoder.decode(value, { stream: !done })
-      let separator: RegExpExecArray | null
-      while ((separator = /\r\n|\n|\r/.exec(pending))) {
-        if (!done && separator[0] === "\r" && separator.index === pending.length - 1) break
-        const line = pending.slice(0, separator.index)
-        pending = pending.slice(separator.index + separator[0].length)
-        if (line === "data" || line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""))
-        if (line || !data.length) continue
-        const event = data.join("\n")
-        data = []
-        if (event === "[DONE]") return
-        output.append(JSON.parse(event), true, onText)
-      }
-      if (done) {
-        if (pending || data.length) throw new ModelResponseError("模型响应流被截断")
-        return
-      }
+      yield { text: decoder.decode(value, { stream: !done }), done }
+      if (done) return
     }
   } finally {
     signal.removeEventListener("abort", cancel)
     cancel()
     reader.releaseLock()
+  }
+}
+
+async function readCompletion(response: Response, signal: AbortSignal, stream: boolean, output: Completion,
+  onText?: (text: string) => void) {
+  const chunks = responseChunks(response, signal)
+  if (!stream) {
+    const parts: string[] = []
+    for await (const { text } of chunks) parts.push(text)
+    output.append(JSON.parse(parts.join("")), false, onText)
+    return
+  }
+  let pending = ""
+  let data: string[] = []
+  const newline = /\r\n|\n|\r/g
+  for await (const { text, done } of chunks) {
+    // Only the trailing CR can combine with the next chunk's first byte.
+    newline.lastIndex = pending.endsWith("\r") ? pending.length - 1 : pending.length
+    pending += text
+    let start = 0
+    let separator: RegExpExecArray | null
+    while ((separator = newline.exec(pending))) {
+      if (!done && separator[0] === "\r" && newline.lastIndex === pending.length) break
+      const line = pending.slice(start, separator.index)
+      start = newline.lastIndex
+      if (line === "data" || line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""))
+      if (line || !data.length) continue
+      const event = data.join("\n")
+      data = []
+      if (event === "[DONE]") return
+      output.append(JSON.parse(event), true, onText)
+    }
+    pending = pending.slice(start)
+    if (done && (pending || data.length)) throw new ModelResponseError("模型响应流被截断")
   }
 }
 
@@ -199,19 +216,24 @@ export class OpenAICompatibleAdapter implements LLMAdapter {
         })) : undefined
       })
       phase = "fetch"
-      const response = await (this.options.fetch ?? globalThis.fetch)(url, { method: "POST", signal, headers, body })
+      const response = await waitWithSignal(signal, async () => {
+        const received = await (this.options.fetch ?? globalThis.fetch)(url, { method: "POST", signal, headers, body })
+        if (signal.aborted) {
+          void received.body?.cancel().catch(() => {})
+          signal.throwIfAborted()
+        }
+        return received
+      })
       phase = "response"
       if (!response.ok) {
         void response.body?.cancel().catch(() => {})
         return failure("模型服务返回 HTTP " + response.status, response.status)
       }
       const output = new Completion()
-      if (stream) await readStream(response, signal, output, onTextDelta)
-      else {
-        const payload: unknown = await response.json()
-        signal.throwIfAborted()
-        output.append(payload, false, onTextDelta)
-      }
+      const mediaType = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase()
+      const useStream = mediaType === "text/event-stream" ||
+        (stream && mediaType !== "application/json" && !mediaType?.endsWith("+json"))
+      await readCompletion(response, signal, useStream, output, onTextDelta)
       signal.throwIfAborted()
       return output.finish()
     } catch (error) {

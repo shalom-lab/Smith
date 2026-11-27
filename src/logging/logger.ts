@@ -222,7 +222,7 @@ export class DiagnosticLogger implements Logger {
 
 /** A diagnostic subscriber observes events without interrupting their producers. */
 export function attachLogger(bus: Pick<EventBus, "subscribe">, logger: Logger,
-  onFailure?: (message: string) => void): () => void {
+  onFailure?: (message: string) => unknown): () => void {
   return bus.subscribe((event, standard) => {
     const { agentId, sessionId, traceId, subTraceId, callId, timestamp, phase, type, content } = standard
     // A token stream may split credentials across arbitrary boundaries. The bus still serves
@@ -232,12 +232,12 @@ export function attachLogger(bus: Pick<EventBus, "subscribe">, logger: Logger,
     const level = type === "error" || failedTool ? "error" : "info"
     const data: JsonValue = event.type === "tool_result" ? { phase, type, code: event.code } : { phase, type }
     try {
-      const message = eventMessage(phase, content)
+      const message = redactText(eventMessage(phase, content))
       const result = logger.log(level, message, { agentId, sessionId, traceId, subTraceId, callId, timestamp, data })
-      if (result) void result.then(
-        logged => { if (!logged.ok) onFailure?.(logged.msg) },
+      if (result) return result.then(
+        logged => { if (!logged.ok) return onFailure?.(logged.msg) },
         error => onFailure?.(describe(error))
-      ).catch(() => { /* The host's diagnostic callback is also an observer. */ })
-    } catch (error) { onFailure?.(describe(error)) }
+      )
+    } catch (error) { return onFailure?.(describe(error)) }
   })
 }

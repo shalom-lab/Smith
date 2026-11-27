@@ -62,7 +62,7 @@ interface Entry extends ToolSpec {
   guard?: GuardedTool<unknown, unknown>
   checkOutcome?: OutcomeCheck
 }
-type InstalledTool = Entry & { registrationId: string; revision?: string }
+type InstalledTool = Entry & { registrationId: string; revision?: string; connection?: AbortSignal }
 type CatalogEntry = ToolSpec & Pick<Entry, "capabilities" | "source" | "guard"> & { handler: Handler<unknown, unknown> }
 
 function guardedExecution(name: string, guard: GuardedTool<unknown, unknown>): Entry["execute"] {
@@ -109,7 +109,16 @@ function targetToken(tool: InstalledTool, registryId: string, token: string): st
 export class ToolRegistry {
   private readonly entries = new Map<string, InstalledTool>()
   private readonly id = crypto.randomUUID()
+  private readonly connections = new WeakSet<AbortSignal>()
   constructor(private readonly events?: EventSink) {}
+
+  private announce(type: "tool_registered" | "tool_unregistered", name: string) {
+    try {
+      const pending: unknown = this.events?.emit({ type, detail: name })
+      if (pending) void Promise.resolve(pending).catch(() => {})
+    }
+    catch { /* A notification cannot change the outcome of a committed registry mutation. */ }
+  }
 
   /** Host inventory, including conditional runtime builtins. Model visibility is decided by the scope. */
   list(): ToolInfo[] {
@@ -172,16 +181,19 @@ export class ToolRegistry {
   }
 
   /** Install a host-validated external catalog as one operation. */
-  registerCatalog(entries: ReadonlyArray<CatalogEntry>): Result<void> {
-    return this.add(entries.map(({ handler, guard, ...spec }) => {
-      const installedGuard = guard && { revision: guard.revision,
-        prepare: guard.prepare.bind(guard), executeApproved: guard.executeApproved.bind(guard) }
-      const direct: Entry["execute"] = (args, signal, progress, stillAllowed, context) => {
-        signal.throwIfAborted()
-        return stillAllowed() ? handler(args, signal, progress, context) : Promise.resolve(failure("工具授权已变更"))
-      }
-      return { ...spec, guard: installedGuard, execute: installedGuard ? guardedExecution(spec.name, installedGuard) : direct }
-    }))
+  registerCatalog(entries: ReadonlyArray<CatalogEntry>, connection?: AbortSignal): Result<void> {
+    try {
+      const tools = entries.map(({ handler, guard, ...spec }) => {
+        const installedGuard = guard && { revision: guard.revision,
+          prepare: guard.prepare.bind(guard), executeApproved: guard.executeApproved.bind(guard) }
+        const direct: Entry["execute"] = (args, signal, progress, stillAllowed, context) => {
+          signal.throwIfAborted()
+          return stillAllowed() ? handler(args, signal, progress, context) : Promise.resolve(failure("工具授权已变更"))
+        }
+        return { ...spec, guard: installedGuard, execute: installedGuard ? guardedExecution(spec.name, installedGuard) : direct }
+      })
+      return this.add(tools, connection)
+    } catch (error) { return failure(describe(error)) }
   }
 
   registerOutcomeCheck(name: string, check: OutcomeCheck): Result<void> {
@@ -193,22 +205,35 @@ export class ToolRegistry {
 
   unregister(name: string): Result<void> {
     if (!this.entries.delete(name)) return failure("工具尚未注册")
-    this.events?.emit({ type: "tool_unregistered", detail: name })
+    this.announce("tool_unregistered", name)
     return success(undefined)
   }
 
-  private add(entries: Entry[]): Result<void> {
+  private add(entries: Entry[], connection?: AbortSignal): Result<void> {
+    if (connection?.aborted) return failure("工具目录连接已关闭")
     const names = new Set<string>([...builtinSpecs.map(tool => tool.name), ...this.entries.keys()])
+    const installed: InstalledTool[] = []
     for (const entry of entries) {
       if (names.has(entry.name)) return failure("工具名称重复或已保留：" + entry.name)
       const revision = entry.guard?.revision
       if (revision !== undefined && (typeof revision !== "string" || !revision.trim())) return failure("工具修订标识无效：" + entry.name)
       names.add(entry.name)
+      installed.push({ ...entry, inputSchema: structuredClone(entry.inputSchema),
+        source: entry.source && { ...entry.source }, capabilities: entry.capabilities?.slice(),
+        registrationId: crypto.randomUUID(), revision, connection })
     }
-    for (const entry of entries) this.entries.set(entry.name, { ...entry,
-      source: entry.source && { ...entry.source }, capabilities: entry.capabilities?.slice(),
-      registrationId: crypto.randomUUID(), revision: entry.guard?.revision })
-    for (const entry of entries) this.events?.emit({ type: "tool_registered", detail: entry.name })
+    if (connection && !this.connections.has(connection)) {
+      this.connections.add(connection)
+      connection.addEventListener("abort", () => {
+        const expired = [...this.entries.values()].filter(tool => tool.connection === connection)
+        for (const tool of expired) this.entries.delete(tool.name)
+        for (const tool of expired) this.announce("tool_unregistered", tool.name)
+      }, { once: true })
+    }
+    for (const entry of installed) this.entries.set(entry.name, entry)
+    for (const entry of installed) {
+      if (this.entries.get(entry.name) === entry) this.announce("tool_registered", entry.name)
+    }
     return success(undefined)
   }
 
@@ -228,7 +253,8 @@ export class ToolRegistry {
     }
     const isVisible = (name: string, expanded: readonly string[]) => permission(name) !== "deny" &&
       (visibility(name) === "resident" || (visibility(name) === "discoverable" && expanded.includes(name)))
-    const spec = ({ name, description, inputSchema }: Entry): ToolSpec => ({ name, description, inputSchema })
+    const spec = ({ name, description, inputSchema }: Entry): ToolSpec =>
+      ({ name, description, inputSchema: structuredClone(inputSchema) })
     async function dispatch(name: string, args: unknown, expanded: readonly string[], signal: AbortSignal,
       progress: Progress, operationId: string, path: readonly string[], parentAllowed: () => boolean,
       approvedToken?: string, execution?: ExecutionScope): Promise<Result<unknown>> {

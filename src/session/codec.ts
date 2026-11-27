@@ -18,6 +18,10 @@ export const storedMessageSchema = z.discriminatedUnion("role", [
   assistantMessageSchema,
   z.object({ role: z.literal("tool"), callId: z.string(), result: toolResult })
 ])
+export const pendingQuestionSchema = askSchema.extend({ callId: z.string() })
+export const pendingApprovalSchema = z.object({
+  approvalId: z.string(), call: toolCall, preview: z.string(), preconditionToken: z.string()
+})
 const session = z.object({
   taskId: z.string().optional(),
   consumedInputIds: z.array(z.string()).optional(),
@@ -30,9 +34,8 @@ const session = z.object({
   updatedAt: z.number().optional(),
   messageIds: z.array(z.string().min(1)).optional(),
   expanded: z.array(z.string()),
-  pending: askSchema.extend({ callId: z.string() }).nullable(),
-  approval: z.object({ approvalId: z.string(), call: toolCall, preview: z.string(),
-    preconditionToken: z.string() }).nullish(),
+  pending: pendingQuestionSchema.nullable(),
+  approval: pendingApprovalSchema.nullish(),
   denied: z.array(z.string()).optional(),
   inFlight: toolCall.nullish(),
   remaining: z.array(toolCall),

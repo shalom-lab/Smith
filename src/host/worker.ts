@@ -1,7 +1,9 @@
 import { z } from "zod"
 import type { AgentStandardEvent, EventBus } from "../core/events.js"
 import { describe, failure, type Result } from "../core/result.js"
+import { createResultParser } from "../core/result-schema.js"
 import type { AgentRuntime, Outcome } from "../runtime/agent.js"
+import { pendingApprovalSchema, pendingQuestionSchema } from "../session/codec.js"
 import type { Answer } from "../tools/questions.js"
 
 /** Browser Worker, dedicated worker global scope, or a Web/Node MessagePort. */
@@ -20,6 +22,12 @@ const command = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("stop") })
 ])
 type Command = z.infer<typeof command>
+const parseOutcome = createResultParser(z.discriminatedUnion("status", [
+  z.object({ status: z.literal("done"), text: z.string() }),
+  z.object({ status: z.literal("waiting_user_reply"), pending: pendingQuestionSchema }),
+  z.object({ status: z.literal("waiting_approval"), pending: pendingApprovalSchema })
+]) satisfies z.ZodType<Outcome>)
+const parseStopped = createResultParser(z.void())
 type Response = { type: "smith/reply"; id: string; result: Result<Outcome | void> }
   | { type: "smith/event"; event: AgentStandardEvent } | { type: "smith/disconnected" }
 
@@ -76,7 +84,7 @@ export function bindWorkerAgent(port: WorkerPort, runtime: AgentRuntime, events?
 
 export class WorkerAgentClient {
   private closed = false
-  private readonly pending = new Map<string, (reply: Result<Outcome | void>) => void>()
+  private readonly pending = new Map<string, (raw: unknown) => void>()
   private readonly detach: () => void
 
   constructor(private readonly port: WorkerPort, onEvent?: (event: AgentStandardEvent) => unknown) {
@@ -107,8 +115,9 @@ export class WorkerAgentClient {
   private request(command: Command): Promise<Result<Outcome | void>> {
     if (this.closed) return Promise.resolve(failure("Worker 连接已关闭"))
     const id = crypto.randomUUID()
+    const parse = command.action === "stop" ? parseStopped : parseOutcome
     return new Promise(resolve => {
-      this.pending.set(id, resolve)
+      this.pending.set(id, raw => resolve(parse(raw, "Worker." + command.action)))
       try { this.port.postMessage({ type: "smith/command", id, command }) }
       catch (error) { this.pending.delete(id); resolve(failure(describe(error))) }
     })

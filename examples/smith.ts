@@ -184,6 +184,7 @@ async function main() {
     const readAnswer = async (prompt: string) => {
       const answer = await read(prompt)
       if (answer.trim() === "/exit") throw endOfChat
+      if (answer.trim() === "//exit") return answer.replace("//exit", "/exit")
       return answer
     }
     console.log("Smith · " + binding.model.modelName)

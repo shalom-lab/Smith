@@ -1,4 +1,8 @@
 import { OpenAICompatibleAdapter } from "../src/model/openai-compatible.js"
+import assert from "node:assert/strict"
+import test from "node:test"
+import { createServer } from "node:http"
+import { once } from "node:events"
 import { success } from "../src/core/result.js"
 import type { ModelRequest } from "../src/model/adapter.js"
 
@@ -118,3 +122,60 @@ cyclic.cause = cyclic
 const generic = await transportFailure(cyclic)
 check(!generic.ok && generic.msg.includes("网络") && !generic.msg.includes("private"), "未知传输错误需要安全提示")
 console.log("通过：兼容模型协议、文本与工具增量、截断、异常和取消。")
+
+test("native HTTP transport reads the provider's JSON response to a streaming request", { timeout: 5000 }, async () => {
+  let requestedStream: unknown
+  const server = createServer(async (req, res) => {
+    let body = ""
+    for await (const chunk of req) body += chunk
+    requestedStream = JSON.parse(body).stream
+    res.setHeader("content-type", "application/json; charset=utf-8")
+    res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "整条回复" }, finish_reason: "stop" }] }))
+  })
+  server.listen(0, "127.0.0.1")
+  try {
+    await once(server, "listening")
+    const address = server.address()
+    assert.ok(address && typeof address !== "string")
+    const adapter = new OpenAICompatibleAdapter({ baseUrl: "http://127.0.0.1:" + address.port, timeoutMs: 3000 })
+    const deltas: string[] = []
+    const result = await adapter.generate(request, signal, value => deltas.push(value))
+    assert.ok(result.ok, result.msg)
+    assert.equal(requestedStream, true)
+    assert.equal(result.data.content, "整条回复")
+    assert.deepEqual(deltas, ["整条回复"])
+  } finally {
+    server.closeAllConnections()
+    await new Promise<void>(resolve => server.close(() => resolve()))
+  }
+})
+
+test("cancel settles an uncooperative transport and discards its late response", { timeout: 3000 }, async () => {
+  let start!: () => void
+  let release!: (res: Response) => void
+  let discard!: () => void
+  const began = new Promise<void>(resolve => { start = resolve })
+  const discarded = new Promise<void>(resolve => { discard = resolve })
+  const network = new Promise<Response>(resolve => { release = resolve })
+  const ctrl = new AbortController()
+  const adapter = new OpenAICompatibleAdapter({ ...options, fetch() { start(); return network } })
+  const reply = adapter.generate(request, ctrl.signal)
+  await began
+  ctrl.abort()
+  assert.match((await reply).msg, /取消/)
+  release(new Response(new ReadableStream({ cancel: discard })))
+  await discarded
+})
+
+test("cancel releases a stalled JSON response body before it completes", { timeout: 3000 }, async () => {
+  let start!: () => void
+  const began = new Promise<void>(resolve => { start = resolve })
+  let discarded = false
+  const ctrl = new AbortController()
+  const body = new ReadableStream<Uint8Array>({ pull() { start() }, cancel() { discarded = true } }, { highWaterMark: 0 })
+  const pending = stub(new Response(body)).generate(request, ctrl.signal)
+  await began
+  ctrl.abort()
+  assert.match((await pending).msg, /取消/)
+  assert.equal(discarded, true)
+})

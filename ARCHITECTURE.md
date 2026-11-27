@@ -56,6 +56,8 @@ export function createSmith(
 
 普通文本直接进入会话。输入 `//help` 可以将字面量 `/help` 发给模型。模板展开后只发送一次，正文中的斜杠不会再次触发命令。未知命令向用户报告。等待回答或审批时，CLI 专门读取答案或批准选择。[命令协议](src/host/slash.ts) · [CLI 路由](examples/cli-commands.ts)
 
+Provider 测连与持久化分两步进行。保存前会再次核对同一个 Provider 的修订。在测连期间，若另一宿主已修改或删除了这项配置，保存返回 `409`，界面可以重新读取并展示当前配置。[配置管理](src/config/providers.ts)
+
 ## 一条消息如何跑完
 
 以离线演示中输入 `Smith` 为例，一次任务会依次经历选择统计方式、执行统计、批准写笔记和返回结果。用户在中途回答问题时，仍在同一次任务中。[可运行的 CLI 场景](tests/cli-chat.ts)
@@ -83,6 +85,8 @@ NODE_OPTIONS=--use-env-proxy
 HTTPS_PROXY=http://127.0.0.1:实际端口
 NO_PROXY=localhost,127.0.0.1,::1
 ```
+
+每次模型请求都使用独立的历史与工具定义快照，适配器可按供应商协议转换这些数据。兼容服务声明返回 JSON 或 SSE 时，适配器按响应的媒体类型解析。请求的取消和超时覆盖取凭据、等待响应头和读取正文。宿主模型回调即使忽略取消信号，Runtime 也会停止等待并丢弃迟到的结果。[模型运行时](src/runtime/agent.ts) · [协议测试](tests/provider.ts)
 
 ## 存储、会话与日志
 

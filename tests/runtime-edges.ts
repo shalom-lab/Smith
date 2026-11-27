@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
-import { Smith, failure, success, type LLMAdapter, type Reply } from "../src/index.js"
+import { MemorySessions, Smith, buildContext, failure, success, type LLMAdapter, type Reply, type Session,
+  type ToolSpec } from "../src/index.js"
 
 function fixture(adapter: LLMAdapter) {
   const smith = new Smith({ currentModel: () => ({ model: { providerId: "test", modelName: "edge" }, adapter,
@@ -92,8 +93,124 @@ async function failureAfterAcceptedSteer() {
     "模型失败时，已接收的用户补充仍应保留")
 }
 
+async function cancelUncooperativeHost(stage: "model" | "context") {
+  let started!: () => void, release!: () => void
+  const entered = new Promise<void>(resolve => { started = resolve })
+  const blocked = new Promise<void>(resolve => { release = resolve })
+  const deltas: string[] = []
+  const { smith } = fixture({ async generate(request, _signal, onText) {
+    const last = request.messages.at(-1)
+    if (stage === "model" && last?.role === "user" && last.content === "first") {
+      started()
+      await blocked
+      onText?.("obsolete")
+      return success(ask("obsolete question"))
+    }
+    return success({ role: "assistant", content: "ready" })
+  } })
+  smith.events.subscribe(event => { if (event.type === "model_delta") deltas.push(event.detail) })
+  const runtime = smith.open({ sessionId: "edge", systemPrompt: "test", async buildContext(prompt, history, tools, model) {
+    if (stage === "context" && history.length === 1) { started(); await blocked }
+    return buildContext(prompt, history, tools, model)
+  } })
+  const first = runtime.run("first")
+  await entered
+  assert.ok((await runtime.stop()).ok)
+  // The fallback prevents a regression from hanging the test process.
+  let fallback = false
+  const watchdog = setTimeout(() => { fallback = true; release() }, 1000)
+  try {
+    assert.equal((await first).ok, false)
+    assert.equal(fallback, false, "stop must release the session before the host callback returns")
+    assert.equal((await runtime.send("second")).data?.status, "done")
+    release()
+    await new Promise<void>(resolve => setTimeout(resolve, 0))
+    const snapshot = (await smith.sessions.load("edge")).data!
+    assert.equal(snapshot.pending, null)
+    assert.equal(snapshot.active, false)
+    assert.deepEqual(deltas, [])
+  } finally { clearTimeout(watchdog); release() }
+}
+
+async function continueQueueAfterFailedTurn() {
+  const turns: string[] = []
+  const { smith, open } = fixture({ async generate(request) {
+    const user = request.messages.filter(row => row.role === "user").at(-1)!.content
+    turns.push(user)
+    if (user === "first") return success(ask("城市？"))
+    return user === "broken" ? failure("failed job") : success({ role: "assistant", content: user })
+  } })
+  const runtime = open()
+  assert.equal((await runtime.run("first")).data?.status, "waiting_user_reply")
+  for (const text of ["broken", "last"]) assert.ok((await runtime.queue(text)).ok)
+  // Stopping the waiting question unblocks both queued tasks.
+  const outcome = await runtime.stop()
+  assert.equal(outcome.ok, false)
+  assert.equal(outcome.msg, "failed job")
+  assert.deepEqual(turns, ["first", "broken", "last"])
+  assert.deepEqual((await smith.sessions.inbox!.read("edge")).data, [])
+}
+
+async function preserveUncommittedReceipt() {
+  class FailsOnce extends MemorySessions {
+    writes = 0
+    override async save(id: string, state: Session) {
+      if (++this.writes === 1) return failure("disk unavailable")
+      return super.save(id, state)
+    }
+  }
+  const sessions = new FailsOnce()
+  const { smith } = fixture({ async generate() { return success({ role: "assistant", content: "done" }) } })
+  const runtime = new Smith({ sessions, currentModel: () => smith.model() }).open({ sessionId: "edge", systemPrompt: "" })
+  assert.equal((await runtime.queue("retry later")).msg, "disk unavailable")
+  assert.equal(sessions.writes, 1, "failed initial checkpoint must not spin or silently retry")
+  assert.equal((await sessions.inbox.read("edge")).data?.length, 1)
+  assert.ok((await runtime.runQueued()).ok)
+  assert.deepEqual((await sessions.inbox.read("edge")).data, [])
+}
+
+async function revokedHostCannotEnqueue() {
+  const { smith, open } = fixture({ async generate() { return success(ask("停在哪个城市？")) } })
+  assert.equal((await open().run("first")).data?.status, "waiting_user_reply")
+  const revoked = smith.open({ sessionId: "edge", systemPrompt: "", abortSignal: AbortSignal.abort() })
+  assert.equal((await revoked.send("late steer")).ok, false)
+  assert.equal((await revoked.queue("late queue")).ok, false)
+  assert.deepEqual((await smith.sessions.inbox!.read("edge")).data, [])
+}
+
+async function isolateModelInput() {
+  const { smith } = fixture({ async generate(request) {
+    const last = request.messages.at(-1)
+    assert.ok(last?.role === "user")
+    assert.equal(last.content, "context copy")
+    last.content = "adapter copy"
+    return success({ role: "assistant", content: "done" })
+  } })
+  const runtime = smith.open({ sessionId: "edge", systemPrompt: "", buildContext(prompt, history, tools, model) {
+    const last = history.at(-1)
+    assert.ok(last?.role === "user")
+    last.content = "context copy"
+    return buildContext(prompt, history, tools, model)
+  } })
+  assert.equal((await runtime.run("original")).data?.status, "done")
+  assert.deepEqual((await smith.sessions.load("edge")).data?.history[0], { role: "user", content: "original" })
+
+  const plain = new Smith({ currentModel: () => ({ ...smith.model(), supportsTools: false, adapter: {
+    async generate(request) {
+      assert.equal(request.tools.length, 0)
+      const mutableTools = request.tools as ToolSpec[]
+      mutableTools.push({ name: "ask_user", description: "", inputSchema: {} })
+      return success(ask("unauthorized question"))
+    }
+  } }) })
+  assert.equal((await plain.open({ sessionId: "plain", systemPrompt: "" }).run("hello")).ok, false)
+  assert.equal((await plain.sessions.load("plain")).data?.pending, null)
+}
+
 const results = await Promise.allSettled([stopWaitingWithQueuedInput(), stopLiveRequestFromPeer(),
-  repeatedProviderCallId(), failureAfterAcceptedSteer()])
+  repeatedProviderCallId(), failureAfterAcceptedSteer(), cancelUncooperativeHost("model"),
+  cancelUncooperativeHost("context"), continueQueueAfterFailedTurn(), preserveUncommittedReceipt(),
+  revokedHostCannotEnqueue(), isolateModelInput()])
 for (const result of results) if (result.status === "rejected") console.error(result.reason)
 assert.ok(results.every(result => result.status === "fulfilled"))
 

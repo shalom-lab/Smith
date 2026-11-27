@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { describe, failure, success, type Result } from "../core/result.js"
+import { waitWithSignal } from "../core/abort.js"
 import type { GuardedTool, ToolCapability, ToolRegistry } from "./registry.js"
 import { createToolResultParser } from "./results.js"
 
@@ -22,6 +23,8 @@ const resultSchema = z.object({
 export type McpSchemaCompiler = (schema: Record<string, unknown>) => (args: unknown) => Result<void>
 export interface McpCatalogOptions {
   compileSchema?: McpSchemaCompiler
+  /** A distinct signal per live connection. Closing it unregisters the tools that still belong to that connection. */
+  connectionSignal?: AbortSignal
   /** The host must implement read-only preview and atomic conditional commit at the target. */
   guardFor?: (remoteName: string) => GuardedTool<Record<string, unknown>, unknown> | undefined
   maxPages?: number
@@ -91,28 +94,30 @@ async function modelToolName(namespace: string, name: string) {
   return candidate.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 46) + "__" + suffix
 }
 
-/** Returns registered model-visible names for granting, or unregistering on disconnect. */
+/** The discovery signal bounds this call. Use connectionSignal to retire the catalog on disconnect. */
 export async function registerMcpTools(registry: ToolRegistry, namespace: string, client: McpToolClient,
   signal: AbortSignal, options: McpSchemaCompiler | McpCatalogOptions = {}): Promise<Result<string[]>> {
   try {
     if (!namespace.trim()) return failure("缺少 MCP 服务名称")
-    const { compileSchema = compileWithZod, guardFor, maxPages = 64, maxTools = 1024 } =
+    const { compileSchema = compileWithZod, guardFor, connectionSignal, maxPages = 64, maxTools = 1024 } =
       typeof options === "function" ? { compileSchema: options } : options
     if (![maxPages, maxTools].every(n => Number.isSafeInteger(n) && n > 0)) return failure("MCP 目录上限须为正整数")
     const entries: Parameters<ToolRegistry["registerCatalog"]>[0][number][] = []
+    const discovery = connectionSignal ? AbortSignal.any([signal, connectionSignal]) : signal
+    const callRemote = client.callTool.bind(client)
     const cursors = new Set<string>()
     let cursor: string | undefined
     do {
-      signal.throwIfAborted()
       if (cursors.size >= maxPages) return failure("MCP 目录超过页数上限")
-      const raw = await client.listTools(cursor === undefined ? {} : { cursor }, { signal })
-      signal.throwIfAborted()
+      const raw = await waitWithSignal(discovery, () => client.listTools(cursor === undefined ? {} : { cursor }, { signal: discovery }))
+      discovery.throwIfAborted()
       if (raw && typeof raw === "object" && "tools" in raw && Array.isArray(raw.tools) &&
           raw.tools.length > maxTools - entries.length) return failure("MCP 目录超过工具数上限")
       const page = pageSchema.parse(raw)
       for (const tool of page.tools) {
         if (tool.inputSchema.type !== "object") return failure("MCP 工具输入必须为对象：" + tool.name)
-        const validate = compileSchema(tool.inputSchema)
+        const inputSchema = structuredClone(tool.inputSchema)
+        const validate = compileSchema(inputSchema)
         const parseArgs = (input: unknown) => {
           const args = jsonObject.safeParse(input)
           if (!args.success) return failure("MCP 工具输入必须为对象")
@@ -120,26 +125,28 @@ export async function registerMcpTools(registry: ToolRegistry, namespace: string
           return checked.ok ? success(args.data) : checked
         }
         const hostGuard = guardFor?.(tool.name)
+        const prepare = hostGuard?.prepare.bind(hostGuard)
+        const commit = hostGuard?.executeApproved.bind(hostGuard)
         entries.push({
-          name: await modelToolName(namespace, tool.name), description: tool.description ?? tool.name, inputSchema: tool.inputSchema,
+          name: await modelToolName(namespace, tool.name), description: tool.description ?? tool.name, inputSchema,
           source: { kind: "mcp", namespace, remoteName: tool.name },
           capabilities: client.capabilities?.(tool.name) ?? ["network"],
-          guard: hostGuard && {
-            revision: hostGuard.revision,
+          guard: prepare && commit && {
+            revision: hostGuard?.revision,
             async prepare(input, signal) {
               const args = parseArgs(input)
-              return args.ok ? hostGuard.prepare(args.data, signal) : args
+              return args.ok ? prepare(args.data, signal) : args
             },
             async executeApproved(input, token, signal, progress, context) {
               const args = parseArgs(input)
-              return args.ok ? hostGuard.executeApproved(args.data, token, signal, progress, context) : args
+              return args.ok ? commit(args.data, token, signal, progress, context) : args
             }
           },
           async handler(input, signal, _progress, context) {
             const args = parseArgs(input)
             if (!args.ok) return args
             signal.throwIfAborted()
-            const result = resultSchema.parse(await client.callTool({ name: tool.name, arguments: args.data },
+            const result = resultSchema.parse(await callRemote({ name: tool.name, arguments: args.data },
               { signal, operationId: context.operationId }))
             signal.throwIfAborted()
             if (result.isError) {
@@ -157,8 +164,8 @@ export async function registerMcpTools(registry: ToolRegistry, namespace: string
         cursors.add(cursor)
       }
     } while (cursor !== undefined)
-    signal.throwIfAborted()
-    const added = registry.registerCatalog(entries)
+    discovery.throwIfAborted()
+    const added = registry.registerCatalog(entries, connectionSignal)
     return added.ok ? success(entries.map(entry => entry.name)) : added
   } catch (error) { return failure(describe(error)) }
 }

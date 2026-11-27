@@ -28,15 +28,17 @@ const categories = {
   tool_call: "tool_call", tool_progress: "tool_call", tool_result: "tool_call"
 } as const satisfies Record<AgentEvent["type"], AgentStandardEvent["type"]>
 export class EventBus implements EventSink {
-  private listeners = new Set<(event: AgentEvent, standard: AgentStandardEvent) => unknown>()
+  private listeners = new Map<(event: AgentEvent, standard: AgentStandardEvent) => unknown, symbol>()
   subscribe(listener: (event: AgentEvent, standard: AgentStandardEvent) => unknown) {
-    this.listeners.add(listener)
-    return () => this.listeners.delete(listener)
+    const registration = this.listeners.get(listener) ?? Symbol()
+    this.listeners.set(listener, registration)
+    return () => this.listeners.get(listener) === registration && this.listeners.delete(listener)
   }
   subscribeStandard(listener: (event: AgentStandardEvent) => unknown) {
     return this.subscribe((_detail, standard) => listener(standard))
   }
   emit(event: AgentEvent, origin?: EventOrigin) {
+    const detail = { ...event }
     const sessionId = "sessionId" in event ? event.sessionId : undefined
     const standard: AgentStandardEvent = {
       agentId: origin?.agentId ?? "host", traceId: origin?.traceId ?? crypto.randomUUID(),
@@ -45,9 +47,11 @@ export class EventBus implements EventSink {
       phase: event.type, type: categories[event.type], content: event.detail,
       isInnerThought: event.type === "context_ready", timestamp: Date.now()
     }
-    for (const listener of this.listeners) {
+    // Render callbacks can replace their subscriptions. New listeners start with the next event.
+    for (const [listener, registration] of [...this.listeners]) {
+      if (this.listeners.get(listener) !== registration) continue
       try {
-        const pending = listener(event, standard)
+        const pending = listener({ ...detail }, { ...standard })
         if (pending != null && (typeof pending === "object" || typeof pending === "function")) {
           void Promise.resolve(pending).catch(() => {})
         }

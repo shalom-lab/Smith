@@ -19,7 +19,10 @@ const provider = z.strictObject({
   timeoutMs: z.number().int().positive().optional(), credentialRef: name.optional()
 })
 const selection = z.object({ providerId: name, modelName: name })
-const catalogSchema = z.object({ providers: z.array(provider), selection: selection.nullable() })
+const catalogSchema = z.object({
+  providers: z.array(provider), selection: selection.nullable(),
+  revisions: z.record(z.string(), z.string()).optional()
+})
 type ProviderCatalog = z.infer<typeof catalogSchema>
 export type ProviderSelection = z.infer<typeof selection>
 export type ProviderInput = Omit<z.input<typeof provider>, "models"> & { models: readonly string[] }
@@ -32,6 +35,11 @@ export type ConnectionProbe = (config: ProviderInfo, apiKey: string | undefined,
 function publicInfo(value: ProviderInput): ProviderInfo {
   const { credentialRef, ...info } = value
   return { ...info, models: [...info.models], hasCredential: credentialRef !== undefined }
+}
+
+// Keep revisions separate from provider records so existing catalogs and older readers remain compatible.
+function revision(state: ProviderCatalog, id: string) {
+  return state.revisions?.["id:" + id] ?? JSON.stringify(state.providers.find(item => item.id === id))
 }
 
 export class ProviderManager {
@@ -98,14 +106,21 @@ export class ProviderManager {
     const item = parsed.data
     if (item.credentialRef === undefined) delete item.credentialRef
     if (item.timeoutMs === undefined) delete item.timeoutMs
+    if (signal.aborted) return failure("连接测试已取消")
+    const initial = await this.catalog.read()
+    if (!initial.ok) return initial
+    const expected = revision(initial.data, item.id)
     const tested = await this.test(item, signal)
     if (!tested.ok) return tested
     let clearedDefault = false
     return this.catalog.edit(state => {
       if (signal.aborted) return failure("连接测试已取消")
+      if (revision(state, item.id) !== expected) return failure("测连期间 Provider 已变更，请重新读取后再保存", 409)
       const index = state.providers.findIndex(row => row.id === item.id)
       if (index < 0) state.providers.push(item)
       else state.providers[index] = item
+      state.revisions ??= {}
+      state.revisions["id:" + item.id] = crypto.randomUUID()
       if (state.selection?.providerId === item.id && !item.models.includes(state.selection.modelName)) {
         state.selection = null
         clearedDefault = true
@@ -115,15 +130,23 @@ export class ProviderManager {
   }
 
   remove(id: string): Promise<Result<void>> {
+    let removed = false
     let clearedDefault = false
     return this.catalog.edit(state => {
-      state.providers = state.providers.filter(row => row.id !== id)
+      const index = state.providers.findIndex(row => row.id === id)
+      if (index >= 0) {
+        state.providers.splice(index, 1)
+        // An earlier probe may have seen this ID before it was first created.
+        state.revisions ??= {}
+        state.revisions["id:" + id] = crypto.randomUUID()
+        removed = true
+      }
       if (state.selection?.providerId === id) {
         state.selection = null
         clearedDefault = true
       }
       return success(undefined)
-    }, () => this.providerChanged(clearedDefault))
+    }, () => { if (removed || clearedDefault) this.providerChanged(clearedDefault) })
   }
 
   private providerChanged(clearedDefault: boolean) {
