@@ -1,0 +1,76 @@
+import { describe, failure, success, type Result } from "../core/result.js"
+import { toJsonValue, type IStorage, type JsonValue } from "./storage.js"
+
+const objectStore = "kv"
+
+export interface IndexedDBOptions {
+  name?: string
+  factory?: IDBFactory
+}
+
+export class IndexedDBStorage implements IStorage {
+  private constructor(private readonly database: IDBDatabase) {}
+
+  static async open(options: IndexedDBOptions = {}): Promise<Result<IndexedDBStorage>> {
+    try {
+      const factory = options.factory ?? globalThis.indexedDB
+      if (!factory) return failure("当前宿主不支持 IndexedDB")
+      const request = factory.open(options.name ?? "smith", 1)
+      return await new Promise<Result<IndexedDBStorage>>(resolve => {
+        let blocked = false
+        request.onblocked = () => {
+          blocked = true
+          resolve(failure("IndexedDB 升级被其他连接阻塞"))
+        }
+        request.onupgradeneeded = () => {
+          if (blocked) { request.transaction?.abort(); return }
+          const db = request.result
+          if (!db.objectStoreNames.contains(objectStore)) db.createObjectStore(objectStore)
+        }
+        request.onerror = () => resolve(failure(describe(request.error)))
+        request.onsuccess = () => {
+          const db = request.result
+          if (blocked || !db.objectStoreNames.contains(objectStore)) {
+            db.close()
+            resolve(failure("IndexedDB 缺少键值存储"))
+            return
+          }
+          db.onversionchange = () => db.close()
+          resolve(success(new IndexedDBStorage(db)))
+        }
+      })
+    } catch (error) { return failure(describe(error)) }
+  }
+
+  close(): void { this.database.close() }
+
+  async get(key: string): Promise<Result<JsonValue | null>> {
+    const raw = await this.request<unknown>("readonly", store => store.get(key))
+    return raw.ok ? toJsonValue(raw.data === undefined ? null : raw.data) : raw
+  }
+
+  async set(key: string, value: JsonValue): Promise<Result<void>> {
+    const json = toJsonValue(value)
+    if (!json.ok) return json
+    const saved = await this.request("readwrite", store => store.put(json.data, key))
+    return saved.ok ? success(undefined) : saved
+  }
+
+  async remove(key: string): Promise<Result<void>> {
+    const removed = await this.request("readwrite", store => store.delete(key))
+    return removed.ok ? success(undefined) : removed
+  }
+
+  private async request<T>(mode: IDBTransactionMode,
+    submit: (store: IDBObjectStore) => IDBRequest<T>): Promise<Result<T>> {
+    try {
+      const transaction = this.database.transaction(objectStore, mode)
+      const request = submit(transaction.objectStore(objectStore))
+      return await new Promise<Result<T>>(resolve => {
+        // A request may succeed before a commit fails (for example, on quota exhaustion).
+        transaction.oncomplete = () => resolve(success(request.result))
+        transaction.onabort = () => resolve(failure(describe(transaction.error ?? request.error ?? "IndexedDB 事务中止")))
+      })
+    } catch (error) { return failure(describe(error)) }
+  }
+}

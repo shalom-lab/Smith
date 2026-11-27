@@ -1,0 +1,247 @@
+import { z } from "zod"
+import { Catalog } from "../config/catalog.js"
+import type { PromptManager } from "../config/prompts.js"
+import { failure, success, type Result } from "../core/result.js"
+import type { Message } from "../model/adapter.js"
+import { toJsonValue, type IStorage } from "../storage/storage.js"
+import { storedMessageSchema } from "./codec.js"
+import type { Session, SessionStore } from "./store.js"
+
+const metaSchema = z.object({
+  id: z.string().min(1), title: z.string(), createdAt: z.number(), updatedAt: z.number(),
+  providerId: z.string().optional(), modelName: z.string().optional()
+})
+export type SessionMeta = z.infer<typeof metaSchema>
+export type StoredMessage = Message & { id: string }
+export interface NewSession {
+  title?: string
+  systemPrompt?: string
+  promptTemplateId?: string
+  providerId?: string
+  modelName?: string
+}
+type ManagedStore = SessionStore & { remove(id: string): Promise<Result<void>> }
+
+function editable(state: Session) {
+  return !state.active && !state.pending && !state.approval && !state.inFlight && !state.remaining.length
+}
+
+function checkExchanges(messages: readonly Message[]): Result<void> {
+  const expected = new Set<string>()
+  for (const message of messages) {
+    if (message.role === "tool") {
+      if (!expected.delete(message.callId)) return failure("工具结果缺少对应调用")
+    } else {
+      if (expected.size) return failure("工具调用和全部结果须一并追加")
+      if (message.role === "assistant") for (const call of message.calls ?? []) {
+        if (expected.has(call.id)) return failure("同一批工具调用标识重复")
+        expected.add(call.id)
+      }
+    }
+  }
+  return expected.size ? failure("工具调用和全部结果须一并追加") : success(undefined)
+}
+
+/** The directory stores metadata. StoredSessions owns execution state and formal history. */
+export class ChatSessionManager {
+  private readonly directory: Catalog<SessionMeta[]>
+  constructor(metadata: IStorage, private readonly sessions: ManagedStore,
+    private readonly prompts?: Pick<PromptManager, "get" | "getDefault">) {
+    this.directory = new Catalog(metadata, "smith:session-directory", z.array(metaSchema), () => [], sessions.ownership)
+  }
+
+  private async promptFor(input: NewSession): Promise<Result<string>> {
+    if (input.systemPrompt !== undefined && input.promptTemplateId !== undefined)
+      return failure("请指定提示词文本或模板中的一项")
+    if (input.systemPrompt !== undefined) return success(input.systemPrompt)
+    if (input.promptTemplateId !== undefined && !this.prompts) return failure("未配置模板管理器")
+    if (!this.prompts) return success("")
+    const template = input.promptTemplateId !== undefined ? await this.prompts.get(input.promptTemplateId) : await this.prompts.getDefault()
+    if (!template.ok) return template
+    if (!template.data && input.promptTemplateId !== undefined) return failure("提示词模板不存在")
+    return success(template.data?.content ?? "")
+  }
+
+  async create(input: NewSession = {}): Promise<Result<SessionMeta>> {
+    const prompt = await this.promptFor(input)
+    if (!prompt.ok) return prompt
+    if (!this.sessions.ownership) return failure("会话管理需要与运行时共享会话锁")
+    const id = crypto.randomUUID()
+    const now = Date.now()
+    const meta: SessionMeta = { id, title: input.title?.trim() || "新会话", createdAt: now, updatedAt: now }
+    if (input.providerId !== undefined) meta.providerId = input.providerId
+    if (input.modelName !== undefined) meta.modelName = input.modelName
+    return this.sessions.ownership.runExclusive(id, async () => {
+      const prior = await this.sessions.load(id)
+      if (!prior.ok) return prior
+      if (prior.data) return failure("会话标识已存在")
+      // Reserve discovery before creating the snapshot. Readers skip incomplete reservations.
+      const reserved = await this.directory.edit(items => { items.push(meta); return success(undefined) })
+      if (!reserved.ok) return reserved
+      const saved = await this.sessions.save(id, {
+        prompt: prompt.data, history: [], expanded: [], pending: null, remaining: [], rounds: 0, active: false
+      })
+      if (!saved.ok) {
+        await this.forget(id)
+        return saved
+      }
+      return success(meta)
+    })
+  }
+
+  private forget(id: string) {
+    return this.directory.edit(items => {
+      const index = items.findIndex(item => item.id === id)
+      if (index >= 0) items.splice(index, 1)
+      return success(undefined)
+    })
+  }
+
+  async list(): Promise<Result<SessionMeta[]>> {
+    const entries = await this.directory.read()
+    if (!entries.ok) return entries
+    const items: SessionMeta[] = []
+    for (const entry of entries.data) {
+      const state = await this.sessions.load(entry.id)
+      if (!state.ok) return state
+      if (state.data) items.push({ ...entry, updatedAt: Math.max(entry.updatedAt, state.data.updatedAt ?? 0) })
+    }
+    return success(items.sort((a, b) => b.updatedAt - a.updatedAt))
+  }
+
+  async get(id: string): Promise<Result<SessionMeta | null>> {
+    const entries = await this.directory.read()
+    if (!entries.ok) return entries
+    const entry = entries.data.find(item => item.id === id)
+    if (!entry) return success(null)
+    const state = await this.sessions.load(id)
+    if (!state.ok) return state
+    return success(state.data ? { ...entry, updatedAt: Math.max(entry.updatedAt, state.data.updatedAt ?? 0) } : null)
+  }
+
+  async rename(id: string, title: string): Promise<Result<void>> {
+    if (!title.trim()) return failure("会话标题不能为空")
+    return this.directory.edit(items => {
+      const item = items.find(entry => entry.id === id)
+      if (!item) return failure("会话不存在")
+      item.title = title.trim()
+      item.updatedAt = Date.now()
+      return success(undefined)
+    })
+  }
+
+  private async withIdle<T>(id: string, work: (state: Session | null) => Promise<Result<T>>): Promise<Result<T>> {
+    const owner = this.sessions.ownership
+    if (!owner) return failure("会话管理需要与运行时共享会话锁")
+    const read = async () => {
+      const state = await this.sessions.load(id)
+      if (!state.ok) return state
+      return state.data && !editable(state.data) ? failure("会话正在运行或等待输入") : state
+    }
+    // Reject edits immediately while the model owns the lock. Check again after acquiring it.
+    const observed = await read()
+    if (!observed.ok) return observed
+    return owner.runExclusive(id, async () => {
+      const current = await read()
+      return current.ok ? work(current.data) : current
+    })
+  }
+
+  async delete(id: string): Promise<Result<void>> {
+    const removed = await this.withIdle(id, async state => {
+      if (!state) return success(undefined)
+      const remove = () => this.sessions.remove(id)
+      return this.sessions.inbox
+        ? this.sessions.inbox.removeSession(id, state.consumedInputIds ?? [], remove) : remove()
+    })
+    // If directory cleanup fails after deletion, reads already hide the absent snapshot.
+    return removed.ok ? this.forget(id) : removed
+  }
+
+  private editState(id: string, change: (state: Session) => Result<void>): Promise<Result<void>> {
+    return this.withIdle(id, async state => {
+      if (!state) return failure("会话不存在")
+      const result = change(state)
+      return result.ok ? this.sessions.save(id, state) : result
+    })
+  }
+
+  async applyPrompt(id: string, templateId: string): Promise<Result<void>> {
+    const prompt = await this.promptFor({ promptTemplateId: templateId })
+    if (!prompt.ok) return prompt
+    return this.editState(id, state => { state.prompt = prompt.data; return success(undefined) })
+  }
+
+  async getHistory(id: string): Promise<Result<StoredMessage[]>> {
+    const loaded = await this.sessions.load(id)
+    if (!loaded.ok) return loaded
+    if (!loaded.data) return failure("会话不存在")
+    const indexed = (state: Session): Result<StoredMessage[]> => {
+      if (state.messageIds?.length !== state.history.length || new Set(state.messageIds).size !== state.history.length)
+        return failure("会话消息标识与历史不一致")
+      const ids = state.messageIds
+      return success(state.history.map((row, index) => ({ ...row, id: ids[index] })))
+    }
+    if (loaded.data.messageIds?.length === loaded.data.history.length) return indexed(loaded.data)
+    const owner = this.sessions.ownership
+    if (!owner) return failure("旧会话分配消息标识时需要共享锁")
+    return owner.runExclusive(id, async () => {
+      const latest = await this.sessions.load(id)
+      if (!latest.ok) return latest
+      if (!latest.data) return failure("会话不存在")
+      if (latest.data.messageIds?.length !== latest.data.history.length) {
+        const ids = [...(latest.data.messageIds ?? [])]
+        while (ids.length < latest.data.history.length) ids.push(crypto.randomUUID())
+        latest.data.messageIds = ids
+        const saved = await this.sessions.save(id, latest.data)
+        if (!saved.ok) return saved
+      }
+      return indexed(latest.data)
+    })
+  }
+
+  addMessage(id: string, message: Message) { return this.addMessages(id, [message]) }
+
+  async addMessages(id: string, messages: readonly Message[]): Promise<Result<void>> {
+    const json = toJsonValue(messages)
+    if (!json.ok) return json
+    const parsed = z.array(storedMessageSchema).safeParse(json.data)
+    if (!parsed.success) return failure("消息格式无效")
+    const exchange = checkExchanges(parsed.data)
+    if (!exchange.ok) return exchange
+    return this.editState(id, state => { state.history.push(...parsed.data); return success(undefined) })
+  }
+
+  deleteMessage(id: string, messageId: string): Promise<Result<void>> {
+    return this.editState(id, state => {
+      const index = state.messageIds?.indexOf(messageId) ?? -1
+      if (index < 0) return failure("消息不存在")
+      let first = index
+      if (state.history[index].role === "tool") {
+        while (first > 0 && state.history[first].role === "tool") first--
+        const assistant = state.history[first]
+        if (assistant.role !== "assistant" || !assistant.calls?.length) first = index
+      }
+      let end = first + 1
+      const assistant = state.history[first]
+      if (assistant.role === "assistant" && assistant.calls?.length)
+        while (state.history[end]?.role === "tool") end++
+      for (const op of state.pendingOperations ?? []) {
+        if (op.historyIndex >= first && op.historyIndex < end) return failure("请先核实该工具操作")
+        if (op.historyIndex >= end) op.historyIndex -= end - first
+      }
+      state.history.splice(first, end - first)
+      state.messageIds!.splice(first, end - first)
+      return success(undefined)
+    })
+  }
+
+  clearMessages(id: string): Promise<Result<void>> {
+    return this.editState(id, state => {
+      if (state.pendingOperations?.length) return failure("请先核实历史中的待确认操作")
+      state.history = []
+      state.messageIds = []
+      return success(undefined)
+    })
+  }
+}

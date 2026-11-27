@@ -1,0 +1,77 @@
+import { isMainThread, MessageChannel, type MessagePort, Worker, workerData } from "node:worker_threads"
+import { bindWorkerAgent, WorkerAgentClient } from "../src/host/worker.js"
+import { failure, success } from "../src/core/result.js"
+import type { AgentStandardEvent } from "../src/core/events.js"
+import type { ModelBinding } from "../src/model/adapter.js"
+import { Smith } from "../src/smith.js"
+
+function check(condition: unknown, why: string): asserts condition { if (!condition) throw new Error(why) }
+if (!isMainThread) {
+  const port: MessagePort = workerData.port
+  const model: ModelBinding = {
+    model: { providerId: "fixture", modelName: "worker" }, supportsTools: true,
+    budget: { window: 16000, reserve: 500, count: input => JSON.stringify(input).length },
+    adapter: { async generate({ messages }, signal, textDelta) {
+      const last = messages.at(-1)
+      if (last?.role === "user" && last.content === "privacy") {
+        const sibling = smith.open({ sessionId: "foreign", systemPrompt: "独立会话" })
+        const reply = await sibling.run("other")
+        if (!reply.ok) return reply
+      }
+      if (last?.role === "user" && last.content === "wait") {
+        textDelta?.("started")
+        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }))
+        return failure("canceled")
+      }
+      if (last?.role === "user" && last.content === "ask") return success({ role: "assistant", content: "", calls: [
+        { id: "one", name: "ask_user", args: { questions: [{ id: "name", kind: "text", prompt: "姓名？" }] } }
+      ] })
+      return success({ role: "assistant", content: last?.role === "tool"
+        ? JSON.stringify(last.result.data) : String(messages.filter(m => m.role === "user").length) })
+    } }
+  }
+  const smith: Smith = new Smith({ currentModel: () => model })
+  const runtime = smith.open({ sessionId: "same-id", systemPrompt: "测试", allowNetwork: false, allowDelete: false })
+  bindWorkerAgent(port, runtime, smith.events)
+} else {
+  function start(onEvent?: (event: AgentStandardEvent) => void) {
+    const { port1, port2 } = new MessageChannel()
+    const worker = new Worker(new URL(import.meta.url), { workerData: { port: port2 }, transferList: [port2] })
+    const client = new WorkerAgentClient(port1, onEvent)
+    worker.once("error", () => client.close())
+    return { client, worker, port: port1, async close() { client.close(); port1.close(); await worker.terminate() } }
+  }
+  let began!: () => void
+  let started = new Promise<void>(resolve => { began = resolve })
+  const observed: AgentStandardEvent[] = []
+  const first = start(e => { observed.push(e); if (e.phase === "model_delta" && e.content === "started") began() })
+  const second = start()
+  try {
+    const invalid = new Promise<boolean>(resolve => {
+      second.port.once("message", message => resolve(message.type === "smith/reply" && message.id === "invalid" && !message.result.ok))
+    })
+    second.port.postMessage({ type: "smith/command", id: "invalid", command: { action: "run", input: "count", allowNetwork: true } })
+    check(await invalid, "Worker 接受了修改权限的运行命令")
+    const ask = await first.client.run("ask")
+    check(ask.ok && ask.data.status === "waiting_user_reply", "Worker 未向宿主返回待答问题")
+    const pending = ask.data.pending
+    const answers = [{ questionId: "name", text: "小林" }]
+    check(!(await second.client.resume(pending.callId, answers)).ok, "另一 Worker 复用了待答问题")
+    const isolated = await second.client.run("count")
+    check(isolated.ok && isolated.data.status === "done" && isolated.data.text === "1", "Worker 上下文发生串话")
+    const resumed = await first.client.resume(pending.callId, answers)
+    check(resumed.ok && resumed.data.status === "done" && resumed.data.text.includes("小林"), "Worker 未恢复执行")
+    check((await first.client.run("privacy")).ok && observed.length > 0 && observed.every(e => e.sessionId === "same-id"),
+      "同一 Worker 总线上的其他会话事件穿过了端口")
+    const waiting = first.client.run("wait")
+    await started
+    check((await first.client.stop()).ok && !(await waiting).ok, "运行中无法派发停止命令")
+    check((await first.client.run("next")).ok, "取消污染下一次运行")
+    started = new Promise<void>(resolve => { began = resolve })
+    const interrupted = first.client.run("wait")
+    await started
+    await first.worker.terminate()
+    check(!(await interrupted).ok && !(await first.client.run("after crash")).ok, "线程退出后请求未结算")
+  } finally { await Promise.all([first.close(), second.close()]) }
+  console.log("通过：真实 Worker 会话隔离、事件转发、等待恢复、取消和意外退出。")
+}

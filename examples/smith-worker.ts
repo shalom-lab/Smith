@@ -1,0 +1,43 @@
+import { isMainThread, MessageChannel, type MessagePort, threadId, Worker, workerData } from "node:worker_threads"
+import { z } from "zod"
+import { bindWorkerAgent, WorkerAgentClient } from "../src/host/worker.js"
+import { failure, success } from "../src/core/result.js"
+import type { ModelBinding } from "../src/model/adapter.js"
+import { Smith } from "../src/smith.js"
+
+if (isMainThread) {
+  const { port1, port2 } = new MessageChannel()
+  const worker = new Worker(new URL(import.meta.url), { workerData: { port: port2 }, transferList: [port2] })
+  const client = new WorkerAgentClient(port1)
+  worker.once("error", error => { console.error(error.message); client.close() })
+  try {
+    const report = await client.run(process.argv.slice(2).join(" ") || "你好 Smith")
+    if (!report.ok || report.data.status !== "done") throw new Error(report.msg || "Worker 未完成")
+    console.log(report.data.text)
+  } finally {
+    client.close()
+    port1.close()
+    await worker.terminate()
+  }
+} else {
+  const port: MessagePort = workerData.port
+  const model: ModelBinding = {
+    model: { providerId: "demo", modelName: "offline" }, supportsTools: true,
+    budget: { window: 16000, reserve: 500, count: input => JSON.stringify(input).length },
+    adapter: { async generate({ messages }) {
+      const last = messages.at(-1)
+      if (last?.role === "user") return success({ role: "assistant", content: "", calls: [
+        { id: crypto.randomUUID(), name: "count_chars", args: { text: last.content } }
+      ] })
+      if (last?.role !== "tool") return failure("缺少统计结果")
+      return last.result.ok ? success({ role: "assistant", content: "Worker " + threadId + " 统计的字符数为 " +
+        last.result.data }) : last.result
+    } }
+  }
+  const smith = new Smith({ currentModel: () => model })
+  smith.registry.register("count_chars", "统计 Unicode 码点数", z.object({ text: z.string() }),
+    async ({ text }) => success(Array.from(text).length))
+  const agent = smith.open({ sessionId: "worker-demo", systemPrompt: "统计用户输入的字符数。",
+    grants: new Map([["count_chars", "resident"]]), allowNetwork: false, allowDelete: false })
+  bindWorkerAgent(port, agent, smith.events)
+}

@@ -1,0 +1,182 @@
+import { z } from "zod"
+import type { EventBus } from "../core/events.js"
+import { describe, failure, success, type Result } from "../core/result.js"
+import { MemoryOwnership, type SessionOwnership } from "../session/ownership.js"
+import { toJsonValue, type IStorage, type JsonValue } from "../storage/storage.js"
+import { redactData, redactText } from "./redact.js"
+
+const entrySchema = z.strictObject({
+  id: z.string().min(1), timestamp: z.number().int().nonnegative(),
+  level: z.enum(["debug", "info", "warn", "error"]), message: z.string(),
+  traceId: z.string().min(1), subTraceId: z.string().optional(), sessionId: z.string().optional(),
+  agentId: z.string().optional(), callId: z.string().optional(),
+  // A storage read or toJsonValue has already validated the entire JSON tree.
+  data: z.custom<JsonValue>().optional()
+})
+export type LogEntry = z.infer<typeof entrySchema>
+export type LogLevel = LogEntry["level"]
+export type LogContext = Omit<LogEntry, "id" | "timestamp" | "message" | "level"> & { timestamp?: number }
+export type LogFilter = Partial<Pick<LogEntry, "sessionId" | "traceId" | "subTraceId" | "level">>
+
+export interface Logger {
+  log(level: LogLevel, message: string, context: LogContext): void | Promise<Result<void>>
+}
+export interface LogStore {
+  append(entry: LogEntry): Promise<Result<void>>
+  list(filter?: LogFilter): Promise<Result<LogEntry[]>>
+  exportJSON(filter?: LogFilter): Promise<Result<string>>
+  importJSON(text: string): Promise<Result<number>>
+}
+
+const ownership = new MemoryOwnership()
+const countKey = "smith:logs:v1:count"
+const pageKey = (index: number) => `smith:logs:v1:page:${index}`
+const pageSize = 128
+const archiveSchema = z.strictObject({ version: z.literal(1), entries: z.array(entrySchema) })
+
+function redactEntry(entry: LogEntry): LogEntry {
+  return { ...entry, message: redactText(entry.message),
+    ...(entry.data !== undefined && { data: redactData(entry.data) }) }
+}
+
+/** Share an ownership implementation across hosts when they write to the same database. */
+export class StoredLogs implements LogStore {
+  constructor(private readonly storage: IStorage, private readonly owner: SessionOwnership = ownership) {}
+
+  async append(entry: LogEntry): Promise<Result<void>> {
+    const snapshot = toJsonValue(entry)
+    if (!snapshot.ok) return snapshot
+    const checked = entrySchema.safeParse(snapshot.data)
+    if (!checked.success) return failure("日志条目格式无效")
+    return this.owner.runExclusive(countKey, async () => {
+      const count = await this.count()
+      if (!count.ok) return count
+      return this.write(count.data, [redactEntry(checked.data)])
+    })
+  }
+
+  list(filter: LogFilter = {}): Promise<Result<LogEntry[]>> {
+    return this.owner.runExclusive(countKey, async () => {
+      const count = await this.count()
+      if (!count.ok) return count
+      return this.read(count.data, filter)
+    })
+  }
+
+  async exportJSON(filter?: LogFilter): Promise<Result<string>> {
+    const entries = await this.list(filter)
+    return entries.ok ? success(JSON.stringify({ version: 1, entries: entries.data })) : entries
+  }
+
+  async importJSON(text: string): Promise<Result<number>> {
+    try {
+      const json = toJsonValue(JSON.parse(text))
+      if (!json.ok) return json
+      const archive = archiveSchema.safeParse(json.data)
+      if (!archive.success) return failure("日志归档版本或条目格式无效")
+      return await this.owner.runExclusive(countKey, async () => {
+        const count = await this.count()
+        if (!count.ok) return count
+        const existing = await this.read(count.data, {})
+        if (!existing.ok) return existing
+        const ids = new Set(existing.data.map(entry => entry.id))
+        const fresh = archive.data.entries.filter(entry => {
+          if (ids.has(entry.id)) return false
+          ids.add(entry.id)
+          return true
+        })
+        if (!fresh.length) return success(0)
+        const saved = await this.write(count.data, fresh.map(redactEntry))
+        return saved.ok ? success(fresh.length) : saved
+      })
+    } catch (error) { return failure(describe(error)) }
+  }
+
+  private async count(): Promise<Result<number>> {
+    const stored = await this.storage.get(countKey)
+    if (!stored.ok) return stored
+    const count = stored.data ?? 0
+    return typeof count === "number" && Number.isSafeInteger(count) && count >= 0
+      ? success(count) : failure("日志计数损坏")
+  }
+
+  private async page(index: number, committed: number): Promise<Result<LogEntry[]>> {
+    if (!committed) return success([])
+    const raw = await this.storage.get(pageKey(index))
+    if (!raw.ok) return raw
+    if (!Array.isArray(raw.data) || raw.data.length < committed) return failure("日志分页不完整")
+    const parsed = z.array(entrySchema).safeParse(raw.data.slice(0, committed))
+    return parsed.success ? success(parsed.data.map(redactEntry)) : failure("日志分页格式无效")
+  }
+
+  private async read(count: number, filter: LogFilter): Promise<Result<LogEntry[]>> {
+    const entries: LogEntry[] = []
+    for (let start = 0; start < count; start += pageSize) {
+      const page = await this.page(start / pageSize, Math.min(count - start, pageSize))
+      if (!page.ok) return page
+      for (const entry of page.data) {
+        if ((filter.sessionId === undefined || filter.sessionId === entry.sessionId)
+          && (filter.traceId === undefined || filter.traceId === entry.traceId)
+          && (filter.subTraceId === undefined || filter.subTraceId === entry.subTraceId)
+          && (filter.level === undefined || filter.level === entry.level)) entries.push(entry)
+      }
+    }
+    return success(entries)
+  }
+
+  // The counter commits the batch. A failed batch leaves only an invisible tail, overwritten on retry.
+  private async write(count: number, entries: LogEntry[]): Promise<Result<void>> {
+    let pageIndex = Math.floor(count / pageSize)
+    const tail = await this.page(pageIndex, count % pageSize)
+    if (!tail.ok) return tail
+    let page = tail.data
+    for (let offset = 0; offset < entries.length;) {
+      const chunk = entries.slice(offset, offset + pageSize - page.length)
+      page.push(...chunk)
+      const json = toJsonValue(page)
+      if (!json.ok) return json
+      const saved = await this.storage.set(pageKey(pageIndex), json.data)
+      if (!saved.ok) return saved
+      offset += chunk.length
+      pageIndex++
+      page = []
+    }
+    return this.storage.set(countKey, count + entries.length)
+  }
+}
+
+export class DiagnosticLogger implements Logger {
+  constructor(private readonly store: Pick<LogStore, "append">) {}
+
+  async log(level: LogLevel, message: string, context: LogContext): Promise<Result<void>> {
+    try {
+      const { sessionId, agentId, callId, data, timestamp, traceId, subTraceId } = context
+      const snapshot = data === undefined ? null : toJsonValue(data)
+      if (snapshot && !snapshot.ok) return snapshot
+      return await this.store.append(redactEntry({
+        id: crypto.randomUUID(), timestamp: timestamp ?? Date.now(), traceId, level, message,
+        ...(sessionId !== undefined && { sessionId }), ...(agentId !== undefined && { agentId }),
+        ...(subTraceId !== undefined && { subTraceId }),
+        ...(callId !== undefined && { callId }), ...(snapshot && { data: snapshot.data })
+      }))
+    } catch (error) { return failure(describe(error)) }
+  }
+}
+
+/** A diagnostic subscriber observes events without interrupting their producers. */
+export function attachLogger(bus: Pick<EventBus, "subscribe">, logger: Logger,
+  onFailure?: (message: string) => void): () => void {
+  return bus.subscribe((event, standard) => {
+    const { agentId, sessionId, traceId, subTraceId, callId, timestamp, phase, type, content } = standard
+    const failedTool = event.type === "tool_result" && event.code !== 0
+    const level = type === "error" || failedTool ? "error" : phase === "model_delta" ? "debug" : "info"
+    const data: JsonValue = event.type === "tool_result" ? { phase, type, code: event.code } : { phase, type }
+    try {
+      const result = logger.log(level, content, { agentId, sessionId, traceId, subTraceId, callId, timestamp, data })
+      if (result) void result.then(
+        logged => { if (!logged.ok) onFailure?.(logged.msg) },
+        error => onFailure?.(describe(error))
+      ).catch(() => { /* The host's diagnostic callback is also an observer. */ })
+    } catch (error) { onFailure?.(describe(error)) }
+  })
+}

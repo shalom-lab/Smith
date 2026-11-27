@@ -1,0 +1,52 @@
+export type AgentEvent =
+  | { type: "tool_registered" | "tool_unregistered"; detail: string }
+  | { type: "config_changed" | "prompts_changed" | "providers_changed" | "default_model_changed"; detail: string }
+  | { sessionId: string; type: "context_ready" | "waiting_user_reply" | "waiting_approval" | "done" | "model_capabilities" | "model_start" | "model_delta" | "model_end" | "error" | "stopped"; detail: string }
+  | { sessionId: string; type: "session_loaded" | "session_saved" | "session_error"; detail: string }
+  | { sessionId: string; type: "tool_call" | "tool_progress"; callId: string; detail: string }
+  | { sessionId: string; type: "tool_result"; callId: string; detail: string; code: number }
+export interface EventOrigin { agentId: string; traceId: string; subTraceId?: string }
+export interface AgentStandardEvent extends EventOrigin {
+  sessionId?: string
+  callId?: string
+  type: "think" | "message" | "tool_call" | "error" | "status_change"
+  content: string
+  isInnerThought: boolean
+  timestamp: number
+  phase: AgentEvent["type"]
+}
+export interface EventSink { emit(event: AgentEvent, origin?: EventOrigin): void }
+const categories = {
+  config_changed: "status_change", prompts_changed: "status_change", providers_changed: "status_change",
+  default_model_changed: "status_change",
+  tool_registered: "status_change", tool_unregistered: "status_change", session_loaded: "status_change", session_saved: "status_change",
+  session_error: "error", error: "error", stopped: "status_change", waiting_user_reply: "status_change",
+  waiting_approval: "status_change",
+  model_capabilities: "status_change",
+  context_ready: "think",
+  model_start: "status_change", model_end: "status_change", model_delta: "message", done: "message",
+  tool_call: "tool_call", tool_progress: "tool_call", tool_result: "tool_call"
+} as const satisfies Record<AgentEvent["type"], AgentStandardEvent["type"]>
+export class EventBus implements EventSink {
+  private listeners = new Set<(event: AgentEvent, standard: AgentStandardEvent) => void>()
+  subscribe(listener: (event: AgentEvent, standard: AgentStandardEvent) => void) {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+  subscribeStandard(listener: (event: AgentStandardEvent) => void) {
+    return this.subscribe((_detail, standard) => listener(standard))
+  }
+  emit(event: AgentEvent, origin?: EventOrigin) {
+    const sessionId = "sessionId" in event ? event.sessionId : undefined
+    const standard: AgentStandardEvent = {
+      agentId: origin?.agentId ?? "host", traceId: origin?.traceId ?? crypto.randomUUID(),
+      ...(origin?.subTraceId && { subTraceId: origin.subTraceId }),
+      sessionId, callId: "callId" in event ? event.callId : undefined,
+      phase: event.type, type: categories[event.type], content: event.detail,
+      isInnerThought: event.type === "context_ready", timestamp: Date.now()
+    }
+    for (const listener of this.listeners) {
+      try { listener(event, standard) } catch { /* An observer cannot interrupt the runtime. */ }
+    }
+  }
+}

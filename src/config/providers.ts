@@ -1,0 +1,138 @@
+import { z } from "zod"
+import type { EventSink } from "../core/events.js"
+import { failure, success, type Result } from "../core/result.js"
+import type { SessionOwnership } from "../session/ownership.js"
+import type { IStorage } from "../storage/storage.js"
+import { Catalog } from "./catalog.js"
+import { settingsChanged } from "./events.js"
+
+const name = z.string().trim().min(1)
+const endpoint = name.refine(value => {
+  try {
+    const url = new URL(value)
+    return ["https:", "http:"].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash
+  } catch { return false }
+})
+const provider = z.strictObject({
+  id: name, name, baseUrl: endpoint, models: z.array(name).min(1).refine(list => new Set(list).size === list.length),
+  timeoutMs: z.number().int().positive().optional(), credentialRef: name.optional()
+})
+const selection = z.object({ providerId: name, modelName: name })
+const catalogSchema = z.object({ providers: z.array(provider), selection: selection.nullable() })
+type ProviderCatalog = z.infer<typeof catalogSchema>
+export type ProviderSelection = z.infer<typeof selection>
+export type ProviderInput = Omit<z.input<typeof provider>, "models"> & { models: readonly string[] }
+export type ProviderInfo = Omit<ProviderInput, "credentialRef"> & { hasCredential: boolean }
+
+/** The host resolves opaque references using its vault, OS keychain or environment. */
+export type CredentialResolver = (ref: string, providerId: string) => Promise<Result<string>>
+export type ConnectionProbe = (config: ProviderInfo, apiKey: string | undefined, signal: AbortSignal) => Promise<Result<void>>
+
+function publicInfo(value: ProviderInput): ProviderInfo {
+  const { credentialRef, ...info } = value
+  return { ...info, models: [...info.models], hasCredential: credentialRef !== undefined }
+}
+
+export class ProviderManager {
+  private readonly catalog: Catalog<ProviderCatalog>
+  constructor(storage: IStorage, private readonly resolveCredential: CredentialResolver,
+    private readonly testConnection: ConnectionProbe, owner?: SessionOwnership, private readonly events?: EventSink) {
+    this.catalog = new Catalog(storage, "smith:providers", catalogSchema, () => ({ providers: [], selection: null }), owner)
+  }
+
+  async list(): Promise<Result<ProviderInfo[]>> {
+    const state = await this.catalog.read()
+    return state.ok ? success(state.data.providers.map(publicInfo)) : state
+  }
+
+  async get(id: string): Promise<Result<ProviderInfo | null>> {
+    const state = await this.catalog.read()
+    if (!state.ok) return state
+    const item = state.data.providers.find(row => row.id === id)
+    return success(item ? publicInfo(item) : null)
+  }
+
+  private async withCredentials<T>(item: ProviderInput,
+    action: (config: ProviderInfo, apiKey?: string) => Promise<Result<T>>): Promise<Result<T>> {
+    try {
+      let apiKey: string | undefined
+      if (item.credentialRef) {
+        const secret = await this.resolveCredential(item.credentialRef, item.id)
+        if (!secret.ok || !secret.data) return failure("无法读取 Provider 凭据")
+        apiKey = secret.data
+      }
+      const result = await action(publicInfo(item), apiKey)
+      // Vendor/credential exceptions and messages can echo authorization headers.
+      return result.ok ? success(result.data) : failure("Provider 连接失败", result.code)
+    } catch { return failure("Provider 连接失败") }
+  }
+
+  /** Host-only adapter construction. UI code only needs get/list. */
+  async connect<T>(id: string,
+    create: (config: ProviderInfo, apiKey?: string) => Promise<Result<T>>): Promise<Result<T>> {
+    const state = await this.catalog.read()
+    if (!state.ok) return state
+    const item = state.data.providers.find(row => row.id === id)
+    return item ? this.withCredentials(item, create) : failure("Provider 不存在")
+  }
+
+  async test(config: ProviderInput, signal: AbortSignal): Promise<Result<void>> {
+    const parsed = provider.safeParse(config)
+    if (!parsed.success) return failure("Provider 配置无效")
+    if (signal.aborted) return failure("连接测试已取消")
+    const result = await this.withCredentials(parsed.data, (info, apiKey) => this.testConnection(info, apiKey, signal))
+    return signal.aborted ? failure("连接测试已取消") : result
+  }
+
+  async saveAfterTest(config: ProviderInput, signal: AbortSignal): Promise<Result<ProviderInfo>> {
+    const parsed = provider.safeParse(config)
+    if (!parsed.success) return failure("Provider 配置无效")
+    const item = parsed.data
+    if (item.credentialRef === undefined) delete item.credentialRef
+    if (item.timeoutMs === undefined) delete item.timeoutMs
+    const tested = await this.test(item, signal)
+    if (!tested.ok) return tested
+    let clearedDefault = false
+    return this.catalog.edit(state => {
+      if (signal.aborted) return failure("连接测试已取消")
+      const index = state.providers.findIndex(row => row.id === item.id)
+      if (index < 0) state.providers.push(item)
+      else state.providers[index] = item
+      if (state.selection?.providerId === item.id && !item.models.includes(state.selection.modelName)) {
+        state.selection = null
+        clearedDefault = true
+      }
+      return success(publicInfo(item))
+    }, () => this.providerChanged(clearedDefault))
+  }
+
+  remove(id: string): Promise<Result<void>> {
+    let clearedDefault = false
+    return this.catalog.edit(state => {
+      state.providers = state.providers.filter(row => row.id !== id)
+      if (state.selection?.providerId === id) {
+        state.selection = null
+        clearedDefault = true
+      }
+      return success(undefined)
+    }, () => this.providerChanged(clearedDefault))
+  }
+
+  private providerChanged(clearedDefault: boolean) {
+    settingsChanged(this.events, "providers_changed")
+    if (clearedDefault) settingsChanged(this.events, "default_model_changed")
+  }
+
+  setDefault(providerId: string, modelName: string): Promise<Result<void>> {
+    return this.catalog.edit(state => {
+      if (!state.providers.find(row => row.id === providerId)?.models.includes(modelName)) return failure("Provider 或模型不存在")
+      state.selection = { providerId, modelName }
+      return success(undefined)
+    }, () => settingsChanged(this.events, "default_model_changed"))
+  }
+
+  async getDefault(): Promise<Result<ProviderSelection | null>> {
+    const state = await this.catalog.read()
+    return state.ok ? success(state.data.selection) : state
+  }
+}

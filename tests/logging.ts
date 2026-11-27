@@ -1,0 +1,83 @@
+import { EventBus } from "../src/core/events.js"
+import { failure, type Result } from "../src/core/result.js"
+import { DiagnosticLogger, StoredLogs, attachLogger, type LogEntry } from "../src/logging/logger.js"
+import { MemoryStorage, type JsonValue } from "../src/storage/storage.js"
+
+function check(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message)
+}
+function value<T>(result: Result<T>): T {
+  if (!result.ok) throw new Error(result.msg)
+  return result.data
+}
+
+class IntermittentStorage extends MemoryStorage {
+  failAt = ""
+  override async set(key: string, data: JsonValue) {
+    return key === this.failAt ? failure("injected write failure") : super.set(key, data)
+  }
+}
+
+const storage = new IntermittentStorage()
+const logs = new StoredLogs(storage)
+const logger = new DiagnosticLogger(logs)
+const bus = new EventBus()
+const errors: string[] = []
+const detach = attachLogger(bus, logger, message => errors.push(message))
+const origin = { agentId: "a", traceId: "trace-1" }
+bus.emit({ type: "model_delta", sessionId: "s", detail: "Hi" }, origin)
+bus.emit({ type: "tool_result", callId: "call", sessionId: "s", detail: "failed", code: 1 }, origin)
+detach()
+bus.emit({ type: "done", sessionId: "s", detail: "unobserved" }, origin)
+
+const reopened = new StoredLogs(storage)
+const initial = value(await reopened.list({ sessionId: "s", traceId: origin.traceId }))
+check(initial.length === 2 && initial[0].level === "debug" && initial[1].level === "error", "事件级别和订阅范围")
+check(initial[1].agentId === "a" && initial[1].callId === "call" && initial[0].timestamp > 0, "事件链路标识")
+check(JSON.stringify(initial[1].data) === JSON.stringify({ phase: "tool_result", type: "tool_call", code: 1 }), "工具错误码")
+check(value(await logs.list({ sessionId: "other", traceId: origin.traceId })).length === 0, "过滤条件同时生效")
+
+const peers = [logger, new DiagnosticLogger(reopened)]
+const writes = Array.from({ length: 16 }, (_, i) =>
+  peers[i % peers.length].log("info", String(i), { sessionId: "parallel", traceId: "trace-2" }))
+check((await Promise.all(writes)).every(result => result.ok), "同一日志库允许并发生产者")
+check(value(await logs.list({ level: "info" })).length === 16, "写入不能互相覆盖")
+const subset = value(await logs.exportJSON({ level: "error" }))
+check(value(await reopened.importJSON(subset)) === 0, "导回已存在的行保持幂等")
+
+const remote: LogEntry[] = Array.from({ length: 160 }, (_, i) => ({
+  id: "remote-" + i, timestamp: i, level: "info", message: String(i), traceId: "import"
+}))
+const archive = JSON.stringify({ version: 1, entries: remote })
+for (const key of ["smith:logs:v1:page:1", "smith:logs:v1:count"]) {
+  storage.failAt = key
+  check(!(await logs.importJSON(archive)).ok, "存储错误返回给导入方")
+  check(value(await reopened.list()).length === 18, "导入失败不会暴露半个归档")
+}
+storage.failAt = ""
+check(value(await logs.importJSON(archive)) === remote.length, "重试完整导入")
+check(value(await logs.importJSON(archive)) === 0, "重复导入")
+check(value(await logs.list({ traceId: "import" })).length === 160, "按链路恢复导入记录")
+check(!(await logs.importJSON('{"version":2,"entries":[]}')).ok, "拒绝未知归档版本")
+check(!(await logs.importJSON(JSON.stringify({ version: 1, entries: [...remote, { id: "broken" }] }))).ok,
+  "拒绝损坏条目")
+check(value(await logs.list()).length === 178, "损坏归档不会写入数据")
+
+const failed = new Promise<string>(resolve => {
+  attachLogger(bus, { log: async () => failure("sink unavailable") }, resolve)
+})
+bus.emit({ type: "done", sessionId: "s", detail: "complete" }, origin)
+check(await failed === "sink unavailable" && errors.length === 0, "错误可观测且不打断事件发送")
+value(await logger.log("warn", "Authorization: Bearer raw-secret-for-test", {
+  traceId: "root", subTraceId: "child", data: { headers: { "X-API-Key": "raw-secret-for-test" },
+    body: [{ clientSecret: "raw-secret-for-test", maxTokens: 1024 }],
+    url: "https://example.invalid/?access_token=raw-secret-for-test&ok=true" }
+}))
+value(await logs.importJSON(JSON.stringify({ version: 1, entries: [{
+  ...remote[0], id: "secret", traceId: "root", subTraceId: "child",
+  message: 'report: {"apiKey": "raw-secret-for-test"}', data: { password: "raw-secret-for-test" }
+}] })))
+const safe = value(await logs.exportJSON({ subTraceId: "child" }))
+check(JSON.parse(safe).entries.length === 2 && safe.includes("[REDACTED]") &&
+  !safe.includes("raw-secret-for-test") && safe.includes("1024"), "子链路筛选和日志脱敏")
+console.log("通过：日志订阅、链路过滤、并发写入与可重试的归档导入。")
