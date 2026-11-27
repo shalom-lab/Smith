@@ -1,27 +1,25 @@
-# <img src="assets/brand/smith-logo.svg" alt="" width="48" height="48" align="absmiddle"> Smith · TypeScript Agent Harness
+# Smith
 
-![Smith 项目横幅，黑衣特工的墨镜映着荧光绿代码](assets/brand/smith-banner.png)
+![Smith · TypeScript Agent Harness](assets/brand/smith-banner.png)
 
-Smith 是用 TypeScript 写的通用 Agent 内核。它负责维护对话、请求模型、执行工具，并在需要用户回答或批准操作时暂停和继续。终端、浏览器或桌面应用都可以作为宿主，自行选择模型、存储和工具。仓库自带一个可以连续对话的 CLI。
+Smith 是一个可嵌入终端、浏览器和桌面应用的 TypeScript Agent 内核。宿主选择模型、存储和工具，Smith 负责维护对话并执行工具调用。遇到信息不足或需要授权的操作时，Smith 会保存进度，等用户回答或批准后继续。
 
-[技术架构](ARCHITECTURE.md) · [TypeScript 接口约定](docs/单Agent-TypeScript接口约定.md) · [单 Agent 开发设计](docs/单Agent开发设计.md)
+## 快速开始
 
-[Logo · SVG](assets/brand/smith-logo.svg) · [Logo · PNG](assets/brand/smith-logo.png) · [竖版海报](assets/brand/smith-poster.png)
-
-## 在终端运行
-
-在项目根目录使用 Node.js 22.16 或更高版本运行以下命令。
+需要 Node.js 22.16 或更高版本。在项目根目录运行以下命令。
 
 ```sh
 npm ci
 npm run smith
 ```
 
-在 `你 >` 后输入第一条消息，也可以用 `npm run smith -- "你好，Smith"` 带入首条消息。回复后可以继续聊，输入 `/exit` 退出。示例把会话和笔记保存在内存里，退出进程后清空。
+未配置模型时，CLI 会运行离线演示，无需 API 密钥。在 `你 >` 后输入 `Smith`，选 `1` 统计字符数。Smith 会展示结果 `5` 并询问是否写入笔记。输入 `y`，它就会把结果记下来。
 
-**离线试跑**　未设置模型模式时，CLI 使用离线统计演示，也可以显式设置 `SMITH_MODEL_MODE=offline`。输入 `Smith`，选 `1` 统计字符数，预览中会显示 `5`。输入 `y` 批准后，结果会写入本次运行的笔记。
+CLI 支持连续对话，也可以用 `npm run smith -- "你好，Smith"` 带入第一条消息。输入 `/exit` 退出。示例的会话和笔记都存在内存中，只在本次运行期间保留。
 
-**接入大模型**　在项目根目录的 `.env` 填写以下配置。使用其他兼容 Chat Completions 的服务时，把地址、模型名和密钥一起换成该服务的值。启动命令会读取 `.env`，终端已有的同名变量优先。
+## 接入大模型
+
+下面是项目根目录 `.env` 的 OpenAI 配置示例。在 `SMITH_API_KEY` 中填入自己的密钥。
 
 ```dotenv
 SMITH_MODEL_MODE=openai-compatible
@@ -30,6 +28,12 @@ SMITH_MODEL_NAME=gpt-4.1-mini
 SMITH_API_KEY=
 ```
 
-## 开发与验证
+重新运行 `npm run smith` 即可与模型对话。其他兼容 Chat Completions 的服务可以使用各自的地址、模型名和密钥。要切回离线演示，将 `SMITH_MODEL_MODE` 设为 `offline`。终端中已有的同名环境变量优先于 `.env`。
 
-`npm run build` 编译 TypeScript，`npm test` 编译并运行测试。想把 Smith 接进自己的应用，可以从宿主如何注入模型和存储看起。[宿主组装示例](ARCHITECTURE.md#宿主如何组装-smith) · [CLI 源码](examples/smith.ts)
+## 开发
+
+`npm run build` 编译 TypeScript，`npm test` 编译并运行测试。
+
+- **接入应用**　组装模型、会话存储和事件总线。[技术架构与示例](ARCHITECTURE.md#宿主如何组装-smith)
+- **扩展内核**　查阅模型适配器、存储驱动和工具的接口签名。[TypeScript 接口约定](docs/单Agent-TypeScript接口约定.md)
+- **理解运行流程**　了解工具按需加载、用户追问和审批恢复的设计依据。[单 Agent 开发设计](docs/单Agent开发设计.md)
