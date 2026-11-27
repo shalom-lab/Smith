@@ -188,4 +188,41 @@ check(validAnswer.ok, "可选字段为 undefined 时应以省略字段的形式�
 const partial = await customToolReply("批量")
 check(partial.ok && Array.isArray(partial.data) && partial.data.length === 4 && !partial.data[0].ok &&
   partial.data[1].code === 42 && !partial.data[2].ok && partial.data[3].ok, "批量委派应分别保存每项工具结果")
+
+let routed = 0
+const otherRole: Delegation = { roles: ["other"],
+  async spawn() { routed++; return success(first) },
+  async answer() { routed++; return success([{ questionId: "opinion", text: "answer" }]) } }
+check(!(await customToolReply("单项", otherRole)).ok && !(await customToolReply("问角色", otherRole)).ok && routed === 0,
+  "第三方委派器只能收到当前实例允许的角色")
+check(!smith.open({ sessionId: "no-roles", systemPrompt: "", delegation: { ...otherRole, roles: [] } }).listTools()
+  .some(tool => tool.name === "spawn_agent"), "没有获准的角色时应隐藏委派工具")
+
+let startBlock!: () => void, endBlock!: () => void
+const startedBlock = new Promise<void>(resolve => { startBlock = resolve })
+const unblock = new Promise<void>(resolve => { endBlock = resolve })
+const queueRoles = new Map([["busy", profile("占用", binding(async () => {
+  startBlock(); await unblock; return done("结束")
+}))], ["removed", profile("旧配置", binding(async () => done("旧角色")))],
+  ["updated", profile("旧配置", binding(async () => done("旧配置")))]])
+queueRoles.set("revoked", queueRoles.get("updated")!)
+const allowed = [...queueRoles.keys()]
+const pool = new Orchestrator(smith, { roles: queueRoles, concurrency: 1 })
+const delegated = pool.delegation(grants, allowed)
+const send = (role: string) => delegated.spawn!({ role, task: "测试" }, { agentId: "parent", traceId: "queue" }, new AbortController().signal)
+const occupied = send("busy")
+await startedBlock
+const removed = send("removed")
+const updated = send("updated")
+const revoked = send("revoked")
+queueRoles.delete("removed")
+allowed.splice(allowed.indexOf("revoked"), 1)
+queueRoles.set("updated", profile("新配置", binding(async () => done("新配置"))))
+queueRoles.set("another", queueRoles.get("updated")!)
+allowed.push("another")
+const extraRole = send("another")
+endBlock()
+check((await occupied).ok && !(await removed).ok && (await updated).data?.text === "新配置" &&
+  !(await revoked).ok && !(await extraRole).ok && !delegated.roles.includes("revoked"),
+  "排队期间撤下、更新或另行注册的角色应按本次授权和启动时的目录处理")
 console.log("通过：单项与并发委派、权限掩码、会话与链路隔离、角色回答、顺序讨论及取消。")

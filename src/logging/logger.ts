@@ -1,7 +1,8 @@
 import { z } from "zod"
 import type { EventBus } from "../core/events.js"
 import { describe, failure, success, type Result } from "../core/result.js"
-import { MemoryOwnership, type SessionOwnership } from "../session/ownership.js"
+import type { SessionOwnership } from "../session/ownership.js"
+import { storageOwner } from "../storage/coordination.js"
 import { toJsonValue, type IStorage, type JsonValue } from "../storage/storage.js"
 import { redactData, redactText } from "./redact.js"
 
@@ -31,7 +32,6 @@ export interface LogStore {
   importJSON(text: string): Promise<Result<number>>
 }
 
-const ownership = new MemoryOwnership()
 const countKey = "smith:logs:v1:count"
 const pageKey = (index: number) => `smith:logs:v1:page:${index}`
 const pageSize = 128
@@ -53,7 +53,7 @@ function redactEntry(entry: LogEntry): LogEntry {
 
 /** Share an ownership implementation across hosts when they write to the same database. */
 export class StoredLogs implements LogStore {
-  constructor(private readonly storage: IStorage, private readonly owner: SessionOwnership = ownership) {}
+  constructor(private readonly storage: IStorage, private readonly owner: SessionOwnership = storageOwner(storage)) {}
 
   async append(entry: LogEntry): Promise<Result<void>> {
     const snapshot = toJsonValue(entry)

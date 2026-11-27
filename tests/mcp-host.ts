@@ -83,3 +83,20 @@ test("MCP stdio negotiates a version and calls the real Smith session", { timeou
   child.stdin.end()
   assert.equal((await exited)[0], 0)
 })
+
+test("stdio shuts down when the client's response pipe closes with a reply outstanding", { timeout: 15000 }, async t => {
+  const child = spawn(process.execPath, [fileURLToPath(new URL("../examples/mcp-stdio.js", import.meta.url))],
+    { stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
+  t.after(() => { if (child.exitCode === null) child.kill() })
+  let stderr = ""
+  child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk })
+  const exited = once(child, "close")
+  const firstReply = once(child.stdout, "data")
+  const ping = (id: number) => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "ping" }) + "\n")
+  ping(1)
+  await firstReply
+  child.stdout.destroy()
+  ping(2)
+  assert.equal((await exited)[0], 0, stderr)
+  assert.doesNotMatch(stderr, /Unhandled|EPIPE/)
+})

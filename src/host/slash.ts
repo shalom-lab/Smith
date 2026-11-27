@@ -34,6 +34,7 @@ export class SlashCommandRegistry {
   }
 
   async dispatch(input: string): Promise<Result<SlashOutcome>> {
+    if (typeof input !== "string") return failure("命令输入必须是文本")
     const commandText = input.trimStart()
     if (!commandText.startsWith("/")) return success({ kind: "send", text: input })
     if (commandText.startsWith("//")) {

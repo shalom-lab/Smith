@@ -162,3 +162,29 @@ attachLogger(updates, { async log() { return failure("asynchronous storage failu
 updates.emit(notification)
 await new Promise(resolve => setTimeout(resolve, 0))
 check(failures === 2, "同步和异步日志失败应各通知一次，观察回调拒绝应被隔离")
+
+let enter!: () => void, release!: () => void
+const entered = new Promise<void>(resolve => { enter = resolve })
+const gate = new Promise<void>(resolve => { release = resolve })
+class SlowStore extends MemoryStorage {
+  override async get(key: string) { enter(); await gate; return super.get(key) }
+}
+const blocked = new StoredLogs(new SlowStore()).list()
+await entered
+let timer: ReturnType<typeof setTimeout> | undefined
+try {
+  const separate = new StoredLogs(new MemoryStorage())
+  const result = await Promise.race([separate.append(remote[0]), new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("独立日志库被慢后端的锁阻塞")), 2000)
+  })])
+  check(result.ok, result.msg)
+} finally { clearTimeout(timer); release(); await blocked }
+
+const shared = new MemoryStorage()
+function bridge() {
+  return { get: shared.get.bind(shared), set: shared.set.bind(shared), remove: shared.remove.bind(shared) }
+}
+const opaqueWriters = [new StoredLogs(bridge()), new StoredLogs(bridge())]
+const bridged = await Promise.all(remote.slice(0, 16).map((entry, i) => opaqueWriters[i % 2].append(entry)))
+check(bridged.every(result => result.ok) && value(await opaqueWriters[0].list()).length === 16,
+  "未标识底层介质的独立包装器仍须共用默认锁")

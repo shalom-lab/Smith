@@ -1,4 +1,5 @@
 import { describe, failure, success, type Result } from "../core/result.js"
+import { resourceId } from "./coordination.js"
 
 export type JsonValue =
   | null | boolean | number | string
@@ -6,6 +7,8 @@ export type JsonValue =
   | { readonly [key: string]: JsonValue }
 
 export interface IStorage {
+  /** Optional common identity for wrappers sharing a backend in this JS realm. */
+  readonly coordinationId?: string
   get(key: string): Promise<Result<JsonValue | null>>
   set(key: string, value: JsonValue): Promise<Result<void>>
   remove(key: string): Promise<Result<void>>
@@ -47,6 +50,7 @@ function copyProperty(object: object, key: string, parents: Set<object>): JsonVa
 }
 
 export class MemoryStorage implements IStorage {
+  readonly coordinationId = resourceId(this)
   private readonly values = new Map<string, JsonValue>()
   async keys(prefix: string) {
     return success([...this.values.keys()].filter(key => key.startsWith(prefix)).sort())
@@ -86,10 +90,12 @@ export class WebStorageReaderWriter implements Pick<IStorage, "get" | "set"> {
 }
 
 export class WebStorage extends WebStorageReaderWriter implements IStorage {
+  readonly coordinationId: string
   readonly keys?: IStorage["keys"]
   constructor(private readonly webStorage: Pick<Storage, "getItem" | "setItem" | "removeItem"> &
     Partial<Pick<Storage, "key" | "length">>) {
     super(webStorage)
+    this.coordinationId = resourceId(webStorage)
     if (typeof webStorage.key === "function" && "length" in webStorage) {
       this.keys = async prefix => {
         try {

@@ -2,8 +2,11 @@ import { PromptManager } from "../src/config/prompts.js"
 import { failure, success, type Result } from "../src/core/result.js"
 import { ChatSessionManager } from "../src/session/manager.js"
 import { MemoryOwnership } from "../src/session/ownership.js"
-import { StoredSessions } from "../src/session/store.js"
+import { BrowserSessions, StoredSessions } from "../src/session/store.js"
 import { MemoryStorage, type JsonValue } from "../src/storage/storage.js"
+import { Smith } from "../src/smith.js"
+import { Catalog } from "../src/config/catalog.js"
+import { z } from "zod"
 
 function assert(value: unknown, message: string): asserts value { if (!value) throw new Error(message) }
 function data<T>(result: Result<T>) { if (!result.ok) throw new Error(result.msg); return result.data }
@@ -22,6 +25,27 @@ const manager = new ChatSessionManager(directory, sessions, prompts)
 const prompt = data(await prompts.create({ name: "P", content: "initial", isDefault: true }))
 const meta = data(await manager.create({ title: "session", providerId: "test", modelName: "m" }))
 const id = meta.id
+// A JavaScript host can supply valid JSON that violates the directory contract.
+const originalDirectory = JSON.stringify(data(await directory.get("smith:session-directory")))
+assert(!(await manager.create({ providerId: 3 as unknown as string })).ok, "malformed metadata entered the directory")
+assert(!(await manager.create({ title: 3 as unknown as string })).ok && !(await manager.rename(id, null as unknown as string)).ok,
+  "malformed host input must return a failed Result")
+assert(JSON.stringify(data(await directory.get("smith:session-directory"))) === originalDirectory &&
+  data(await manager.list()).length === 1, "rejected reservation damaged existing sessions")
+
+const entries = new MemoryStorage()
+data(await entries.set("catalog", [{ label: "legacy" }]))
+let callbacks = 0
+const catalog = new Catalog(entries, "catalog", z.array(z.object({ label: z.string(), enabled: z.boolean().default(true) })),
+  () => [], undefined, () => { callbacks++ })
+const invalidEdit = await catalog.edit(items => {
+  items[0].enabled = 0 as unknown as boolean
+  return success(undefined)
+})
+assert(!invalidEdit.ok && callbacks === 0 && JSON.stringify(data(await entries.get("catalog"))) === '[{"label":"legacy"}]',
+  "a rejected edit wrote or announced a commit")
+data(await catalog.edit(items => { items[0].label = "edited"; return success(undefined) }))
+assert(data(await catalog.read())[0].enabled && Number(callbacks) === 1, "valid edits of legacy records must commit normally")
 data(await prompts.update(prompt.id, { content: "new instructions" }))
 assert(data(await sessions.load(id))?.prompt === "initial", "template edits changed old session")
 data(await manager.applyPrompt(id, prompt.id))
@@ -61,4 +85,63 @@ data(await storage.set("smith:session:legacy-history", {
 }))
 const legacy = data(await manager.getHistory("legacy-history"))[0].id
 assert(legacy && data(await restarted.getHistory("legacy-history"))[0].id === legacy, "old history ids were not migrated")
-console.log("session directory and formal history passed")
+
+// Input can be durable before its first session checkpoint. A deletion must still
+// observe that inbox, even after the original process and directory manager are gone.
+class InterruptedStorage extends MemoryStorage {
+  failCheckpoint = true
+  failCleanup = true
+  override async set(key: string, value: JsonValue) {
+    if (this.failCheckpoint && key.startsWith("smith:session:")) {
+      this.failCheckpoint = false
+      return failure("lost first checkpoint")
+    }
+    return super.set(key, value)
+  }
+  override async remove(key: string) {
+    if (this.failCleanup && key.startsWith("smith:inbox:")) {
+      this.failCleanup = false
+      return failure("cannot remove inbox yet")
+    }
+    return super.remove(key)
+  }
+}
+const interrupted = new InterruptedStorage()
+const owner = new MemoryOwnership()
+const reopen = () => new StoredSessions(interrupted, undefined, owner)
+const queueId = "awaiting-first-checkpoint"
+let generated = 0
+const start = () => new Smith({ sessions: reopen(), currentModel: () => ({
+  model: { providerId: "test", modelName: "test" }, supportsTools: true,
+  budget: { window: 10000, reserve: 100, count: () => 100 },
+  adapter: { async generate() { generated++; return success({ role: "assistant", content: "done" }) } }
+}) }).open({ sessionId: queueId, systemPrompt: "" })
+assert(!(await start().queue("durable job")).ok && data(await reopen().load(queueId)) === null, "must exercise an absent snapshot")
+const clean = () => new ChatSessionManager(directory, reopen()).delete(queueId)
+assert(!(await clean()).ok && data(await reopen().inbox.read(queueId)).length === 1, "deleted a queue awaiting its first checkpoint")
+data(await start().runQueued())
+assert(generated === 1, "durable input lost or duplicated")
+assert(!(await clean()).ok && data(await reopen().load(queueId)) !== null, "inbox error must preserve the snapshot for retry")
+data(await clean())
+data(await clean())
+assert(data(await interrupted.keys("smith:inbox:")).length === 0 && data(await reopen().load(queueId)) === null,
+  "inbox key or snapshot remained after retry")
+
+for (const removable of [true, false]) {
+  const records = new Map<string, string>()
+  const browser = new BrowserSessions({
+    getItem: key => records.get(key) ?? null, setItem: (key, value) => records.set(key, value),
+    ...(removable && { removeItem: (key: string) => { records.delete(key) } })
+  }, undefined, owner)
+  const chats = new ChatSessionManager(directory, browser)
+  const created = data(await chats.create())
+  data(await browser.inbox.append(created.id, "consumed", null))
+  const item = data(await browser.inbox.read(created.id))[0]
+  data(await browser.inbox.acknowledge(created.id, [item.id]))
+  data(await chats.delete(created.id))
+  data(await chats.delete(created.id))
+  assert(data(await browser.load(created.id)) === null && !data(await browser.inbox.read(created.id)).length,
+    "legacy browser sessions must still support deletion")
+  if (removable) assert(!records.size, "real Web Storage keys should be released")
+}
+console.log("session directory, history and inbox cleanup passed")

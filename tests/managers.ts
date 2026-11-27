@@ -7,6 +7,10 @@ function assert(value: unknown, message: string): asserts value { if (!value) th
 function data<T>(result: Result<T>) { if (!result.ok) throw new Error(result.msg); return result.data }
 const storage = new MemoryStorage()
 const config = new ConfigManager(storage)
+for (const key of [null, 1] as unknown as string[]) {
+  assert(!(await config.get(key)).ok && !(await config.set(key, "x")).ok && !(await config.remove(key)).ok,
+    "JavaScript host input errors must return a Result and leave settings alone")
+}
 data(await config.set("providers", { enabled: true }))
 assert(JSON.stringify(data(await config.get("providers"))) === '{"enabled":true}', "host settings did not round-trip")
 data(await config.remove("providers"))

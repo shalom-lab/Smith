@@ -21,6 +21,7 @@ test("slash commands dispatch locally, keep literal input and report registratio
   assert.deepEqual((await registry.dispatch("  //echo ")).data, { kind: "send", text: "  /echo " })
   assert.deepEqual((await registry.dispatch("  plain ")).data, { kind: "send", text: "  plain " })
   assert.equal((await registry.dispatch("/typo")).ok, false)
+  assert.equal((await registry.dispatch(null as unknown as string)).ok, false)
   registry.register({ ...command, name: "broken", run: () => { throw new Error("handler failed") } })
   assert.equal((await registry.dispatch("/broken")).msg, "handler failed")
   registry.register({ ...command, name: "invalid", run: () => null } as unknown as SlashCommand)

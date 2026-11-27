@@ -27,13 +27,15 @@ const initialize = z.object({ protocolVersion: z.string().min(1), capabilities: 
 const call = z.object({ name: z.string(), arguments: z.record(z.string(), z.unknown()).optional() })
 const active = new Map<Id, AbortController>()
 let phase: "new" | "negotiated" | "ready" = "new"
+let closed = false
 
 function write(id: Id | null, response: object) {
-  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, ...response }) + "\n")
+  if (!closed) process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, ...response }) + "\n")
 }
 function error(id: Id | null, code: number, message: string) { write(id, { error: { code, message } }) }
 
 async function receive(line: string) {
+  if (closed) return
   let value: unknown
   try { value = JSON.parse(line) } catch { return error(null, -32700, "Parse error") }
   const parsed = request.safeParse(value)
@@ -78,5 +80,25 @@ async function receive(line: string) {
 }
 
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity })
+function shutdown() {
+  if (closed) return
+  closed = true
+  for (const controller of active.values()) controller.abort()
+  lines.close()
+  process.stdin.destroy()
+  smith.close()
+}
+
+function transportError(error: NodeJS.ErrnoException) {
+  // When the client has already detached its reader, an outstanding reply can hit a broken pipe.
+  if (!closed && error.code !== "EPIPE" && error.code !== "ECONNRESET") {
+    process.exitCode = 1
+    console.error("MCP stdio transport failed", error.code ?? error.name)
+  }
+  shutdown()
+}
+lines.on("error", transportError)
+process.stdout.on("error", transportError)
+process.stdout.on("close", shutdown)
 lines.on("line", line => { void receive(line) })
-lines.on("close", () => { for (const controller of active.values()) controller.abort() })
+lines.on("close", shutdown)

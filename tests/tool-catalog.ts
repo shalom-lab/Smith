@@ -89,8 +89,16 @@ test("the model can continue legacy search results without exposing the full cat
       assert.match(last.result.msg, /part07/)
       return find("second", { query: "component", cursor: "part07" })
     }
-    assert.deepEqual(last.result.data, { items: ["part08", "part09"].map(name => ({ name, description: "component",
-      source: {kind: "local"}, supportsApproval: false })), hasMore: false })
+    if (last.callId === "second") {
+      assert.deepEqual(last.result.data, { items: ["part08", "part09"].map(name => ({ name, description: "component",
+        source: {kind: "local"}, supportsApproval: false })), hasMore: false })
+      return find("browse", {})
+    }
+    const page = last.result.data as { items: { name: string }[]; nextCursor?: string; hasMore: boolean }
+    assert.equal(page.items.length, 8)
+    assert.ok(page.hasMore)
+    assert.equal(page.nextCursor, "part07")
+    assert.ok(page.items.every(item => !("inputSchema" in item)))
     return success({ role: "assistant", content: "done" })
   } }
   const runtime = new AgentRuntime({ sessionId: "page", systemPrompt: "test", sessions: new MemorySessions(),

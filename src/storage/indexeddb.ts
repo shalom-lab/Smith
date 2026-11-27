@@ -1,5 +1,6 @@
 import { describe, failure, success, type Result } from "../core/result.js"
 import { toJsonValue, type IStorage, type JsonValue } from "./storage.js"
+import { resourceId } from "./coordination.js"
 
 const objectStore = "kv"
 
@@ -9,7 +10,10 @@ export interface IndexedDBOptions {
 }
 
 export class IndexedDBStorage implements IStorage {
-  private constructor(private readonly database: IDBDatabase) {}
+  readonly coordinationId: string
+  private constructor(private readonly database: IDBDatabase, factory: IDBFactory) {
+    this.coordinationId = JSON.stringify([resourceId(factory), database.name])
+  }
 
   static async open(options: IndexedDBOptions = {}): Promise<Result<IndexedDBStorage>> {
     try {
@@ -36,7 +40,7 @@ export class IndexedDBStorage implements IStorage {
             return
           }
           db.onversionchange = () => db.close()
-          resolve(success(new IndexedDBStorage(db)))
+          resolve(success(new IndexedDBStorage(db, factory)))
         }
       })
     } catch (error) { return failure(describe(error)) }

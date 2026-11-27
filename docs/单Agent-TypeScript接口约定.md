@@ -30,6 +30,8 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 - 模型、工具、存储、会话操作使用 `Promise<Result<T>>`。结果包含 `ok`、`code`、`data`、字符串 `msg` 和 `notifyType`。成功时 `ok` 为 true，`code` 为 0，`notifyType` 为 `silent`，`success(data)` 默认使用空消息。失败时 `ok` 为 false，`code` 为有限非零数，`data` 为 null，`notifyType` 为 `toast` 或 `alert`。纯计算、注册、订阅可直接返回。
 - `get(key)` 成功且 data 为 null 表示空值或缺键。读取异常是失败 Result。写入前检查 JSON 能否无损往返，类对象、稀疏数组及循环引用需要先转换。
 - `IndexedDBStorage.open({name, factory?})` 异步打开数据库。`SQLiteStorage.open(database)` 要求同步建表、同步准备语句，读写方法等待语句结果。连接由宿主关闭。`openHostStorage()` 可为配置和正式记录选用不同后端。
+- SQLite 保留既有 TEXT 键，包含 NUL 的旧键也可按完整名称枚举。新写入的键若含未配对的 UTF-16 代理项，驱动用独立的 BLOB 表示保存。旧版驱动若曾将这些键折叠成同一个替换字符（U+FFFD），库中已丢失的差异只能从原始数据或备份恢复。
+- 在同一 JavaScript 环境，配置目录和诊断日志按底层存储协调写入。每个 MemoryStorage、Web Storage 后端对象、IndexedDB 工厂与库名都有自己的协调范围。提供 `location()` 的 SQLite 连接按实际数据库路径共享锁。宿主可向 `SQLiteStorage.open(database, coordinationId?)` 传入同一标识以协调不同桥接或路径别名，第三方驱动可提供 `IStorage.coordinationId`。无法识别后端的驱动共用保守的默认锁。跨进程或跨标签页的写入者应统一注入 `SessionOwnership`。
 - 支持枚举的驱动提供 `keys(prefix): Promise<Result<string[]>>`，按区分大小写的字面前缀列出键。自定义驱动可以只实现必需的 `get/set/remove`。Web Storage 后端提供原生 `key/length`、SQLite 语句提供 `all` 时开放枚举。[驱动验收](../tests/drivers.ts)
 - `StoredSessions(storage, events?, ownership?)` 组合业务仓库。审批及会话管理使用共享所有权，内存宿主使用 `MemoryOwnership`，浏览器跨标签页可使用 `BrowserOwnership`。多进程宿主自行提供覆盖全部写入者的锁。[存储](../src/storage/storage.ts) · [会话仓库](../src/session/store.ts)
 
@@ -68,7 +70,7 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 
 `resident` 常驻完整定义，`discoverable` 先展示名称和用途，再由模型展开，`internal` 供宿主的工具组合使用。权限分别为 `allow/ask/deny`。隐藏的内部调用也要检查授权，需审批的内部操作交回顶层审批。远程客户端、传输和身份认证由宿主注入。默认 MCP Schema 编译器支持常用 JSON Schema 子集，遇到不支持的约束会拒绝注册；宿主可注入完整校验器。
 
-- **检索与翻页**　`search_tools({query})` 兼容原有数组返回值。有更多结果时 `msg` 给出续页线索。显式传入 `limit` 或 `cursor` 返回 `{items, hasMore, nextCursor?}`，用同一个查询继续。注册表默认每页 8 项，最多 32 项。
+- **检索与翻页**　模型尚不知道工具名称时，可用 `search_tools({})` 浏览获准发现的工具，返回 `{items, hasMore, nextCursor?}`。用相同筛选条件和新游标继续，每页默认 8 项，最多 32 项。搜索与翻页都只返回简卡，展开后才加载参数定义。已有的 `search_tools({query})` 保留数组返回值及 `msg` 续页提示。
 - **批准写入**　只读 `prepare` 产生预览和目标版本。注册表将目标版本与工具来源、注册身份和修订绑定，再持久化待审批项。宿主可声明稳定的 `revision` 以便重启后验证同一实现，行为改变时应更换修订。热替换、版本不匹配或缺少跨重启身份证据都需重新预览。实际写入由工具原子比较目标版本，变化时返回 `STALE_APPROVAL`。[工具注册表](../src/tools/registry.ts)
 - **MCP 接入**　`McpCatalogOptions.guardFor(remoteName)` 由可信宿主提供远程写操作的预览和条件提交。宿主可通过 `supportsApproval` 判断能否开放逐次审批。目录上限 `maxPages/maxTools` 默认为 64 页、1024 项。第四个参数 `signal` 管理本次目录发现，宿主可另传 `options.connectionSignal` 并在该连接关闭时取消它，让 Smith 移除这条连接仍持有的工具。每次重连使用新的信号。[MCP 接口](../src/tools/mcp.ts)
 

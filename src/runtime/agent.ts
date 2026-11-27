@@ -72,7 +72,7 @@ export class AgentRuntime {
     const { allowAskUser, delegation } = this.options
     return builtinSpecs.flatMap(tool => {
       if (tool.name === "ask_user" && allowAskUser === false) return []
-      if (tool.name === "spawn_agent") return delegation?.spawn
+      if (tool.name === "spawn_agent") return delegation?.spawn && delegation.roles.length
         ? [{ ...tool, description: tool.description + " Roles: " + delegation.roles.join(", ") }] : []
       return [tool]
     }).map(tool => structuredClone(tool))
@@ -85,7 +85,7 @@ export class AgentRuntime {
   }
 
   async steer(text: string): Promise<Result<void>> {
-    if (!text.trim()) return failure("补充输入不能为空")
+    if (typeof text !== "string" || !text.trim()) return failure("补充输入需要非空文本")
     if (this.options.abortSignal?.aborted) return failure("执行已停止")
     await this.inputReady
     const { sessions, sessionId } = this.options
@@ -103,7 +103,7 @@ export class AgentRuntime {
   }
 
   async queue(text: string): Promise<Result<void>> {
-    if (!text.trim()) return failure("排队输入不能为空")
+    if (typeof text !== "string" || !text.trim()) return failure("排队输入需要非空文本")
     const { sessions, sessionId } = this.options
     if (!sessions.inbox) return failure("会话仓库未配置输入收件箱")
     const { abortSignal } = this.options
@@ -273,7 +273,7 @@ export class AgentRuntime {
 
   /** A normal host send steers an active task, including one waiting for an answer. */
   async send(text: string): Promise<Result<Outcome | { status: "steered" }>> {
-    if (!text.trim()) return failure("输入不能为空")
+    if (typeof text !== "string" || !text.trim()) return failure("输入需要非空文本")
     const { sessions, sessionId } = this.options
     const loaded = await sessions.load(sessionId)
     if (!loaded.ok) return loaded
@@ -421,7 +421,7 @@ export class AgentRuntime {
     }
     if ("input" in action) {
       if (state.pending || state.approval) return failure("请处理当前待办或停止执行")
-      if (!action.input.trim()) return failure("输入不能为空")
+      if (typeof action.input !== "string" || !action.input.trim()) return failure("输入需要非空文本")
       const ready = await this.prepareNewInput(state, signal)
       if (!ready.ok) return ready
       state.taskId = crypto.randomUUID()
@@ -566,13 +566,14 @@ export class AgentRuntime {
         } else if (call.name === "ask_user") {
           const parsed = askSchema.safeParse(call.args)
           if (parsed.success && parsed.data.responder && parsed.data.responder !== "human") {
-            const answer = this.options.delegation?.answer
-            if (answer) {
+            const delegation = this.options.delegation
+            const answer = delegation?.answer
+            const responder = parsed.data.responder
+            if (answer && delegation.roles.includes(responder)) {
               const marked = await this.markOperation(state, call)
               if (!marked.ok) return marked
-              const responder = parsed.data.responder
               const reply = await invokeDelegation("ask_user.answer", parseAnswers,
-                () => answer(responder, parsed.data, this.origin!, signal, tools.permission))
+                () => answer.call(delegation, responder, parsed.data, this.origin!, signal, tools.permission))
               result = reply
               if (reply.ok) {
                 const matched = validateAnswers(parsed.data, reply.data)
@@ -580,7 +581,7 @@ export class AgentRuntime {
               }
               state.inFlight = null
               delete state.operationId
-            } else result = failure("未配置 Agent 回答者")
+            } else result = failure("当前实例未开放该 Agent 回答者")
           } else if (parsed.success) {
             state.pending = { callId: call.id, questions: parsed.data.questions }
             const saved = await this.save(state)
@@ -699,10 +700,13 @@ export class AgentRuntime {
   private async execute(call: ToolCall, state: Session, signal: AbortSignal): Promise<Result<unknown>> {
     const { tools } = this.options
     if (call.name === "spawn_agent") {
-      const spawn = this.options.delegation?.spawn
+      const delegation = this.options.delegation
+      const spawn = delegation?.spawn
       if (!spawn) return failure("当前实例未开放 spawn_agent")
-      const runChild = (task: SpawnRequest) => invokeDelegation("spawn_agent", parseReport,
-        () => spawn(task, this.origin!, signal, tools.permission))
+      const runChild = (task: SpawnRequest) => delegation.roles.includes(task.role)
+        ? invokeDelegation("spawn_agent", parseReport,
+          () => spawn.call(delegation, task, this.origin!, signal, tools.permission))
+        : Promise.resolve(failure("该角色不在本次委派范围内"))
       const batch = spawnToolSchema.safeParse(call.args)
       if (batch.success && batch.data.tasks) {
         if (Object.keys(batch.data).length !== 1) return failure("请提交单项任务或一组 tasks")
@@ -717,10 +721,10 @@ export class AgentRuntime {
       const args = searchToolsSchema.safeParse(call.args)
       if (!args.success) return failure(args.error.message)
       const { query, cursor, limit } = args.data
-      if (!tools.searchPage) return cursor === undefined && limit === undefined
+      if (!tools.searchPage) return query !== undefined && cursor === undefined && limit === undefined
         ? success(tools.search(query)) : failure("此宿主工具目录未提供分页检索")
-      const page = tools.searchPage(query, { cursor, limit })
-      if (cursor !== undefined || limit !== undefined || !page.ok) return page
+      const page = tools.searchPage(query ?? "", { cursor, limit })
+      if (query === undefined || cursor !== undefined || limit !== undefined || !page.ok) return page
       // Older callers consume an array. Its Result still carries a continuation when available.
       const cards = page.data.items.map(({ name, description }) => ({ name, description }))
       return { ...success(cards), msg: page.data.hasMore ? "More tools: repeat search_tools with cursor " + JSON.stringify(page.data.nextCursor) : "" }

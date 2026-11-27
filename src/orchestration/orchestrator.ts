@@ -86,10 +86,13 @@ export class Orchestrator {
   }
 
   delegation(parent: Grants, roles: readonly string[], lineage: readonly string[] = []): Delegation {
+    const initialRoles = [...new Set(roles)]
+    const allowed = (role: string) => initialRoles.includes(role) && roles.includes(role)
+    const ancestors = [...lineage]
     const spawn = (request: SpawnRequest, origin: EventOrigin, signal: AbortSignal, caller?: CallerPermissions) =>
-      this.dispatch(parent, roles, lineage, request, origin, signal, caller)
+      this.dispatch(parent, allowed, ancestors, request, origin, signal, caller)
     return {
-      roles: roles.slice(), spawn,
+      get roles() { return initialRoles.filter(role => roles.includes(role)) }, spawn,
       async answer(role, ask, origin, signal, caller) {
         const task = "回答以下问题。仅输出 JSON 答案数组，每项含 questionId，文本用 text，选择用 optionIds，可选 otherText。\n" +
           JSON.stringify({ questions: ask.questions, ...(ask.context && { context: ask.context }) })
@@ -104,16 +107,17 @@ export class Orchestrator {
     }
   }
 
-  private dispatch(parent: Grants, roles: readonly string[], lineage: readonly string[], input: SpawnRequest,
+  private dispatch(parent: Grants, allowed: (role: string) => boolean, lineage: readonly string[], input: SpawnRequest,
     origin: EventOrigin, signal: AbortSignal, caller?: CallerPermissions): Promise<Result<AgentReport>> {
     const parsed = spawnSchema.safeParse(input)
     if (!parsed.success) return Promise.resolve(failure(parsed.error.message))
     const request = parsed.data
-    const profile = this.options.roles.get(request.role)
-    if (!profile || !roles.includes(request.role) || lineage.includes(request.role) || lineage.length >= this.maxDepth) {
+    if (!this.options.roles.has(request.role) || !allowed(request.role) || lineage.includes(request.role) || lineage.length >= this.maxDepth) {
       return Promise.resolve(failure("该角色不在本次委派范围内"))
     }
     return this.pool.run(lineage.length > 0, signal, async () => {
+      const profile = this.options.roles.get(request.role)
+      if (!profile || !allowed(request.role)) return failure("该角色不在本次委派范围内")
       const grants = narrow(parent, profile.grants, request.tools, caller)
       const sessionId = crypto.randomUUID(), subTraceId = crypto.randomUUID()
       const child = this.smith.open({
@@ -161,7 +165,7 @@ export class Orchestrator {
     const transcript: AgentReport[] = []
     for (const role of speakers) {
       const task = topic + "\n\n" + JSON.stringify(transcript.map(({ agentId, text }) => ({ speaker: agentId, text })))
-      const reply = await this.dispatch(grants, speakers, [], { role, task }, { agentId: "host", traceId }, signal)
+      const reply = await this.dispatch(grants, name => speakers.includes(name), [], { role, task }, { agentId: "host", traceId }, signal)
       if (!reply.ok) return reply
       transcript.push(reply.data)
     }

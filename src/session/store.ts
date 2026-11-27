@@ -1,6 +1,6 @@
 import { failure, type Result } from "../core/result.js"
 import type { EventSink, EventOrigin } from "../core/events.js"
-import { MemoryStorage, toJsonValue, WebStorageReaderWriter, type IStorage } from "../storage/storage.js"
+import { MemoryStorage, toJsonValue, WebStorage, WebStorageReaderWriter, type IStorage } from "../storage/storage.js"
 import { decodeSession } from "./codec.js"
 import type { Message, ToolCall } from "../model/adapter.js"
 import type { Ask } from "../tools/questions.js"
@@ -43,7 +43,7 @@ export interface SessionStore {
 }
 export class StoredSessions implements SessionStore {
   readonly inbox: SessionInbox
-  constructor(private readonly storage: Pick<IStorage, "get" | "set">, private readonly events?: EventSink,
+  constructor(private readonly storage: Pick<IStorage, "get" | "set"> & Partial<Pick<IStorage, "remove">>, private readonly events?: EventSink,
     readonly ownership?: SessionOwnership) { this.inbox = new SessionInbox(storage, ownership ?? new MemoryOwnership()) }
   async load(id: string, origin?: EventOrigin) {
     const stored = await this.storage.get("smith:session:" + id)
@@ -67,16 +67,19 @@ export class StoredSessions implements SessionStore {
   }
   async remove(id: string): Promise<Result<void>> {
     const key = "smith:session:" + id
-    const storage = this.storage as Pick<IStorage, "get" | "set"> & Partial<Pick<IStorage, "remove">>
-    return storage.remove ? storage.remove(key) : storage.set(key, null)
+    return this.storage.remove ? this.storage.remove(key) : this.storage.set(key, null)
   }
 }
 export class MemorySessions extends StoredSessions {
   constructor(events?: EventSink) { super(new MemoryStorage(), events, new MemoryOwnership()) }
 }
+type SessionWebStorage = Pick<Storage, "getItem" | "setItem"> & Partial<Pick<Storage, "removeItem">>
+function hasRemoveItem(storage: SessionWebStorage): storage is Required<SessionWebStorage> {
+  return typeof storage.removeItem === "function"
+}
 export class BrowserSessions extends StoredSessions {
-  constructor(storage: Pick<Storage, "getItem" | "setItem">, events?: EventSink, ownership?: SessionOwnership) {
-    super(new WebStorageReaderWriter(storage), events, ownership ?? new BrowserOwnership())
+  constructor(storage: SessionWebStorage, events?: EventSink, ownership?: SessionOwnership) {
+    super(hasRemoveItem(storage) ? new WebStorage(storage) : new WebStorageReaderWriter(storage), events, ownership ?? new BrowserOwnership())
   }
 }
 

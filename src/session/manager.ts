@@ -13,13 +13,10 @@ const metaSchema = z.object({
 })
 export type SessionMeta = z.infer<typeof metaSchema>
 export type StoredMessage = Message & { id: string }
-export interface NewSession {
-  title?: string
-  systemPrompt?: string
-  promptTemplateId?: string
-  providerId?: string
-  modelName?: string
-}
+const newSessionSchema = metaSchema.pick({ title: true, providerId: true, modelName: true }).partial().extend({
+  systemPrompt: z.string().optional(), promptTemplateId: z.string().optional()
+})
+export interface NewSession extends z.infer<typeof newSessionSchema> {}
 type ManagedStore = SessionStore & { remove(id: string): Promise<Result<void>> }
 /** Optional data owned by a session, such as plans stored in another driver. Cleanup must be retryable. */
 export interface SessionResource {
@@ -69,14 +66,17 @@ export class ChatSessionManager {
   }
 
   async create(input: NewSession = {}): Promise<Result<SessionMeta>> {
-    const prompt = await this.promptFor(input)
+    const parsed = newSessionSchema.safeParse(input)
+    if (!parsed.success) return failure("新会话参数格式无效")
+    const spec = parsed.data
+    const prompt = await this.promptFor(spec)
     if (!prompt.ok) return prompt
     if (!this.sessions.ownership) return failure("会话管理需要与运行时共享会话锁")
     const id = crypto.randomUUID()
     const now = Date.now()
-    const meta: SessionMeta = { id, title: input.title?.trim() || "新会话", createdAt: now, updatedAt: now }
-    if (input.providerId !== undefined) meta.providerId = input.providerId
-    if (input.modelName !== undefined) meta.modelName = input.modelName
+    const meta: SessionMeta = { id, title: spec.title?.trim() || "新会话", createdAt: now, updatedAt: now }
+    if (spec.providerId !== undefined) meta.providerId = spec.providerId
+    if (spec.modelName !== undefined) meta.modelName = spec.modelName
     return this.sessions.ownership.runExclusive(id, async () => {
       const prior = await this.sessions.load(id)
       if (!prior.ok) return prior
@@ -126,7 +126,7 @@ export class ChatSessionManager {
   }
 
   async rename(id: string, title: string): Promise<Result<void>> {
-    if (!title.trim()) return failure("会话标题不能为空")
+    if (typeof title !== "string" || !title.trim()) return failure("会话标题不能为空")
     return this.directory.edit(items => {
       const item = items.find(entry => entry.id === id)
       if (!item) return failure("会话不存在")
@@ -162,8 +162,8 @@ export class ChatSessionManager {
         }
         return state ? this.sessions.remove(id) : success(undefined)
       }
-      return state && this.sessions.inbox
-        ? this.sessions.inbox.removeSession(id, state.consumedInputIds ?? [], remove) : remove()
+      return this.sessions.inbox
+        ? this.sessions.inbox.removeSession(id, state?.consumedInputIds ?? [], remove) : remove()
     })
     // If directory cleanup fails after deletion, reads already hide the absent snapshot.
     return removed.ok ? this.forget(id) : removed

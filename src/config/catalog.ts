@@ -1,20 +1,8 @@
 import type { ZodType } from "zod"
 import { describe, failure, success, type Result } from "../core/result.js"
 import { toJsonValue, type IStorage } from "../storage/storage.js"
-import { MemoryOwnership, type SessionOwnership } from "../session/ownership.js"
-
-const owners = new WeakMap<IStorage, SessionOwnership>()
-
-/** Use one lock per storage instance unless the host provides a cross-context owner. */
-export function catalogOwner(storage: IStorage, owner?: SessionOwnership): SessionOwnership {
-  if (owner) return owner
-  let shared = owners.get(storage)
-  if (!shared) {
-    shared = new MemoryOwnership()
-    owners.set(storage, shared)
-  }
-  return shared
-}
+import type { SessionOwnership } from "../session/ownership.js"
+import { storageOwner } from "../storage/coordination.js"
 
 /** Data and default selection are committed as one validated storage value. */
 export class Catalog<T> {
@@ -22,7 +10,7 @@ export class Catalog<T> {
   constructor(private readonly storage: IStorage, private readonly key: string,
     private readonly schema: ZodType<T>, private readonly empty: () => T, owner?: SessionOwnership,
     private readonly committed?: () => void) {
-    this.owner = catalogOwner(storage, owner)
+    this.owner = owner ?? storageOwner(storage)
   }
 
   async read(): Promise<Result<T>> {
@@ -41,7 +29,9 @@ export class Catalog<T> {
       if (!state.ok) return state
       const next = change(state.data)
       if (!next.ok) return next
-      const encoded = toJsonValue(state.data)
+      const checked = this.schema.safeParse(state.data)
+      if (!checked.success) return failure("配置目录格式无效：" + this.key)
+      const encoded = toJsonValue(checked.data)
       if (!encoded.ok) return encoded
       const saved = await this.storage.set(this.key, encoded.data)
       if (!saved.ok) return saved

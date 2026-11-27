@@ -214,6 +214,11 @@ const results = await Promise.allSettled([stopWaitingWithQueuedInput(), stopLive
 for (const result of results) if (result.status === "rejected") console.error(result.reason)
 assert.ok(results.every(result => result.status === "fulfilled"))
 
+const invalidHost = fixture({ async generate() { throw new Error("unexpected model call") } }).open()
+const invalidText = null as unknown as string
+for (const result of await Promise.all([invalidHost.send(invalidText), invalidHost.steer(invalidText),
+  invalidHost.queue(invalidText), invalidHost.run(invalidText)])) assert.equal(result.ok, false)
+
 // Third-party adapters are a runtime boundary, including adapters written in plain JS.
 const malformed = fixture({ async generate() {
   return success({ role: "assistant", content: 17 } as unknown as Reply)

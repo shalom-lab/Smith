@@ -8,17 +8,24 @@ export type InboxInput = z.infer<typeof input>
 
 /** A separate lock lets a host submit input while a model request holds the session lock. */
 export class SessionInbox {
-  constructor(private readonly storage: Pick<IStorage, "get" | "set">, private readonly owner: SessionOwnership) {}
+  constructor(private readonly storage: Pick<IStorage, "get" | "set"> & Partial<Pick<IStorage, "remove">>,
+    private readonly owner: SessionOwnership) {}
 
   private key(id: string) { return "smith:inbox:" + id }
 
-  async read(id: string): Promise<Result<InboxInput[]>> {
+  private async stored(id: string): Promise<Result<InboxInput[] | null>> {
     try {
       const result = await this.storage.get(this.key(id))
       if (!result.ok) return result
-      const parsed = z.array(input).safeParse(result.data ?? [])
+      if (result.data === null) return success(null)
+      const parsed = z.array(input).safeParse(result.data)
       return parsed.success ? success(parsed.data) : failure("会话收件箱格式无效")
     } catch (error) { return failure(describe(error)) }
+  }
+
+  async read(id: string): Promise<Result<InboxInput[]>> {
+    const items = await this.stored(id)
+    return items.ok ? success(items.data ?? []) : items
   }
 
   private update(id: string, change: (items: InboxInput[]) => InboxInput[], validate?: () => Promise<Result<void>>) {
@@ -65,12 +72,13 @@ export class SessionInbox {
   /** Called with the session lock held. Never remove input that another writer just accepted. */
   removeSession(id: string, consumed: readonly string[], removeSnapshot: () => Promise<Result<void>>) {
     return this.owner.runExclusive(this.key(id), async () => {
-      const items = await this.read(id)
+      const items = await this.stored(id)
       if (!items.ok) return items
-      if (items.data.some(item => item.taskId === null && !consumed.includes(item.id)))
+      if (items.data?.some(item => item.taskId === null && !consumed.includes(item.id)))
         return failure("会话仍有排队输入，请先处理队列")
-      if (items.data.length) {
-        const cleared = await this.storage.set(this.key(id), [])
+      if (items.data !== null) {
+        const key = this.key(id)
+        const cleared = this.storage.remove ? await this.storage.remove(key) : await this.storage.set(key, null)
         if (!cleared.ok) return cleared
       }
       return removeSnapshot()
