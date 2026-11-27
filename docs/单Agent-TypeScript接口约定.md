@@ -29,34 +29,38 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 
 - 模型、工具、存储、会话操作使用 `Promise<Result<T>>`。结果包含 `ok`、`code`、`data`、字符串 `msg` 和 `notifyType`。成功时 `ok` 为 true，`code` 为 0，`notifyType` 为 `silent`，`success(data)` 默认使用空消息。失败时 `ok` 为 false，`code` 为有限非零数，`data` 为 null，`notifyType` 为 `toast` 或 `alert`。纯计算、注册、订阅可直接返回。
 - `get(key)` 成功且 data 为 null 表示空值或缺键。读取异常是失败 Result。写入前检查 JSON 能否无损往返，类对象、稀疏数组及循环引用需要先转换。
-- `IndexedDBStorage.open({name, factory?})` 异步打开数据库。`SQLiteStorage.open(database)` 接受宿主的连接。可分别给配置和会话选用不同驱动。`openHostStorage()` 可按宿主能力选择配置与正式记录的后端，返回实际选择的 backend 及释放函数。
+- `IndexedDBStorage.open({name, factory?})` 异步打开数据库。`SQLiteStorage.open(database)` 要求同步建表、同步准备语句，读写方法等待语句结果。连接由宿主关闭。`openHostStorage()` 可为配置和正式记录选用不同后端。
+- 支持枚举的驱动提供 `keys(prefix): Promise<Result<string[]>>`，按区分大小写的字面前缀列出键。自定义驱动可以只实现必需的 `get/set/remove`。Web Storage 后端提供原生 `key/length`、SQLite 语句提供 `all` 时开放枚举。[驱动验收](../tests/drivers.ts)
 - `StoredSessions(storage, events?, ownership?)` 组合业务仓库。审批及会话管理使用共享所有权，内存宿主使用 `MemoryOwnership`，浏览器跨标签页可使用 `BrowserOwnership`。多进程宿主自行提供覆盖全部写入者的锁。[存储](../src/storage/storage.ts) · [会话仓库](../src/session/store.ts)
 
 ## 配置、模型与上下文
 
-- `ConfigManager.get/set/remove` 管理应用 JSON 设置。`PromptManager.create/update/delete/list/get/setDefault/getDefault` 管理提示词模板。
-- `ProviderManager.saveAfterTest(config, signal)` 使用宿主注入的 `CredentialResolver` 与 `ConnectionProbe` 测试配置。持久化记录可保存不透明的 `credentialRef`。UI 获取的 `ProviderInfo` 带 `hasCredential`。宿主通过 `connect` 组装 Adapter。默认 Provider、模型可通过 `setDefault/getDefault` 管理。
-- `LLMAdapter.generate(request, signal, onTextDelta?)` 返回 `Promise<Result<Reply>>`。消息分 system、user、assistant、tool。assistant 的 `calls` 含 `id/name/args`，tool 用 `callId` 回填 Result。有截断标记的回复禁止发起工具。
+- `ConfigManager.get/set/remove` 管理应用 JSON 设置，成功写入和删除会发布 `config_changed`。模型服务配置归 `ProviderManager`，可复用的提示词文本归 `PromptManager`。
+- `new PromptManager(storage, owner?, events?, kind?)` 的 `kind` 默认为 `"system"`。另建 `"user"` 实例可管理快捷输入。两类目录共享 `create/update/delete/list/get/setDefault/getDefault` 接口，各有存储键和默认项。删除默认项后 `getDefault()` 返回空值，直到宿主再指定默认项。[预设目录](../src/config/prompts.ts)
+- `ProviderManager.test(config, signal)` 将同一个有效信号传给 `CredentialResolver(ref, providerId, signal?)` 和 `ConnectionProbe(info, apiKey, signal)`。配置 `timeoutMs` 后，读凭据和探测共用这段时间。旧的双参数凭据解析器仍可直接注入。取消或超时会立即结束等待，迟到的凭据无法触发探测。`saveAfterTest` 只在测连成功后提交。持久化记录可保存不透明的 `credentialRef`。UI 获取的 `ProviderInfo` 带 `hasCredential`。宿主通过 `connect` 组装 Adapter。默认 Provider、模型可通过 `setDefault/getDefault` 管理。
+- `LLMAdapter.generate(request, signal, onTextDelta?)` 返回 `Promise<Result<Reply>>`。Runtime 校验所有适配器返回的 Result 和 assistant 回复，再加入正式历史。assistant 的 `calls` 含 `id/name/args`，tool 用 `callId` 回填 Result。有截断标记的回复禁止发起工具。兼容服务适配器把同一取消信号传给 `getApiKey(signal)` 和请求，`timeoutMs` 包括等待凭据的时间。[回复校验](../src/model/reply.ts)
 - `currentModel()` 每次请求返回一份完整 `ModelBinding`，包括 `model`、`adapter`、`supportsTools` 和 `budget`。会话中切换模型从下一次请求生效。
 - `buildContext` 使用绑定的 `budget.count(request)` 计算系统指令、消息和当前工具定义占用的窗口。当前任务的原始输入、steer 补充和必要的最近工具交换超限时返回错误。可通过 `createSummarizingContextBuilder(summarize)` 总结已经裁去的完整旧轮次，摘要也须满足本次请求预算；两种策略都保留正式历史。[Provider](../src/config/providers.ts) · [模型接口](../src/model/adapter.ts) · [上下文](../src/model/context.ts) · [摘要策略](../src/model/summary.ts)
 
 ## 正式会话与消息
 
-`ChatSessionManager(metadataStorage, sessions, prompts?)` 管理目录；`StoredSessions` 管运行快照。新建会话时将模板文本复制入 `Session.prompt`。修改模板只影响后续创建或显式 `applyPrompt(sessionId, templateId)` 的会话。编辑要求会话空闲。
+`ChatSessionManager(metadataStorage, sessions, prompts?, resources?)` 管理目录，`StoredSessions` 校验并保存运行快照。新建会话时将系统模板文本复制入 `Session.prompt`。修改模板只影响后续创建或显式 `applyPrompt(sessionId, templateId)` 的会话。编辑要求会话空闲。宿主可以把 `PlanStore` 等 `SessionResource` 加入 `resources`，会话删除时在共享锁内先清理关联数据。[会话管理](../src/session/manager.ts)
 
 `getHistory` 返回带稳定 ID 的正式消息，旧数据在共享锁内补齐 ID。`addMessage/addMessages/deleteMessage/clearMessages` 操作同一份正式历史。删除一条工具结果会同时删除对应的 assistant 调用批次和结果，保留其他回合的有效配对。应用可将相同方法接到界面、快捷指令或受限工具上。[会话管理](../src/session/manager.ts)
 
 ## 注册、暴露与执行工具
 
+宿主调用 `ToolRegistry.list()/describe(name)` 查看目录项的来源和审批能力。返回的 `ToolInfo.source.kind` 可以是内核的 `builtin`、宿主注册的 `local` 或远端目录的 `mcp`，最后一种同时保留 `namespace` 和 `remoteName`。`AgentRuntime.listTools()` 提供当前实例启用的内建工具和授权可发现的业务工具。完整 Schema 是否随模型请求发送，还由可见性、展开状态和模型能力决定。[工具描述](../src/tools/registry.ts)
+
 | 场景 | 实际签名或调用点 |
 | --- | --- |
 | 本地工具 | `register(name, description, zodSchema, handler, preHook?, capabilities?)` |
-| 需要具体预览的写操作 | `registerGuarded(name, description, zodSchema, { prepare, executeApproved }, capabilities?)` |
+| 需要具体预览的写操作 | `registerGuarded(name, description, zodSchema, { revision?, prepare, executeApproved }, capabilities?)` |
 | 只读核实已派发的外部操作 | `registerOutcomeCheck(name, check)` |
-| 接入远程目录 | `registerMcpTools(registry, namespace, connectedClient, signal, compileSchema?)` |
+| 接入远程目录 | `registerMcpTools(registry, namespace, connectedClient, signal, options?)`，第五个参数兼容直接传入 `compileSchema` |
 | 向实例授予权限 | `registry.scope(grants, { allowNetwork, allowDelete })`，或将对应选项传给 `Smith.open` |
 | 组合工具 | handler 的 `OperationContext.invoke(name, args)`，继承当前执行绑定、授权和取消信号 |
-| 计划扩展 | `registerPlanTool(registry, storage, ownership)`，创建实例时再授予 `plan` |
+| 计划扩展 | `registerPlanTool(registry, plans)` 接受 `new PlanStore(storage, ownership)`，也可使用原有的三个参数。宿主按需授予 `plan` |
 
 模型适配器将工具参数 JSON 解析成值。对于 `register` 注册的工具，执行器用该工具的 Zod Schema 校验值，通过后把解析好的参数交给可选的 `preHook`。只有前置条件通过才执行 `handler`。这些检查随调用自动运行。
 
@@ -64,7 +68,13 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 
 `resident` 常驻完整定义，`discoverable` 先展示名称和用途，再由模型展开，`internal` 供宿主的工具组合使用。权限分别为 `allow/ask/deny`。隐藏的内部调用也要检查授权，需审批的内部操作交回顶层审批。远程客户端、传输和身份认证由宿主注入。默认 MCP Schema 编译器支持常用 JSON Schema 子集，遇到不支持的约束会拒绝注册；宿主可注入完整校验器。
 
-`ask` 写工具的只读 `prepare` 产生预览和不透明版本标记。批准时从持久化会话一次性领取该调用。工具应把预期版本作为**实际提交操作的条件**，资源变化返回 `STALE_APPROVAL` 触发重新预览。被拒绝的同一操作在该任务内不会反复弹窗。[工具注册表](../src/tools/registry.ts)
+- **检索与翻页**　`search_tools({query})` 兼容原有数组返回值。有更多结果时 `msg` 给出续页线索。显式传入 `limit` 或 `cursor` 返回 `{items, hasMore, nextCursor?}`，用同一个查询继续。注册表默认每页 8 项，最多 32 项。
+- **批准写入**　只读 `prepare` 产生预览和目标版本。注册表将目标版本与工具来源、注册身份和修订绑定，再持久化待审批项。宿主可声明稳定的 `revision` 以便重启后验证同一实现，行为改变时应更换修订。热替换、版本不匹配或缺少跨重启身份证据都需重新预览。实际写入由工具原子比较目标版本，变化时返回 `STALE_APPROVAL`。[工具注册表](../src/tools/registry.ts)
+- **MCP 接入**　`McpCatalogOptions.guardFor(remoteName)` 由可信宿主提供远程写操作的预览和条件提交。宿主可通过 `supportsApproval` 判断能否开放逐次审批。目录有 `maxPages/maxTools` 上限，默认 64 页、1024 项，超限返回失败。[MCP 接口](../src/tools/mcp.ts)
+
+## 宿主斜杠命令
+
+`SlashCommandRegistry.register({name, description, run})` 注册人类输入的命令。`dispatch(input)` 返回 `Promise<Result<SlashOutcome>>`，宿主根据 `kind` 显示本地结果（`display`）、发送一条用户消息（`send`）或退出（`exit`）。普通文本直接发送，`//help` 发送字面量 `/help`。已展开模板的文本直接作为消息消费。CLI 用 `/preset` 管系统模板、用 `/prompt` 管用户快捷提示词，两个命令都调用同一套预设 CRUD。网页也可以将按钮接到这些管理接口。[命令接口](../src/host/slash.ts) · [CLI 命令实现](../examples/cli-commands.ts)
 
 ## 输入、问答、停止和恢复
 
@@ -76,16 +86,16 @@ export function submitAnswers(runtime: AgentRuntime, callId: string, answers: An
 }
 ```
 
-- `run(input)` 启动一次执行。`send(input)` 是 UI 的普通发送入口，忙时返回 `{status: "steered"}`。`steer(input)` 明确补充当前任务，`queue(input)` 将新任务持久化，`runQueued()` 可在重开时恢复空闲队列。
-- `ask_user` 接受一组题目。文本答案为 `{questionId, text}`；选择答案为 `{questionId, optionIds, otherText?}`。单选最多选一项，开放“其他”时可以自填；多选允许在勾选选项后补充自填。问题用 callId 恢复，每题按 questionId 核对。
+- `run(input)` 启动一次执行。`send(input)` 是 UI 的普通发送入口，忙时返回 `{status: "steered"}`。旧快照标为运行中时，通过共享会话锁区分正在执行和已经中断的任务，保持待答、待批状态。`SessionOwnership.tryRunExclusive?` 可无等待地判断当前锁能否取得。`queue(input)` 将新任务持久化，`runQueued()` 取得执行权后处理遗留状态及队列。
+- `ask_user` 接受一组题目。文本答案为 `{questionId, text}`，选择答案为 `{questionId, optionIds, otherText?}`。人类回答和角色回答共用结构及选项校验，未填写的可选字段在保存前移除。单选自填可替代已有选项，多选自填可补充选项。问题用 callId 恢复，每题按 questionId 核对。
 - `Outcome` 区分 `done`、`waiting_user_reply` 和 `waiting_approval`。提交答案调用 `resume`，审批用 `approve/deny`。保存待办后才发布等待事件。
 - `stop()` 停止当前执行，保留正式历史和已接收的输入。排队任务使用新的运行信号。宿主传入的外部 `abortSignal` 取消该实例的后续工作。
-- Runtime 在向 handler 派发前保存 `operationId` 与调用快照。中断后通过 `checkOperation(id)` 只读核实。`completed` 回填历史并移除待核实项，`not_completed` 与 `unknown` 保留记录供用户决定。显式 `retryOperation(id)` 使用新的操作 ID，重新检查授权并执行。[恢复回归](../tests/interaction.ts)
+- Runtime 在向 handler 派发前保存 `operationId` 与调用快照。中断后通过 `checkOperation(id)` 只读核实。`completed` 回填历史，`not_completed` 与 `unknown` 保留记录供用户决定。`retryOperation(id)` 显式发起一次新调用，保留旧操作的核实入口，并关联重试调用和实际派发 ID。等待重试审批时若原操作已核实完成，旧预览失效。[恢复回归](../tests/interaction.ts)
 
 ## 事件、日志与多 Agent 扩展
 
-标准事件有 `agentId`、`traceId`、可选 `subTraceId/sessionId/callId`、`type/phase/content/isInnerThought/timestamp`。阶段事件用于展示模型增量、工具进度、等待和结束。`DiagnosticLogger` 接收这些事件，可按会话和链路查询，凭据字段及常见凭据格式在落盘前脱敏。[标准事件](../src/core/events.ts) · [日志](../src/logging/logger.ts)
+标准事件有 `agentId`、`traceId`、可选 `subTraceId/sessionId/callId`、`type/phase/content/isInnerThought/timestamp`。EventBus 隔离同步异常和异步订阅者拒绝，UI 可消费实时文本。诊断订阅跳过 `model_delta`，`done` 和 `tool_progress` 仅记录阶段名，其他日志按规则脱敏。`StoredLogs.listPage(filter?, cursor?, limit?)` 通过绝对游标分页，`retainPages(n)` 显式保留最近 n 个存储页，每页 128 条。全量读写接口继续可用。[标准事件](../src/core/events.ts) · [日志](../src/logging/logger.ts)
 
 `bindWorkerAgent(port, runtime, events?)` 在 Worker 内绑定已组装的单会话实例。宿主通过 `new WorkerAgentClient(port)` 发送 run、resume、approve、deny 或 stop，请求和事件经 MessagePort 传递。线程内的工具白名单和模型由宿主初始化代码决定。[Worker 宿主](../src/host/worker.ts)
 
-`Orchestrator(smith, { roles, concurrency, maxDepth?, handleWaiting? })` 按宿主角色表构造子实例。为父实例显式注入 `delegation: orchestrator.delegation(parentGrants, roleNames)` 才会开放 `spawn_agent`。每个子实例分配新 sessionId 和 subTraceId，共享根 traceId、工具目录和底层服务。授权取父实例当前权限与角色允许范围的交集。默认叶角色关闭追问和再次委派。父模型可提交单项任务或 `tasks` 数组。角色互答使用 `ask_user.responder`，按序讨论使用 `discuss`。[编排实现](../src/orchestration/orchestrator.ts) · [多角色验收](../tests/orchestration.ts)
+`Orchestrator(smith, { roles, concurrency, maxQueued?, maxDepth?, handleWaiting? })` 按宿主角色表构造子实例。为父实例注入 `delegation: orchestrator.delegation(parentGrants, roleNames)` 后开放 `spawn_agent`。每个子实例分配新 sessionId 和 subTraceId，共享根 traceId、工具目录和底层服务。授权取父实例当前权限与角色允许范围的交集。默认叶角色关闭追问和再次委派。父模型可提交单项任务或 `tasks` 数组。顶层等待队列默认上限 64，满时返回 429。角色互答使用 `ask_user.responder`，可用 `context` 显式附加最多 4000 个字符的背景，按序讨论使用 `discuss`。[编排实现](../src/orchestration/orchestrator.ts) · [多角色验收](../tests/orchestration.ts)

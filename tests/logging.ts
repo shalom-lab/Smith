@@ -13,6 +13,9 @@ function value<T>(result: Result<T>): T {
 
 class IntermittentStorage extends MemoryStorage {
   failAt = ""
+  override async remove(key: string) {
+    return key === this.failAt ? failure("injected removal failure") : super.remove(key)
+  }
   override async set(key: string, data: JsonValue) {
     return key === this.failAt ? failure("injected write failure") : super.set(key, data)
   }
@@ -26,13 +29,14 @@ const errors: string[] = []
 const detach = attachLogger(bus, logger, message => errors.push(message))
 const origin = { agentId: "a", traceId: "trace-1" }
 bus.emit({ type: "model_delta", sessionId: "s", detail: "Hi" }, origin)
+bus.emit({ type: "model_end", sessionId: "s", detail: "" }, origin)
 bus.emit({ type: "tool_result", callId: "call", sessionId: "s", detail: "failed", code: 1 }, origin)
 detach()
 bus.emit({ type: "done", sessionId: "s", detail: "unobserved" }, origin)
 
 const reopened = new StoredLogs(storage)
 const initial = value(await reopened.list({ sessionId: "s", traceId: origin.traceId }))
-check(initial.length === 2 && initial[0].level === "debug" && initial[1].level === "error", "事件级别和订阅范围")
+check(initial.length === 2 && initial[0].level === "info" && initial[1].level === "error", "事件级别和订阅范围")
 check(initial[1].agentId === "a" && initial[1].callId === "call" && initial[0].timestamp > 0, "事件链路标识")
 check(JSON.stringify(initial[1].data) === JSON.stringify({ phase: "tool_result", type: "tool_call", code: 1 }), "工具错误码")
 check(value(await logs.list({ sessionId: "other", traceId: origin.traceId })).length === 0, "过滤条件同时生效")
@@ -41,7 +45,7 @@ const peers = [logger, new DiagnosticLogger(reopened)]
 const writes = Array.from({ length: 16 }, (_, i) =>
   peers[i % peers.length].log("info", String(i), { sessionId: "parallel", traceId: "trace-2" }))
 check((await Promise.all(writes)).every(result => result.ok), "同一日志库允许并发生产者")
-check(value(await logs.list({ level: "info" })).length === 16, "写入不能互相覆盖")
+check(value(await logs.list({ level: "info" })).length === 17, "写入不能互相覆盖")
 const subset = value(await logs.exportJSON({ level: "error" }))
 check(value(await reopened.importJSON(subset)) === 0, "导回已存在的行保持幂等")
 
@@ -81,3 +85,31 @@ const safe = value(await logs.exportJSON({ subTraceId: "child" }))
 check(JSON.parse(safe).entries.length === 2 && safe.includes("[REDACTED]") &&
   !safe.includes("raw-secret-for-test") && safe.includes("1024"), "子链路筛选和日志脱敏")
 console.log("通过：日志订阅、链路过滤、并发写入与可重试的归档导入。")
+
+const protectedBus = new EventBus()
+let streamed = ""
+protectedBus.subscribeStandard(async event => {
+  if (event.phase === "model_delta") streamed += event.content
+  throw new Error("diagnostic subscriber failed")
+})
+attachLogger(protectedBus, logger)
+for (const detail of ["first-fragment", "second-fragment"]) {
+  protectedBus.emit({ type: "model_delta", sessionId: "private", detail }, origin)
+}
+protectedBus.emit({ type: "done", sessionId: "private", detail: streamed }, origin)
+await new Promise(resolve => setTimeout(resolve, 0))
+const privateEntries = value(await logs.list({ sessionId: "private" }))
+check(streamed === "first-fragmentsecond-fragment" && privateEntries.length === 1 &&
+  privateEntries[0].message === "done", "UI 收到原始增量，诊断只保存边界")
+
+const first = value(await logs.listPage({ traceId: "import" }, 0, 119))
+const more = value(await logs.listPage({ traceId: "import" }, first.nextCursor!, 119))
+check(first.entries.length === 119 && more.entries.length === 41 && more.nextCursor === null &&
+  first.entries[118].id !== more.entries[0].id, "筛选分页跨越存储页且不重复")
+storage.failAt = "smith:logs:v1:page:0"
+check(!(await logs.retainPages(1)).ok, "存储删除失败须报告并保留重试位置")
+check(value(await reopened.listPage({}, 0, 1)).entries[0].id === "remote-110", "删除中断后到期内容已隐藏")
+storage.failAt = ""
+value(await logs.retainPages(1))
+check(value(await storage.get("smith:logs:v1:page:0")) === null, "到期页已移除")
+check(value(await reopened.listPage({}, 0, 1)).entries[0].id === "remote-110", "旧游标从新保留边界继续")

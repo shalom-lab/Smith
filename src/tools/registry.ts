@@ -2,11 +2,25 @@ import { z } from "zod"
 import type { EventSink } from "../core/events.js"
 import { describe, failure, success, type Result } from "../core/result.js"
 import type { ToolSpec } from "../model/adapter.js"
+import { builtinSpecs } from "./builtins.js"
 import { parseOutcomeResult, parsePreHookResult, parsePreviewResult, parseToolResult } from "./results.js"
 
 export type Visibility = "resident" | "discoverable" | "internal"
 export type Permission = "allow" | "ask" | "deny"
 export type ToolCapability = "network" | "delete"
+export type ToolSource = { readonly kind: "builtin" } | { readonly kind: "local" }
+  | { readonly kind: "mcp"; readonly namespace: string; readonly remoteName: string }
+export interface ToolInfo {
+  name: string
+  description: string
+  source: ToolSource
+  supportsApproval: boolean
+}
+export interface ToolSearchPage {
+  items: ToolInfo[]
+  hasMore: boolean
+  nextCursor?: string
+}
 export interface ToolPolicy { readonly allowNetwork?: boolean; readonly allowDelete?: boolean }
 /** Shorthand visibility values grant direct execution, as in the original API. */
 export type Grant = Visibility | { visibility: Visibility; permission: Permission }
@@ -32,6 +46,8 @@ export interface ToolPreview {
   preconditionToken: string
 }
 export interface GuardedTool<A, R> {
+  /** Host-controlled release identifier. Change it whenever approval semantics or destination change. */
+  readonly revision?: string
   /** Read-only. The token identifies the target state used to generate this exact preview. */
   prepare(args: A, signal: AbortSignal): Promise<Result<ToolPreview>>
   /** Compare the token atomically at commit; on mismatch return STALE_APPROVAL without applying the write. */
@@ -39,15 +55,74 @@ export interface GuardedTool<A, R> {
     reportProgress: Progress, context: OperationContext): Promise<Result<R>>
 }
 interface Entry extends ToolSpec {
+  source?: Exclude<ToolSource, { kind: "builtin" }>
   capabilities?: readonly ToolCapability[]
   execute(args: unknown, signal: AbortSignal, reportProgress: (text: string) => void,
     stillAllowed: () => boolean, context: OperationContext): Promise<Result<unknown>>
   guard?: GuardedTool<unknown, unknown>
   checkOutcome?: OutcomeCheck
 }
+type InstalledTool = Entry & { registrationId: string; revision?: string }
+type CatalogEntry = ToolSpec & Pick<Entry, "capabilities" | "source" | "guard"> & { handler: Handler<unknown, unknown> }
+
+function guardedExecution(name: string, guard: GuardedTool<unknown, unknown>): Entry["execute"] {
+  return async (args, signal, progress, stillAllowed, context) => {
+    const preview = parsePreviewResult(await guard.prepare(args, signal), name + ".prepare")
+    if (!preview.ok) return preview
+    signal.throwIfAborted()
+    if (!stillAllowed()) return failure("工具授权已变更")
+    return guard.executeApproved(args, preview.data.preconditionToken, signal, progress, context)
+  }
+}
+
+function catalogInfo(tool: Entry): ToolInfo {
+  return { name: tool.name, description: tool.description, source: { ...(tool.source ?? { kind: "local" }) },
+    supportsApproval: Boolean(tool.guard) }
+}
+
+const boundToken = z.object({
+  format: z.literal("smith-approval/1"), tool: z.string(), revision: z.string().nullable(),
+  registry: z.string(), registration: z.string(), target: z.string()
+})
+function toolIdentity(tool: Entry) {
+  const source = tool.source
+  return JSON.stringify(source?.kind === "mcp"
+    ? ["mcp", source.namespace, source.remoteName, tool.name] : ["local", tool.name])
+}
+
+// Target tokens belong to the resource. Registration identity belongs to the host.
+function approvalToken(tool: InstalledTool, registryId: string, targetToken: string) {
+  return JSON.stringify({ format: "smith-approval/1", tool: toolIdentity(tool), revision: tool.revision ?? null,
+    registry: registryId, registration: tool.registrationId, target: targetToken })
+}
+function targetToken(tool: InstalledTool, registryId: string, token: string): string | undefined {
+  try {
+    const parsed = boundToken.safeParse(JSON.parse(token))
+    if (!parsed.success) return undefined
+    const saved = parsed.data
+    if (saved.tool !== toolIdentity(tool) || saved.revision !== (tool.revision ?? null)) return undefined
+    // A different registry must explicitly attest to a stable release to resume a saved approval.
+    if (saved.registry === registryId ? saved.registration !== tool.registrationId : !tool.revision) return undefined
+    return saved.target
+  } catch { return undefined }
+}
 export class ToolRegistry {
-  private readonly entries = new Map<string, Entry>()
+  private readonly entries = new Map<string, InstalledTool>()
+  private readonly id = crypto.randomUUID()
   constructor(private readonly events?: EventSink) {}
+
+  /** Host inventory, including conditional runtime builtins. Model visibility is decided by the scope. */
+  list(): ToolInfo[] {
+    return [...builtinSpecs.map(({ name, description }): ToolInfo =>
+      ({ name, description, source: { kind: "builtin" }, supportsApproval: false })), ...[...this.entries.values()].map(catalogInfo)]
+  }
+
+  describe(name: string): ToolInfo | undefined {
+    const builtin = builtinSpecs.find(tool => tool.name === name)
+    if (builtin) return { name, description: builtin.description, source: { kind: "builtin" }, supportsApproval: false }
+    const entry = this.entries.get(name)
+    return entry && catalogInfo(entry)
+  }
 
   register<S extends z.ZodType, R>(name: string, description: string, schema: S,
     handler: Handler<z.output<S>, R>,
@@ -74,38 +149,39 @@ export class ToolRegistry {
   registerGuarded<S extends z.ZodType, R>(name: string, description: string, schema: S,
     tool: GuardedTool<z.output<S>, R>, capabilities?: readonly ToolCapability[]): Result<void> {
     try {
+      const prepare = tool.prepare.bind(tool)
+      const commit = tool.executeApproved.bind(tool)
       const guard: GuardedTool<unknown, R> = {
+        revision: tool.revision,
         async prepare(input, signal) {
           signal.throwIfAborted()
           const args = schema.safeParse(input)
           if (!args.success) return failure(args.error.message)
-          return parsePreviewResult(await tool.prepare(args.data, signal), name + ".prepare")
+          return prepare(args.data, signal)
         },
         async executeApproved(input, token, signal, reportProgress, context) {
           signal.throwIfAborted()
           const args = schema.safeParse(input)
           if (!args.success) return failure(args.error.message)
-          return tool.executeApproved(args.data, token, signal, reportProgress, context)
+          return commit(args.data, token, signal, reportProgress, context)
         }
       }
-      return this.add([{ name, description, capabilities, inputSchema: z.toJSONSchema(schema, { io: "input" }), guard,
-        async execute(input, signal, reportProgress, stillAllowed, context) {
-          const preview = await guard.prepare(input, signal)
-          if (!preview.ok) return preview
-          if (!stillAllowed()) return failure("工具授权已变更")
-          return guard.executeApproved(input, preview.data.preconditionToken, signal, reportProgress, context)
-        } }])
+      return this.add([{ name, description, capabilities, inputSchema: z.toJSONSchema(schema, { io: "input" }),
+        guard, execute: guardedExecution(name, guard) }])
     } catch (error) { return failure(describe(error)) }
   }
 
   /** Install a host-validated external catalog as one operation. */
-  registerCatalog(entries: ReadonlyArray<ToolSpec & { handler: Handler<unknown, unknown>; capabilities?: readonly ToolCapability[] }>): Result<void> {
-    return this.add(entries.map(({ handler, ...spec }) => ({
-      ...spec, execute(args, signal, progress, stillAllowed, context) {
+  registerCatalog(entries: ReadonlyArray<CatalogEntry>): Result<void> {
+    return this.add(entries.map(({ handler, guard, ...spec }) => {
+      const installedGuard = guard && { revision: guard.revision,
+        prepare: guard.prepare.bind(guard), executeApproved: guard.executeApproved.bind(guard) }
+      const direct: Entry["execute"] = (args, signal, progress, stillAllowed, context) => {
         signal.throwIfAborted()
         return stillAllowed() ? handler(args, signal, progress, context) : Promise.resolve(failure("工具授权已变更"))
       }
-    })))
+      return { ...spec, guard: installedGuard, execute: installedGuard ? guardedExecution(spec.name, installedGuard) : direct }
+    }))
   }
 
   registerOutcomeCheck(name: string, check: OutcomeCheck): Result<void> {
@@ -122,18 +198,23 @@ export class ToolRegistry {
   }
 
   private add(entries: Entry[]): Result<void> {
-    const names = new Set(["ask_user", "search_tools", "expand_tool", "spawn_agent", ...this.entries.keys()])
+    const names = new Set<string>([...builtinSpecs.map(tool => tool.name), ...this.entries.keys()])
     for (const entry of entries) {
       if (names.has(entry.name)) return failure("工具名称重复或已保留：" + entry.name)
+      const revision = entry.guard?.revision
+      if (revision !== undefined && (typeof revision !== "string" || !revision.trim())) return failure("工具修订标识无效：" + entry.name)
       names.add(entry.name)
     }
-    for (const entry of entries) this.entries.set(entry.name, entry)
+    for (const entry of entries) this.entries.set(entry.name, { ...entry,
+      source: entry.source && { ...entry.source }, capabilities: entry.capabilities?.slice(),
+      registrationId: crypto.randomUUID(), revision: entry.guard?.revision })
     for (const entry of entries) this.events?.emit({ type: "tool_registered", detail: entry.name })
     return success(undefined)
   }
 
   scope(grants: Pick<ReadonlyMap<string, Grant>, "get">, policy: ToolPolicy = {}) {
     const registry = this.entries
+    const registryId = this.id
     const permission = (name: string): Permission => {
       const grant = grants.get(name)
       const tool = registry.get(name)
@@ -170,20 +251,36 @@ export class ToolRegistry {
         signal.throwIfAborted()
         if (approvedToken !== undefined) {
           if (!entry.guard) return failure("此工具缺少条件执行能力")
-          return parseToolResult(await entry.guard.executeApproved(args, approvedToken, signal, progress, context),
+          const target = targetToken(entry, registryId, approvedToken)
+          if (target === undefined) return failure("工具注册已变更，需要重新预览", STALE_APPROVAL)
+          return parseToolResult(await entry.guard.executeApproved(args, target, signal, progress, context),
             name + ".executeApproved")
         }
         return parseToolResult(await entry.execute(args, signal, progress, stillAllowed, context), name)
       } catch (error) { return failure(describe(error)) }
       finally { active = false }
     }
+    const canDiscover = (name: string) => permission(name) !== "deny" && visibility(name) !== "internal"
+    const discoverable = (tool: Entry, query: string) => canDiscover(tool.name) &&
+      (tool.name + " " + tool.description).toLowerCase().includes(query.toLowerCase())
     return {
       permission,
+      list: () => [...registry.values()].filter(tool => canDiscover(tool.name)).map(catalogInfo),
       visible: (expanded: readonly string[]) => [...registry.values()].filter(tool => isVisible(tool.name, expanded)).map(spec),
-      search: (query: string) => [...registry.values()].filter(tool => permission(tool.name) !== "deny" && visibility(tool.name) !== "internal" &&
-        (tool.name + " " + tool.description).toLowerCase().includes(query.toLowerCase()))
+      search: (query: string) => [...registry.values()].filter(tool => discoverable(tool, query))
         .slice(0, 8).map(({ name, description }) => ({ name, description })),
-      has: (name: string) => permission(name) !== "deny" && visibility(name) !== "internal",
+      searchPage(query: string, { cursor, limit = 8 }: { cursor?: string; limit?: number } = {}): Result<ToolSearchPage> {
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 32) return failure("工具页大小必须在 1 至 32 之间")
+        const items: ToolInfo[] = []
+        for (const name of [...registry.keys()].sort()) {
+          const tool = registry.get(name)!
+          if ((cursor !== undefined && name <= cursor) || !discoverable(tool, query)) continue
+          if (items.length === limit) return success({ items, hasMore: true, nextCursor: items[limit - 1].name })
+          items.push(catalogInfo(tool))
+        }
+        return success({ items, hasMore: false })
+      },
+      has: canDiscover,
       async checkOutcome(name: string, args: unknown, operationId: string, signal: AbortSignal): Promise<Result<OperationOutcome>> {
         const entry = registry.get(name)
         if (!entry || permission(name) === "deny") return failure("工具核实权限已撤销")
@@ -196,11 +293,22 @@ export class ToolRegistry {
           return parseOutcomeResult(checked, name + ".checkOutcome")
         } catch (error) { return failure(describe(error)) }
       },
-      async prepare(name: string, args: unknown, expanded: readonly string[], signal: AbortSignal): Promise<Result<ToolPreview>> {
+      async prepare(name: string, args: unknown, expanded: readonly string[], signal: AbortSignal,
+        previousToken?: string): Promise<Result<ToolPreview>> {
         if (!isVisible(name, expanded)) return failure("工具未开放")
-        const guard = registry.get(name)?.guard
-        if (!guard) return failure("此工具缺少版本化授权预览，请使用 registerGuarded 注册")
-        try { return await guard.prepare(args, signal) } catch (error) { return failure(describe(error)) }
+        const tool = registry.get(name)
+        if (!tool?.guard) return failure("此工具缺少版本化授权预览，请配置受控工具")
+        try {
+          signal.throwIfAborted()
+          const result = parsePreviewResult(await tool.guard.prepare(args, signal), name + ".prepare")
+          if (!result.ok) return result
+          signal.throwIfAborted()
+          if (registry.get(name) !== tool || !isVisible(name, expanded)) return failure("预览期间工具授权已变更")
+          const { preview, preconditionToken } = result.data
+          const bound = previousToken !== undefined && targetToken(tool, registryId, previousToken) === preconditionToken
+            ? previousToken : approvalToken(tool, registryId, preconditionToken)
+          return success({ preview, preconditionToken: bound })
+        } catch (error) { return failure(describe(error)) }
       },
       async executeApproved(name: string, args: unknown, expectedToken: string, expanded: readonly string[],
         signal: AbortSignal, reportProgress: Progress = () => {}, operationId: string = crypto.randomUUID(),
@@ -214,4 +322,6 @@ export class ToolRegistry {
     }
   }
 }
-export type ScopedTools = ReturnType<ToolRegistry["scope"]>
+type RegistryScope = ReturnType<ToolRegistry["scope"]>
+/** A custom host scope can opt into inventory and paging without changing its execution contract. */
+export type ScopedTools = Omit<RegistryScope, "list" | "searchPage"> & Partial<Pick<RegistryScope, "list" | "searchPage">>

@@ -7,21 +7,16 @@ import type { Session, SessionStore, Pending, PendingApproval } from "../session
 import type { SessionOwnership } from "../session/ownership.js"
 import type { OperationOutcome } from "../tools/registry.js"
 import { spawnSchema, spawnToolSchema, type AgentReport, type Delegation, type SpawnRequest } from "../orchestration/protocol.js"
-import { askSchema, validateAnswers, type Answer } from "../tools/questions.js"
-import { STALE_APPROVAL, type ScopedTools, type ToolPreview } from "../tools/registry.js"
+import { answersSchema, askSchema, validateAnswers, type Answer } from "../tools/questions.js"
+import { parseModelReply } from "../model/reply.js"
+import { STALE_APPROVAL, type ScopedTools, type ToolInfo, type ToolPreview } from "../tools/registry.js"
 import { createToolResultParser } from "../tools/results.js"
+import { builtinSpecs, expandToolSchema, searchToolsSchema } from "../tools/builtins.js"
 
-const search = z.object({ query: z.string().trim().min(1) })
-const expand = z.object({ name: z.string().min(1) })
 const parseReport = createToolResultParser(z.object({
   agentId: z.string(), sessionId: z.string(), subTraceId: z.string(), text: z.string()
 }) satisfies z.ZodType<AgentReport>)
-const parseAnswers = createToolResultParser(z.array(z.object({
-  questionId: z.string(), text: z.string().optional(), optionIds: z.array(z.string()).optional(), otherText: z.string().optional()
-}).transform(({ questionId, text, optionIds, otherText }) => ({
-  questionId, ...(text !== undefined && { text }), ...(optionIds !== undefined && { optionIds }),
-  ...(otherText !== undefined && { otherText })
-}))) satisfies z.ZodType<Answer[]>)
+const parseAnswers = createToolResultParser(answersSchema)
 
 async function invokeDelegation<T>(source: string, parse: (raw: unknown, source: string) => Result<T>,
   invoke: () => Promise<Result<T>>): Promise<Result<T>> {
@@ -29,11 +24,6 @@ async function invokeDelegation<T>(source: string, parse: (raw: unknown, source:
   catch (error) { return failure(source + " 委派调用失败：" + describe(error)) }
 }
 
-const builtins = [
-  { name: "search_tools", description: "Search granted tools by name or description", inputSchema: z.toJSONSchema(search) },
-  { name: "expand_tool", description: "Load a matching tool for this execution", inputSchema: z.toJSONSchema(expand) },
-  { name: "ask_user", description: "Ask the user for missing information", inputSchema: z.toJSONSchema(askSchema) }
-]
 interface CommonOptions {
   agentId?: string
   traceId?: string
@@ -57,7 +47,7 @@ export type Outcome = { status: "done"; text: string }
   | { status: "waiting_user_reply"; pending: Pending }
   | { status: "waiting_approval"; pending: PendingApproval }
 type Action = { input: string; receipt?: string } | { callId: string; answers: Answer[] } | { approvalId: string; approved: boolean }
-  | { retryId: string }
+  | { retryId: string } | { recoverSteering: true }
 // One host may re-open its UI while a request is in flight on another controller.
 const activeSessions = new WeakMap<SessionStore, Map<string, AbortController>>()
 
@@ -76,6 +66,22 @@ export class AgentRuntime {
   private markInputReady?: () => void
   constructor(private options: RuntimeOptions) {}
   get sessionId() { return this.options.sessionId }
+
+  private builtins() {
+    const { allowAskUser, delegation } = this.options
+    return builtinSpecs.flatMap(tool => {
+      if (tool.name === "ask_user" && allowAskUser === false) return []
+      if (tool.name === "spawn_agent") return delegation?.spawn
+        ? [{ ...tool, description: tool.description + " Roles: " + delegation.roles.join(", ") }] : []
+      return [tool]
+    })
+  }
+
+  /** Builtins and entries advertised by the host scope; listing never expands the model's tools. */
+  listTools(): ToolInfo[] {
+    return [...this.builtins().map(({ name, description }): ToolInfo =>
+      ({ name, description, source: { kind: "builtin" }, supportsApproval: false })), ...(this.options.tools.list?.() ?? [])]
+  }
 
   async steer(text: string): Promise<Result<void>> {
     if (!text.trim()) return failure("补充输入不能为空")
@@ -103,7 +109,10 @@ export class AgentRuntime {
       else {
         const loaded = await sessions.load(sessionId)
         if (!loaded.ok) return loaded
-        if (loaded.data?.active) return queued
+        if (loaded.data?.active) {
+          if (!loaded.data.pending && !loaded.data.approval) this.wakeAfterOwner()
+          return queued
+        }
         const started = await this.runQueued()
         if (!started.ok) return started
       }
@@ -126,9 +135,25 @@ export class AgentRuntime {
           const loaded = await sessions.load(sessionId)
           if (!loaded.ok) return loaded
           const state = loaded.data
-          if (state?.active) return success(undefined)
+          if (state?.pending || state?.approval) return success(undefined)
           const items = await sessions.inbox!.read(sessionId)
           if (!items.ok) return items
+          // Holding the session lock proves no other writer is executing this snapshot.
+          // Only a newly accepted user input can restart work after an interruption.
+          if (state?.active) {
+            if (!sessions.ownership) return failure("恢复中断的执行需要共享会话锁")
+            const steering = items.data.some(item => item.taskId === state.taskId && !state.consumedInputIds?.includes(item.id))
+            if (steering) {
+              const resumed = await this.executeAction({ recoverSteering: true }, signal)
+              if (!resumed.ok) { this.event("error", resumed.msg); return resumed }
+              if (resumed.data.status !== "done") return success(undefined)
+            } else {
+              const closed = await this.persistInterruption(state)
+              if (!closed.ok) return closed
+              this.options.events?.emit({ type: "stopped", sessionId, detail: "上次执行已中断" }, state.origin)
+            }
+            continue
+          }
           const next = items.data.find(item => item.taskId === null && !state?.consumedInputIds?.includes(item.id))
           if (!next) return success(undefined)
           const result = await this.executeAction({ input: next.text, receipt: next.id }, signal)
@@ -147,6 +172,15 @@ export class AgentRuntime {
 
   private signalFor(controller: AbortController) {
     return this.options.abortSignal ? AbortSignal.any([controller.signal, this.options.abortSignal]) : controller.signal
+  }
+
+  // A live owner drains its inbox on completion. For a remote owner this wake waits for
+  // the same cross-context lock and also covers process death after input was accepted.
+  private wakeAfterOwner() {
+    const { sessions, sessionId } = this.options
+    if (!this.current && !activeSessions.get(sessions)?.has(sessionId)) {
+      void this.runQueued().then(result => { if (!result.ok) this.event("error", result.msg) })
+    }
   }
 
   async stop(): Promise<Result<void>> {
@@ -207,6 +241,14 @@ export class AgentRuntime {
       const { result } = checked.data
       slot.result = result.ok && result.data === undefined ? success(null) : result
       state.pendingOperations = state.pendingOperations!.filter(item => item !== op)
+      if (op.retryCallId && state.approval?.call.id === op.retryCallId) {
+        // The first dispatch is now accounted for. Its retry preview can no longer authorize a second dispatch.
+        const closed = await this.persistInterruption(state)
+        if (!closed.ok) return closed
+        this.options.events?.emit({ type: "stopped", sessionId: this.sessionId, detail: "原操作已完成，重试预览已取消" }, state.origin)
+        if (this.options.sessions.inbox) this.wakeAfterOwner()
+        return checked
+      }
     } else if (checked.ok && checked.data.status === "not_completed") {
       slot.result = failure("已核实操作未完成，可显式重试")
     }
@@ -216,11 +258,32 @@ export class AgentRuntime {
 
   /** A normal host send steers an active task, including one waiting for an answer. */
   async send(text: string): Promise<Result<Outcome | { status: "steered" }>> {
+    if (!text.trim()) return failure("输入不能为空")
     const { sessions, sessionId } = this.options
     const loaded = await sessions.load(sessionId)
     if (!loaded.ok) return loaded
     if (this.current || loaded.data?.active) {
+      const snapshot = loaded.data
+      if (!this.current && snapshot?.active && !snapshot.pending && !snapshot.approval &&
+          !activeSessions.get(sessions)?.has(sessionId)) {
+        const owner = sessions.ownership
+        if (owner?.tryRunExclusive) {
+          const idle = await owner.tryRunExclusive(sessionId, async () => {
+            const latest = await sessions.load(sessionId)
+            if (!latest.ok) return latest
+            return success(!latest.data?.pending && !latest.data?.approval)
+          })
+          if (idle && !idle.ok) return idle
+          if (idle?.data) return this.run(text)
+        } else if (!owner) {
+          return failure("恢复中断的执行需要共享会话锁")
+        } else if (!snapshot.taskId) {
+          // Snapshots from before task IDs cannot receive task-scoped inbox inputs.
+          return this.run(text)
+        }
+      }
       const steered = await this.steer(text)
+      if (steered.ok && !snapshot?.pending && !snapshot?.approval) this.wakeAfterOwner()
       return steered.ok ? success({ status: "steered" }) : steered
     }
     return this.run(text)
@@ -278,6 +341,18 @@ export class AgentRuntime {
     })
   }
 
+  private async prepareNewInput(state: Session, signal: AbortSignal) {
+    if (state.active) {
+      const closed = await this.persistInterruption(state)
+      if (!closed.ok) return closed
+    }
+    for (const op of state.pendingOperations ?? []) {
+      const check = await this.reconcile(state, op.operationId, signal)
+      if (!check.ok) this.event("error", check.msg)
+    }
+    return success(undefined)
+  }
+
   private async start(action: Action): Promise<Result<Outcome>> {
     if (this.current) return failure("当前会话正在运行")
     const controller = new AbortController()
@@ -332,28 +407,28 @@ export class AgentRuntime {
     if ("input" in action) {
       if (state.pending || state.approval) return failure("请处理当前待办或停止执行")
       if (!action.input.trim()) return failure("输入不能为空")
-      if (state.active) {
-        const interrupted = await this.persistInterruption(state)
-        if (!interrupted.ok) return interrupted
-      }
-      for (const op of state.pendingOperations ?? []) {
-        const check = await this.reconcile(state, op.operationId, signal)
-        if (!check.ok) this.event("error", check.msg)
-      }
+      const ready = await this.prepareNewInput(state, signal)
+      if (!ready.ok) return ready
       state.taskId = crypto.randomUUID()
       if (action.receipt) state.consumedInputIds = [...(state.consumedInputIds ?? []), action.receipt]
       state.history.push({ role: "user", content: action.input })
       state.expanded = []
       state.rounds = 0
       state.denied = []
+    } else if ("recoverSteering" in action) {
+      if (!state.active || state.pending || state.approval) return failure("会话没有待恢复的运行")
+      this.origin = state.origin ?? this.origin
+      const ready = await this.prepareNewInput(state, signal)
+      if (!ready.ok) return ready
     } else if ("retryId" in action) {
       if (state.active) return failure("请先结束当前执行再重试")
       const op = state.pendingOperations?.find(item => item.operationId === action.retryId)
       if (!op) return failure("没有对应的待核实操作")
+      if (op.retryOperationId) return failure("该操作已派发重试，请核实原操作及重试结果")
       const call = { ...op.call, id: crypto.randomUUID() }
       state.history.push({ role: "user", content: "我确认重新执行该工具调用：" + call.name },
         { role: "assistant", content: "", calls: [call] })
-      state.pendingOperations = state.pendingOperations!.filter(item => item !== op)
+      op.retryCallId = call.id
       state.remaining = [call]
       state.expanded = [call.name]
       state.rounds = 0
@@ -411,6 +486,14 @@ export class AgentRuntime {
       callId: call.id, detail: call.name, code: result.code }, this.origin)
   }
 
+  private markOperation(state: Session, call: ToolCall) {
+    state.inFlight = call
+    state.operationId = crypto.randomUUID()
+    const original = state.pendingOperations?.find(op => op.retryCallId === call.id)
+    if (original) original.retryOperationId = state.operationId
+    return this.save(state)
+  }
+
   private async decide(state: Session, pending: PendingApproval, approved: boolean, signal: AbortSignal): Promise<Result<void>> {
     const { tools } = this.options
     const { call } = pending
@@ -420,7 +503,7 @@ export class AgentRuntime {
       state.denied.push(callKey(call))
       result = failure("用户拒绝了本次操作")
     } else {
-      const preview = await tools.prepare(call.name, call.args, state.expanded, signal)
+      const preview = await tools.prepare(call.name, call.args, state.expanded, signal, pending.preconditionToken)
       if (!preview.ok) {
         result = preview
       } else {
@@ -430,15 +513,15 @@ export class AgentRuntime {
         }
         // Consume the approval durably before invoking the side effect.
         state.approval = null
-        state.inFlight = call
-        state.operationId = crypto.randomUUID()
-        const claimed = await this.save(state)
+        const claimed = await this.markOperation(state, call)
         if (!claimed.ok) return claimed
         signal.throwIfAborted()
         result = await tools.executeApproved(call.name, call.args, pending.preconditionToken, state.expanded, signal,
           text => this.toolEvent("tool_progress", call, text), state.operationId,
           { sessionId: this.options.sessionId, executionId: state.taskId! })
         if (!result.ok && result.code === STALE_APPROVAL) {
+          const original = state.pendingOperations?.find(op => op.retryOperationId === state.operationId)
+          if (original) delete original.retryOperationId
           const fresh = await tools.prepare(call.name, call.args, state.expanded, signal)
           if (fresh.ok) {
             const renewed = await this.waitForApproval(state, call, fresh.data)
@@ -470,9 +553,7 @@ export class AgentRuntime {
           if (parsed.success && parsed.data.responder && parsed.data.responder !== "human") {
             const answer = this.options.delegation?.answer
             if (answer) {
-              state.inFlight = call
-              state.operationId = crypto.randomUUID()
-              const marked = await this.save(state)
+              const marked = await this.markOperation(state, call)
               if (!marked.ok) return marked
               const responder = parsed.data.responder
               const reply = await invokeDelegation("ask_user.answer", parseAnswers,
@@ -502,10 +583,10 @@ export class AgentRuntime {
             return waiting.ok ? success({ status: "waiting_approval", pending: waiting.data }) : waiting
           }
           result = preview
+        } else if (!builtinSpecs.some(tool => tool.name === call.name) && tools.permission(call.name) === "deny") {
+          result = failure("工具未开放")
         } else {
-          state.inFlight = call
-          state.operationId = crypto.randomUUID()
-          const marked = await this.save(state)
+          const marked = await this.markOperation(state, call)
           if (!marked.ok) return marked
           result = await this.execute(call, state, signal)
           state.inFlight = null
@@ -519,11 +600,7 @@ export class AgentRuntime {
       const saved = await this.save(state)
       if (!saved.ok) return saved
       if (state.rounds >= maxModelRequests) return failure("达到配置的模型请求上限")
-      const visible = [...builtins.filter(t => t.name !== "ask_user" || this.options.allowAskUser !== false), ...tools.visible(state.expanded)]
-      const delegation = this.options.delegation
-      if (delegation?.spawn) visible.push({ name: "spawn_agent",
-        description: "Delegate one task (role, task) or parallel tasks (tasks array). Roles: " + delegation.roles.join(", "),
-        inputSchema: z.toJSONSchema(spawnToolSchema) })
+      const visible = [...this.builtins(), ...tools.visible(state.expanded)]
       const selection = this.options.currentModel ? this.options.currentModel() : this.options.budget
       if ("supportsTools" in selection && !selection.supportsTools) {
         this.event("model_capabilities", "当前模型支持对话，工具调用不可用")
@@ -536,10 +613,11 @@ export class AgentRuntime {
       this.event("context_ready", `第 ${state.rounds + 1} 轮，发送 ${request.data.messages.length} 条消息和 ${request.data.tools.length} 个工具定义`)
       this.event("model_start", "")
       let streaming = true
-      const reply = await model.generate(request.data, signal, text => {
+      const rawReply = await model.generate(request.data, signal, text => {
         if (streaming && !signal.aborted) this.event("model_delta", text)
       }).finally(() => { streaming = false })
       signal.throwIfAborted()
+      const reply = parseModelReply(rawReply, "LLMAdapter.generate")
       if (!reply.ok) return reply
       this.event("model_end", "")
       if (reply.data.stopReason === "length") return failure("模型输出已截断，请缩短请求或增加输出预算")
@@ -551,7 +629,7 @@ export class AgentRuntime {
         const used = new Set(state.history.flatMap(row => row.role === "assistant" ? (row.calls ?? []).map(c => c.id) : []))
         calls = calls.map(call => used.has(call.id) ? { ...call, id: crypto.randomUUID() } : call)
       }
-      state.history.push(calls.length ? { ...reply.data, calls } : reply.data)
+      state.history.push({ role: "assistant", content: reply.data.content, ...(calls.length && { calls }) })
       if (calls.length) {
         state.remaining = [...calls]
         continue
@@ -615,11 +693,19 @@ export class AgentRuntime {
       return runChild(parsed.data)
     }
     if (call.name === "search_tools") {
-      const args = search.safeParse(call.args)
-      return args.success ? success(tools.search(args.data.query)) : failure(args.error.message)
+      const args = searchToolsSchema.safeParse(call.args)
+      if (!args.success) return failure(args.error.message)
+      const { query, cursor, limit } = args.data
+      if (!tools.searchPage) return cursor === undefined && limit === undefined
+        ? success(tools.search(query)) : failure("此宿主工具目录未提供分页检索")
+      const page = tools.searchPage(query, { cursor, limit })
+      if (cursor !== undefined || limit !== undefined || !page.ok) return page
+      // Older callers consume an array. Its Result still carries a continuation when available.
+      const cards = page.data.items.map(({ name, description }) => ({ name, description }))
+      return { ...success(cards), msg: page.data.hasMore ? "More tools: repeat search_tools with cursor " + JSON.stringify(page.data.nextCursor) : "" }
     }
     if (call.name === "expand_tool") {
-      const args = expand.safeParse(call.args)
+      const args = expandToolSchema.safeParse(call.args)
       if (!args.success || !tools.has(args.data.name)) return failure("没有可开放的匹配工具")
       if (!state.expanded.includes(args.data.name)) state.expanded.push(args.data.name)
       return success(args.data.name)

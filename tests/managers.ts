@@ -60,6 +60,50 @@ assert(!(await providers.saveAfterTest(input, signal)).ok, "cancelled probe pers
 data(await providers.remove("test"))
 assert(data(await providers.list()).length === 0, "provider not removed")
 
+async function testInterruptedConnections() {
+  const preAborted = new AbortController()
+  preAborted.abort()
+  let calls = 0
+  const idle = new ProviderManager(new MemoryStorage(), async () => { calls++; return success(key) },
+    async () => { calls++; return success(undefined) })
+  assert(!(await idle.test(input, preAborted.signal)).ok && calls === 0, "cancelled test entered the vault or probe")
+  for (const stage of ["credential", "probe"]) {
+    for (const stop of ["cancel", "timeout"]) {
+      const cancellation = new AbortController()
+      let entered!: () => void
+      let release!: () => void
+      const started = new Promise<void>(resolve => { entered = resolve })
+      const late = new Promise<void>(resolve => { release = resolve })
+      let resolverSignal: AbortSignal | undefined
+      let probeCalls = 0
+      let probeSignal: AbortSignal | undefined
+      const manager = new ProviderManager(new MemoryStorage(), async (_ref, _id, active) => {
+        resolverSignal = active
+        if (stage === "credential") { entered(); await late }
+        return success(key)
+      }, async (_info, _secret, active) => {
+        probeSignal = active
+        probeCalls++
+        if (stage === "probe") { entered(); await late }
+        return success(undefined)
+      })
+      const pending = manager.saveAfterTest({ ...input, timeoutMs: stop === "timeout" ? 20 : undefined }, cancellation.signal)
+      await started
+      if (stop === "cancel") cancellation.abort()
+      const result = await pending
+      assert(!result.ok && result.msg.includes(stop === "cancel" ? "取消" : "超时"), "wrong test interruption outcome")
+      assert(resolverSignal?.aborted && (stage === "credential" || probeSignal === resolverSignal), "vault and probe must share the deadline")
+      release()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      assert(probeCalls === (stage === "credential" ? 0 : 1) && data(await manager.get(input.id)) === null,
+        "late callback probed or persisted after interruption")
+    }
+  }
+}
+let guardTimer: ReturnType<typeof setTimeout> | undefined
+const guard = new Promise<never>((_, reject) => { guardTimer = setTimeout(() => reject(new Error("connection test hung")), 5000) })
+try { await Promise.race([testInterruptedConnections(), guard]) } finally { clearTimeout(guardTimer) }
+
 class RejectWrites extends MemoryStorage {
   rejectWrites = false
   override set(key: string, value: JsonValue) {

@@ -17,6 +17,16 @@ npm run smith
 
 CLI 支持连续对话，也可以用 `npm run smith -- "你好，Smith"` 带入第一条消息。输入 `/exit` 退出。示例的会话和笔记都存在内存中，只在本次运行期间保留。
 
+输入 `/tools` 查看当前会话可用的工具及来源，`/help` 查看命令。CLI 可把两类提示词存为预设，重启后继续使用。
+
+| 想做的事 | 示例 |
+| --- | --- |
+| 保存系统提示，设为新会话默认值 | `/preset save 评审 你是代码评审员，只报告可验证的问题。`，再执行 `/preset default 评审` |
+| 把系统预设用于当前会话 | `/preset apply 评审` |
+| 存一句常用提问，作为用户消息发送 | `/prompt save 总结 请用三点总结以上内容。`，再执行 `/prompt use 总结` |
+
+两类预设都支持 `list / show / save / edit / delete / default`。默认保存在用户目录下的 `.smith/presets.sqlite`。可通过 `SMITH_PRESETS_DB` 指定其他文件或 `:memory:`。
+
 ## 接入大模型
 
 下面是项目根目录 `.env` 的 OpenAI 配置示例。在 `SMITH_API_KEY` 中填入自己的密钥。

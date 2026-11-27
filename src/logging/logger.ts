@@ -17,6 +17,7 @@ export type LogEntry = z.infer<typeof entrySchema>
 export type LogLevel = LogEntry["level"]
 export type LogContext = Omit<LogEntry, "id" | "timestamp" | "message" | "level"> & { timestamp?: number }
 export type LogFilter = Partial<Pick<LogEntry, "sessionId" | "traceId" | "subTraceId" | "level">>
+export interface LogPage { entries: LogEntry[]; nextCursor: number | null }
 
 export interface Logger {
   log(level: LogLevel, message: string, context: LogContext): void | Promise<Result<void>>
@@ -24,6 +25,8 @@ export interface Logger {
 export interface LogStore {
   append(entry: LogEntry): Promise<Result<void>>
   list(filter?: LogFilter): Promise<Result<LogEntry[]>>
+  listPage?(filter?: LogFilter, cursor?: number, limit?: number): Promise<Result<LogPage>>
+  retainPages?(keepPages: number): Promise<Result<void>>
   exportJSON(filter?: LogFilter): Promise<Result<string>>
   importJSON(text: string): Promise<Result<number>>
 }
@@ -32,10 +35,19 @@ const ownership = new MemoryOwnership()
 const countKey = "smith:logs:v1:count"
 const pageKey = (index: number) => `smith:logs:v1:page:${index}`
 const pageSize = 128
+const retentionKey = "smith:logs:v1:retention"
+const retentionSchema = z.strictObject({ first: z.number().int().nonnegative(), cleaned: z.number().int().nonnegative() })
 const archiveSchema = z.strictObject({ version: z.literal(1), entries: z.array(entrySchema) })
 
+function eventMessage(phase: unknown, message: string): string {
+  return phase === "model_delta" || phase === "done" || phase === "tool_progress" ? phase : message
+}
+
 function redactEntry(entry: LogEntry): LogEntry {
-  return { ...entry, message: redactText(entry.message),
+  const data = entry.data
+  // Apply the policy to previously stored or imported event logs on read/export as well.
+  const phase = data && typeof data === "object" && "phase" in data ? data.phase : undefined
+  return { ...entry, message: redactText(eventMessage(phase, entry.message)),
     ...(entry.data !== undefined && { data: redactData(entry.data) }) }
 }
 
@@ -56,11 +68,48 @@ export class StoredLogs implements LogStore {
   }
 
   list(filter: LogFilter = {}): Promise<Result<LogEntry[]>> {
+    return this.listPage(filter, 0, Number.MAX_SAFE_INTEGER).then(page =>
+      page.ok ? success(page.data.entries) : page)
+  }
+
+  /** Absolute cursors survive appends and retention. A pruned cursor resumes at the oldest retained entry. */
+  listPage(filter: LogFilter = {}, cursor = 0, limit = pageSize): Promise<Result<LogPage>> {
+    if (!Number.isSafeInteger(cursor) || cursor < 0 || !Number.isSafeInteger(limit) || limit < 1)
+      return Promise.resolve(failure("日志分页参数无效"))
+    return this.owner.runExclusive(countKey, async () => {
+      const count = await this.count()
+      return count.ok ? this.read(count.data, filter, cursor, limit) : count
+    })
+  }
+
+  /** Keep the newest N physical pages (128 entries/page). Interrupted removal can be retried. */
+  retainPages(keepPages: number): Promise<Result<void>> {
+    if (!Number.isSafeInteger(keepPages) || keepPages < 1) return Promise.resolve(failure("日志保留页数须为正整数"))
     return this.owner.runExclusive(countKey, async () => {
       const count = await this.count()
       if (!count.ok) return count
-      return this.read(count.data, filter)
+      const current = await this.retention()
+      if (!current.ok) return current
+      const { cleaned } = current.data
+      const first = Math.max(current.data.first, Math.ceil(count.data / pageSize) - keepPages)
+      if (first === cleaned) return success(undefined)
+      if (first > current.data.first) {
+        const marked = await this.storage.set(retentionKey, { first, cleaned })
+        if (!marked.ok) return marked
+      }
+      for (let page = cleaned; page < first; page++) {
+        const removed = await this.storage.remove(pageKey(page))
+        if (!removed.ok) return removed
+      }
+      return this.storage.set(retentionKey, { first, cleaned: first })
     })
+  }
+
+  private async retention() {
+    const state = await this.storage.get(retentionKey)
+    if (!state.ok) return state
+    const parsed = retentionSchema.safeParse(state.data ?? { first: 0, cleaned: 0 })
+    return parsed.success && parsed.data.cleaned <= parsed.data.first ? success(parsed.data) : failure("日志保留范围损坏")
   }
 
   async exportJSON(filter?: LogFilter): Promise<Result<string>> {
@@ -77,9 +126,9 @@ export class StoredLogs implements LogStore {
       return await this.owner.runExclusive(countKey, async () => {
         const count = await this.count()
         if (!count.ok) return count
-        const existing = await this.read(count.data, {})
+        const existing = await this.read(count.data, {}, 0, Number.MAX_SAFE_INTEGER)
         if (!existing.ok) return existing
-        const ids = new Set(existing.data.map(entry => entry.id))
+        const ids = new Set(existing.data.entries.map(entry => entry.id))
         const fresh = archive.data.entries.filter(entry => {
           if (ids.has(entry.id)) return false
           ids.add(entry.id)
@@ -109,19 +158,27 @@ export class StoredLogs implements LogStore {
     return parsed.success ? success(parsed.data.map(redactEntry)) : failure("日志分页格式无效")
   }
 
-  private async read(count: number, filter: LogFilter): Promise<Result<LogEntry[]>> {
+  private async read(count: number, filter: LogFilter, cursor: number, limit: number): Promise<Result<LogPage>> {
+    const retention = await this.retention()
+    if (!retention.ok) return retention
+    const offset = Math.max(cursor, retention.data.first * pageSize)
     const entries: LogEntry[] = []
-    for (let start = 0; start < count; start += pageSize) {
+    for (let start = Math.floor(offset / pageSize) * pageSize; start < count; start += pageSize) {
       const page = await this.page(start / pageSize, Math.min(count - start, pageSize))
       if (!page.ok) return page
-      for (const entry of page.data) {
+      for (let i = Math.max(0, offset - start); i < page.data.length; i++) {
+        const entry = page.data[i]
         if ((filter.sessionId === undefined || filter.sessionId === entry.sessionId)
           && (filter.traceId === undefined || filter.traceId === entry.traceId)
           && (filter.subTraceId === undefined || filter.subTraceId === entry.subTraceId)
           && (filter.level === undefined || filter.level === entry.level)) entries.push(entry)
+        if (entries.length === limit) {
+          const next = start + i + 1
+          return success({ entries, nextCursor: next < count ? next : null })
+        }
       }
     }
-    return success(entries)
+    return success({ entries, nextCursor: null })
   }
 
   // The counter commits the batch. A failed batch leaves only an invisible tail, overwritten on retry.
@@ -168,11 +225,15 @@ export function attachLogger(bus: Pick<EventBus, "subscribe">, logger: Logger,
   onFailure?: (message: string) => void): () => void {
   return bus.subscribe((event, standard) => {
     const { agentId, sessionId, traceId, subTraceId, callId, timestamp, phase, type, content } = standard
+    // A token stream may split credentials across arbitrary boundaries. The bus still serves
+    // the raw stream to UI subscribers; diagnostics record the model_start/end boundary instead.
+    if (phase === "model_delta") return
     const failedTool = event.type === "tool_result" && event.code !== 0
-    const level = type === "error" || failedTool ? "error" : phase === "model_delta" ? "debug" : "info"
+    const level = type === "error" || failedTool ? "error" : "info"
     const data: JsonValue = event.type === "tool_result" ? { phase, type, code: event.code } : { phase, type }
     try {
-      const result = logger.log(level, content, { agentId, sessionId, traceId, subTraceId, callId, timestamp, data })
+      const message = eventMessage(phase, content)
+      const result = logger.log(level, message, { agentId, sessionId, traceId, subTraceId, callId, timestamp, data })
       if (result) void result.then(
         logged => { if (!logged.ok) onFailure?.(logged.msg) },
         error => onFailure?.(describe(error))

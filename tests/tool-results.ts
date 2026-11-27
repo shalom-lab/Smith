@@ -77,8 +77,10 @@ test("guarded preview and approved commit have separate contracts", async () => 
   expectContractError(await tools.execute("edit", {}, [], signal), "edit")
   assert.equal(commits, 0)
   preview = success({ preview: "Edit item", preconditionToken: "v1" })
-  assert.deepEqual(await tools.prepare("edit", {}, [], signal), preview)
-  expectContractError(await tools.executeApproved("edit", {}, "v1", [], signal), "edit")
+  const prepared = await tools.prepare("edit", {}, [], signal)
+  assert.ok(prepared.ok)
+  assert.equal(prepared.data.preview, "Edit item")
+  expectContractError(await tools.executeApproved("edit", {}, prepared.data.preconditionToken, [], signal), "edit")
   assert.equal(commits, 1)
 })
 

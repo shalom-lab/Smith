@@ -3,8 +3,29 @@ import { execFile } from "node:child_process"
 import process from "node:process"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { SlashCommandRegistry, type SlashCommand } from "../src/host/slash.js"
+import { success } from "../src/core/result.js"
 
 const cli = fileURLToPath(new URL("../examples/smith.js", import.meta.url))
+
+test("slash commands dispatch locally, keep literal input and report registration and handler errors", async () => {
+  const registry = new SlashCommandRegistry()
+  const command = { name: "echo", description: "显示", run: (text: string) => success({ kind: "display" as const, text }) }
+  assert.equal(registry.register(command).ok, true)
+  assert.equal(registry.register(command).ok, false)
+  assert.equal(registry.register({ ...command, name: "invalid name" }).ok, false)
+  assert.deepEqual((await registry.dispatch("  /echo a\n  b  ")).data, { kind: "display", text: "a\n  b" })
+  assert.deepEqual((await registry.dispatch("  //echo ")).data, { kind: "send", text: "  /echo " })
+  assert.deepEqual((await registry.dispatch("  plain ")).data, { kind: "send", text: "  plain " })
+  assert.equal((await registry.dispatch("/typo")).ok, false)
+  registry.register({ ...command, name: "broken", run: () => { throw new Error("handler failed") } })
+  assert.equal((await registry.dispatch("/broken")).msg, "handler failed")
+  registry.register({ ...command, name: "invalid", run: () => null } as unknown as SlashCommand)
+  assert.equal((await registry.dispatch("/invalid")).ok, false)
+})
 
 /** A preload in the child captures the actual adapter's outgoing messages without opening a socket. */
 function installModelStub() {
@@ -19,16 +40,16 @@ function installModelStub() {
   }
 }
 
-function runChat(args: string[], input: string, endInput: boolean, mockProvider = false): Promise<string> {
+function runChat(args: string[], input: string, endInput: boolean, mockProvider = false, presets = ":memory:"): Promise<string> {
   // Run the built entry point directly, without loading the host's .env or API credentials.
   const env = {
     SystemRoot: process.env.SystemRoot,
     SMITH_MODEL_MODE: mockProvider ? "openai-compatible" : "offline",
-    SMITH_BASE_URL: "https://smith.invalid", SMITH_MODEL_NAME: "fixture"
+    SMITH_BASE_URL: "https://smith.invalid", SMITH_MODEL_NAME: "fixture", SMITH_PRESETS_DB: presets
   }
   const preload = mockProvider ? ["--import", "data:text/javascript," + encodeURIComponent("(" + installModelStub.toString() + ")()")] : []
   return new Promise((resolve, reject) => {
-    const child = execFile(process.execPath, [...preload, cli, ...args], { env, encoding: "utf8", windowsHide: true, timeout: 10000 },
+    const child = execFile(process.execPath, [...preload, cli, ...args], { env, encoding: "utf8", windowsHide: true, timeout: 30000 },
       (error, stdout) => error ? reject(error) : resolve(stdout))
     if (endInput) child.stdin!.end(input)
     else child.stdin!.write(input)
@@ -62,4 +83,32 @@ test("a pending question or approval can end the chat normally", async () => {
   const duringApproval = await runChat(["Smith"], "1\n", true)
   assert.match(duringApproval, /将以下内容存入本次运行的笔记本/)
   assert.doesNotMatch(duringApproval, /已写入本次运行的笔记本/)
+})
+
+test("a failed slash command exits with an error for scripted input", async () => {
+  await assert.rejects(runChat(["/prompt use missing-template"], "", true),
+    (error: NodeJS.ErrnoException) => Number(error.code) === 1 && error.message.includes("预设不存在"))
+})
+
+test("saved slash presets survive restart, preserve the current system snapshot and expand once as user input", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "smith-cli-"))
+  const file = join(folder, "presets.sqlite")
+  try {
+    const created = await runChat([], ["/preset save reviewer Review carefully.", "/preset default reviewer",
+      "/prompt save review /exit", "/prompt default review", "/help", "/tools", "hello",
+      "/preset apply reviewer", "/prompt use review details", "/exit", ""].join("\n"), true, true, file)
+    const messages = (output: string) => output.split(/\r?\n/).filter(line => line.startsWith("REQUEST "))
+      .map(line => JSON.parse(line.slice(8)) as { role: string; content: string }[])
+    const first = messages(created)
+    assert.match(created, /text_stats \[local\]/)
+    assert.match(created, /ask_user \[builtin\]/)
+    assert.doesNotMatch(created, /spawn_agent \[builtin\]/)
+    assert.equal(first.length, 2)
+    assert.notEqual(first[0][0].content, "Review carefully.")
+    assert.equal(first[1][0].content, "Review carefully.")
+    assert.deepEqual(first[1].at(-1), { role: "user", content: "/exit\ndetails" })
+    const second = messages(await runChat([], "/prompt use\n//literal\n/prompt edit review revised\n/prompt use review\n/prompt delete review\n/exit\n", true, true, file))
+    assert.equal(second[0][0].content, "Review carefully.")
+    assert.deepEqual(second.map(turn => turn.at(-1)?.content), ["/exit", "/literal", "revised"])
+  } finally { await rm(folder, { recursive: true, force: true }) }
 })

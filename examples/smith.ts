@@ -8,6 +8,12 @@ import { Smith } from "../src/smith.js"
 import type { AgentRuntime } from "../src/runtime/agent.js"
 import { validateAnswers, type Answer, type Ask } from "../src/tools/questions.js"
 import { STALE_APPROVAL, type Grant } from "../src/tools/registry.js"
+import { EventBus } from "../src/core/events.js"
+import { ChatSessionManager } from "../src/session/manager.js"
+import { MemorySessions } from "../src/session/store.js"
+import { MemoryStorage } from "../src/storage/storage.js"
+import { cliCommands } from "./cli-commands.js"
+import { openCliPresets } from "./cli-presets.js"
 
 function unwrap<T>(result: Result<T>): T {
   if (!result.ok) throw new Error(result.msg)
@@ -146,7 +152,11 @@ async function runTurn(runtime: AgentRuntime, text: string, read: ReadLine): Pro
 
 async function main() {
   const binding = chooseModel()
-  const smith = new Smith({ currentModel: () => binding })
+  const events = new EventBus()
+  const sessions = new MemorySessions(events)
+  const smith = new Smith({ currentModel: () => binding, events, sessions })
+  const presets = openCliPresets(events)
+  const chats = new ChatSessionManager(new MemoryStorage(), sessions, presets.system)
   const input = createInterface({ input: process.stdin, output: process.stdout, crlfDelay: Infinity })
   const lines = input[Symbol.asyncIterator]()
   const controller = new AbortController()
@@ -161,20 +171,37 @@ async function main() {
       if (line.done) throw endOfChat
       supplied = line.value
     }
-    if (controller.signal.aborted || supplied.trim() === "/exit") throw endOfChat
+    if (controller.signal.aborted) throw endOfChat
     return supplied
   }
   try {
-    const runtime = smith.open({ sessionId: "cli", systemPrompt: "你是 Smith CLI 助手。可以调用文本统计工具并把结果写入本次运行的笔记。",
+    const selected = unwrap(await presets.system.getDefault())
+    const systemPrompt = selected?.content ?? "你是 Smith CLI 助手。可以调用文本统计工具并把结果写入本次运行的笔记。"
+    const session = unwrap(await chats.create({ systemPrompt }))
+    const runtime = smith.open({ sessionId: session.id, systemPrompt,
       grants: installTools(smith), abortSignal: controller.signal })
+    const commands = cliCommands(presets.system, presets.user, id => chats.applyPrompt(session.id, id), () => runtime.listTools())
+    const readAnswer = async (prompt: string) => {
+      const answer = await read(prompt)
+      if (answer.trim() === "/exit") throw endOfChat
+      return answer
+    }
     console.log("Smith · " + binding.model.modelName)
-    if (process.stdin.isTTY) console.log("输入 /exit 结束对话。")
+    if (process.stdin.isTTY) console.log("输入 /help 查看命令，/exit 结束对话。")
     let firstMessage: string | undefined = process.argv.slice(2).join(" ") || undefined
     while (!controller.signal.aborted) {
       const text = await read("你 > ", firstMessage)
       firstMessage = undefined
       if (!text.trim()) continue
-      const reply = await runTurn(runtime, text, read)
+      const resolved = await commands.dispatch(text)
+      if (!resolved.ok) {
+        if (!process.stdin.isTTY) throw new Error(resolved.msg)
+        console.error(resolved.msg)
+        continue
+      }
+      if (resolved.data.kind === "exit") break
+      if (resolved.data.kind === "display") { console.log(resolved.data.text); continue }
+      const reply = await runTurn(runtime, resolved.data.text, readAnswer)
       if (reply.ok) console.log(reply.data)
       else {
         if (!process.stdin.isTTY) throw new Error(reply.msg)
@@ -186,6 +213,7 @@ async function main() {
   } finally {
     input.close()
     smith.close()
+    presets.close()
     process.removeListener("SIGINT", interrupt)
     if (controller.signal.aborted) process.exitCode = 130
   }

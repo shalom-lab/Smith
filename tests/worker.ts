@@ -45,7 +45,7 @@ if (!isMainThread) {
   let started = new Promise<void>(resolve => { began = resolve })
   const observed: AgentStandardEvent[] = []
   const first = start(e => { observed.push(e); if (e.phase === "model_delta" && e.content === "started") began() })
-  const second = start()
+  const second = start(async () => { throw new Error("observer failed") })
   try {
     const invalid = new Promise<boolean>(resolve => {
       second.port.once("message", message => resolve(message.type === "smith/reply" && message.id === "invalid" && !message.result.ok))

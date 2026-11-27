@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { maxTimerMs, waitWithSignal } from "../core/abort.js"
 import type { EventSink } from "../core/events.js"
 import { failure, success, type Result } from "../core/result.js"
 import type { SessionOwnership } from "../session/ownership.js"
@@ -25,7 +26,7 @@ export type ProviderInput = Omit<z.input<typeof provider>, "models"> & { models:
 export type ProviderInfo = Omit<ProviderInput, "credentialRef"> & { hasCredential: boolean }
 
 /** The host resolves opaque references using its vault, OS keychain or environment. */
-export type CredentialResolver = (ref: string, providerId: string) => Promise<Result<string>>
+export type CredentialResolver = (ref: string, providerId: string, signal?: AbortSignal) => Promise<Result<string>>
 export type ConnectionProbe = (config: ProviderInfo, apiKey: string | undefined, signal: AbortSignal) => Promise<Result<void>>
 
 function publicInfo(value: ProviderInput): ProviderInfo {
@@ -53,15 +54,17 @@ export class ProviderManager {
   }
 
   private async withCredentials<T>(item: ProviderInput,
-    action: (config: ProviderInfo, apiKey?: string) => Promise<Result<T>>): Promise<Result<T>> {
+    action: (config: ProviderInfo, apiKey?: string) => Promise<Result<T>>,
+    signal = new AbortController().signal): Promise<Result<T>> {
     try {
       let apiKey: string | undefined
-      if (item.credentialRef) {
-        const secret = await this.resolveCredential(item.credentialRef, item.id)
+      const ref = item.credentialRef
+      if (ref) {
+        const secret = await waitWithSignal(signal, () => this.resolveCredential(ref, item.id, signal))
         if (!secret.ok || !secret.data) return failure("无法读取 Provider 凭据")
         apiKey = secret.data
       }
-      const result = await action(publicInfo(item), apiKey)
+      const result = await waitWithSignal(signal, () => action(publicInfo(item), apiKey))
       // Vendor/credential exceptions and messages can echo authorization headers.
       return result.ok ? success(result.data) : failure("Provider 连接失败", result.code)
     } catch { return failure("Provider 连接失败") }
@@ -80,8 +83,13 @@ export class ProviderManager {
     const parsed = provider.safeParse(config)
     if (!parsed.success) return failure("Provider 配置无效")
     if (signal.aborted) return failure("连接测试已取消")
-    const result = await this.withCredentials(parsed.data, (info, apiKey) => this.testConnection(info, apiKey, signal))
-    return signal.aborted ? failure("连接测试已取消") : result
+    const { timeoutMs } = parsed.data
+    if (timeoutMs !== undefined && timeoutMs > maxTimerMs) return failure("Provider 超时配置无效")
+    const timeout = timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs)
+    const active = timeout ? AbortSignal.any([signal, timeout]) : signal
+    const result = await this.withCredentials(parsed.data, (info, apiKey) => this.testConnection(info, apiKey, active), active)
+    if (active.aborted) return failure(timeout?.aborted && active.reason === timeout.reason ? "连接测试超时" : "连接测试已取消")
+    return result
   }
 
   async saveAfterTest(config: ProviderInput, signal: AbortSignal): Promise<Result<ProviderInfo>> {

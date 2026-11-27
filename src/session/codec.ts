@@ -2,27 +2,28 @@ import { z } from "zod"
 import { failure, success, type Result } from "../core/result.js"
 import type { JsonValue } from "../storage/storage.js"
 import { askSchema } from "../tools/questions.js"
+import { failedResultSchema } from "../core/result-schema.js"
+import { assistantMessageSchema, toolCallSchema as toolCall } from "../model/reply.js"
 import type { Session } from "./store.js"
 
-const toolCall = z.object({ id: z.string(), name: z.string(), args: z.json() })
 const toolResult = z.discriminatedUnion("ok", [
   // Older Web Storage records omitted data when a tool succeeded without a payload.
   z.object({ ok: z.literal(true), code: z.literal(0), data: z.json().default(null),
     msg: z.string(), notifyType: z.literal("silent") }),
-  z.object({ ok: z.literal(false), code: z.number(), data: z.null(),
-    msg: z.string(), notifyType: z.enum(["toast", "alert"]) })
+  failedResultSchema
 ])
 export const storedMessageSchema = z.discriminatedUnion("role", [
   z.object({ role: z.literal("system"), content: z.string() }),
   z.object({ role: z.literal("user"), content: z.string(), steer: z.literal(true).optional() }),
-  z.object({ role: z.literal("assistant"), content: z.string(), calls: z.array(toolCall).optional() }),
+  assistantMessageSchema,
   z.object({ role: z.literal("tool"), callId: z.string(), result: toolResult })
 ])
 const session = z.object({
   taskId: z.string().optional(),
   consumedInputIds: z.array(z.string()).optional(),
   operationId: z.string().optional(),
-  pendingOperations: z.array(z.object({ operationId: z.string(), call: toolCall, historyIndex: z.number().int().nonnegative() })).optional(),
+  pendingOperations: z.array(z.object({ operationId: z.string(), call: toolCall, historyIndex: z.number().int().nonnegative(),
+    retryCallId: z.string().optional(), retryOperationId: z.string().optional() })).optional(),
   origin: z.object({ agentId: z.string(), traceId: z.string(), subTraceId: z.string().optional() }).optional(),
   prompt: z.string(),
   history: z.array(storedMessageSchema),

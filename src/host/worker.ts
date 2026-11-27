@@ -79,13 +79,15 @@ export class WorkerAgentClient {
   private readonly pending = new Map<string, (reply: Result<Outcome | void>) => void>()
   private readonly detach: () => void
 
-  constructor(private readonly port: WorkerPort, onEvent?: (event: AgentStandardEvent) => void) {
+  constructor(private readonly port: WorkerPort, onEvent?: (event: AgentStandardEvent) => unknown) {
     this.detach = listen(port, event => {
       const message: Response = (event as MessageEvent).data
       if (message?.type === "smith/disconnected") {
         this.close()
       } else if (message?.type === "smith/event") {
-        try { onEvent?.(message.event) } catch { /* An observer cannot interrupt command delivery. */ }
+        try {
+          if (onEvent) void Promise.resolve(onEvent(message.event)).catch(() => {})
+        } catch { /* An observer cannot interrupt command delivery. */ }
       } else if (message?.type === "smith/reply") {
         const settle = this.pending.get(message.id)
         this.pending.delete(message.id)

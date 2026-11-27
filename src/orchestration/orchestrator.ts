@@ -24,6 +24,8 @@ type Waiting = Exclude<Outcome, { status: "done" }>
 export interface OrchestratorOptions {
   roles: ReadonlyMap<string, AgentRole>
   concurrency: number
+  /** Maximum top-level delegations waiting for a slot. A full pool rejects nested waits. */
+  maxQueued?: number
   maxDepth?: number
   handleWaiting?: (runtime: AgentRuntime, outcome: Waiting, signal: AbortSignal) => Promise<Result<Outcome>>
 }
@@ -31,12 +33,13 @@ export interface OrchestratorOptions {
 class AgentPool {
   private active = 0
   private waiting: (() => void)[] = []
-  constructor(private readonly limit: number) {}
+  constructor(private readonly limit: number, private readonly maxQueued: number) {}
   async run<T>(nested: boolean, signal: AbortSignal, work: () => Promise<Result<T>>): Promise<Result<T>> {
     try {
       signal.throwIfAborted()
       if (this.active >= this.limit) {
         if (nested) return failure("并发池已满，当前子 Agent 无法再委派")
+        if (this.waiting.length >= this.maxQueued) return failure("委派队列已满", 429)
         await new Promise<void>((resolve, reject) => {
           const grant = () => { signal.removeEventListener("abort", cancel); resolve() }
           const cancel = () => { this.waiting = this.waiting.filter(w => w !== grant); reject(signal.reason) }
@@ -77,7 +80,9 @@ export class Orchestrator {
     if (!Number.isSafeInteger(options.concurrency) || options.concurrency < 1) throw new RangeError("并发数必须为正整数")
     this.maxDepth = options.maxDepth ?? 1
     if (!Number.isSafeInteger(this.maxDepth) || this.maxDepth < 1) throw new RangeError("委派深度必须为正整数")
-    this.pool = new AgentPool(options.concurrency)
+    const maxQueued = options.maxQueued ?? 64
+    if (!Number.isSafeInteger(maxQueued) || maxQueued < 0) throw new RangeError("等待队列上限须为非负整数")
+    this.pool = new AgentPool(options.concurrency, maxQueued)
   }
 
   delegation(parent: Grants, roles: readonly string[], lineage: readonly string[] = []): Delegation {
@@ -87,7 +92,7 @@ export class Orchestrator {
       roles: roles.slice(), spawn,
       async answer(role, ask, origin, signal, caller) {
         const task = "回答以下问题。仅输出 JSON 答案数组，每项含 questionId，文本用 text，选择用 optionIds，可选 otherText。\n" +
-          JSON.stringify(ask.questions)
+          JSON.stringify({ questions: ask.questions, ...(ask.context && { context: ask.context }) })
         const report = await spawn({ role, task }, origin, signal, caller)
         if (!report.ok) return report
         try {

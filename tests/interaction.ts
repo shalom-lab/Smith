@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { z } from "zod"
-import { Smith, EventBus, MemorySessions, success, type LLMAdapter, type ModelBinding, type Session } from "../src/index.js"
+import { Smith, EventBus, MemorySessions, MemoryStorage, MemoryOwnership, StoredSessions, success,
+  type LLMAdapter, type ModelBinding, type Session } from "../src/index.js"
 
 function binding(adapter: LLMAdapter): ModelBinding {
   return { model: { providerId: "test", modelName: "script" }, adapter, supportsTools: true,
@@ -46,7 +47,7 @@ const restart = () => new Smith({ sessions: store, events: savedBus, currentMode
 assert.equal((await restart().run("电价")).data?.status, "waiting_user_reply")
 assert.ok((await restart().queue("查明天")).ok)
 assert.ok((await restart().steer("用元显示")).ok)
-assert.equal((await restart().resume("city", [{ questionId: "q", text: "上海" }])).data?.status, "done")
+assert.equal((await restart().resume("city", [{ questionId: "q", text: "上海", optionIds: undefined }])).data?.status, "done")
 assert.deepEqual(resumedInputs, [["电价", "用元显示"], ["电价", "用元显示", "查明天"]])
 
 // A worker was interrupted between the external commit and the tool result checkpoint.
@@ -63,7 +64,7 @@ recovery.registry.registerOutcomeCheck("write_note", async (_args, operationId) 
 })
 const recover = recovery.open({ ...options, grants: new Map([["write_note", "resident"]]) })
 await recovery.sessions.save(options.sessionId, snapshot())
-assert.ok((await recover.run("核实之后再继续")).ok)
+assert.equal((await recover.send("核实之后再继续")).data?.status, "done")
 assert.equal(writes, 0)
 assert.equal(checks, 1)
 const record = (await recovery.sessions.load(options.sessionId)).data!
@@ -79,4 +80,73 @@ assert.equal((await recovery.sessions.load(options.sessionId)).data?.pendingOper
 assert.ok((await recover.retryOperation("receipt-1")).ok)
 assert.equal(writes, 1)
 assert.equal((await recover.retryOperation("receipt-1")).ok, false)
+assert.equal((await recover.checkOperation("receipt-1")).data?.status, "unknown")
+assert.ok((await recovery.sessions.load(options.sessionId)).data?.pendingOperations?.[0].retryOperationId)
+
+// Two separately composed hosts share the durable session and its lock namespace.
+// The sender must not block on or interrupt another host's live model request.
+const shared = new MemoryStorage(), owner = new MemoryOwnership()
+const live = gate(), finish = gate(), received: string[] = []
+const hosts = [0, 1].map(() => new Smith({ sessions: new StoredSessions(shared, undefined, owner),
+  currentModel: () => binding({ async generate(request) {
+    const text = request.messages.filter(m => m.role === "user").at(-1)!.content
+    received.push(text)
+    if (received.length === 1) { live.release(); await finish.promise }
+    return success({ role: "assistant", content: text })
+  } })
+}))
+const running = hosts[0].open(options).run("primary")
+await live.promise
+assert.equal((await hosts[1].open(options).send("steer primary")).data?.status, "steered")
+finish.release()
+assert.deepEqual((await running).data, { status: "done", text: "steer primary" })
+assert.deepEqual(received, ["primary", "steer primary"])
+
+// A stale running flag does not prevent a previously submitted queue item from draining.
+await recovery.sessions.save(options.sessionId, { ...snapshot(), taskId: "expired-owner" })
+await recovery.sessions.inbox!.append(options.sessionId, "next job", null)
+assert.ok((await recover.runQueued()).ok)
+const drained = (await recovery.sessions.load(options.sessionId)).data!
+assert.ok(!drained.active && drained.history.some(m => m.role === "user" && m.content === "next job"))
+assert.equal(writes, 1, "recovery must not replay the interrupted write")
+
+// An older host implementation may only offer the blocking lock. It can accept steering
+// immediately and wake a consumer under that lock, including after a host restart.
+const resumed = gate()
+const legacy = new StoredSessions(shared, undefined, { runExclusive: owner.runExclusive.bind(owner) })
+const legacyHost = new Smith({ sessions: legacy, currentModel: () => binding({ async generate(r) {
+  assert.equal(r.messages.at(-1)?.role, "user")
+  assert.equal((r.messages.at(-1) as { content: string }).content, "accepted supplement")
+  return success({ role: "assistant", content: "recovered" })
+} }) })
+const unsubscribe = legacyHost.events.subscribeStandard(e => { if (e.phase === "done") resumed.release() })
+await legacy.save(options.sessionId, { ...snapshot(), taskId: "orphan" })
+assert.equal((await legacyHost.open(options).send("accepted supplement")).data?.status, "steered")
+await resumed.promise
+unsubscribe()
+assert.deepEqual((await legacy.inbox.read(options.sessionId)).data, [])
+
+// Denying the retry preview leaves the original receipt available to the checker.
+const guardedRecovery = new Smith({ currentModel: () => binding({ async generate() {
+  return success({ role: "assistant", content: "done" })
+} }) })
+guardedRecovery.registry.registerGuarded("write_note", "guarded write", z.object({}), {
+  async prepare() { return success({ preview: "write", preconditionToken: "v1" }) },
+  async executeApproved() { throw Error("denied retry must never execute") }
+})
+const guarded = guardedRecovery.open({ ...options,
+  grants: new Map([["write_note", { visibility: "resident", permission: "ask" }]]) })
+await guardedRecovery.sessions.save(options.sessionId, snapshot())
+assert.equal((await guarded.checkOperation("receipt-1")).data?.status, "unknown")
+const preview = (await guarded.retryOperation("receipt-1")).data
+assert.ok(preview?.status === "waiting_approval")
+assert.ok((await guarded.deny(preview.pending.approvalId)).ok)
+assert.equal((await guarded.checkOperation("receipt-1")).data?.status, "unknown")
+const secondPreview = (await guarded.retryOperation("receipt-1")).data
+assert.ok(secondPreview?.status === "waiting_approval")
+guardedRecovery.registry.registerOutcomeCheck("write_note", async () =>
+  success({ status: "completed", result: success("original write confirmed") }))
+assert.equal((await guarded.checkOperation("receipt-1")).data?.status, "completed")
+assert.equal((await guarded.approve(secondPreview.pending.approvalId)).ok, false)
+assert.equal((await guardedRecovery.sessions.load(options.sessionId)).data?.approval, null)
 console.log("通过：跨实例 steer 和 queue、等待期间重启、操作核实与显式重试。")

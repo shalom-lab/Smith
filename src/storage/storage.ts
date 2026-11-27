@@ -9,6 +9,8 @@ export interface IStorage {
   get(key: string): Promise<Result<JsonValue | null>>
   set(key: string, value: JsonValue): Promise<Result<void>>
   remove(key: string): Promise<Result<void>>
+  /** Enumerate keys with a literal, case-sensitive prefix when supported by the backend. */
+  keys?(prefix: string): Promise<Result<string[]>>
 }
 
 /** Convert a business DTO to detached JSON data before it crosses the storage boundary. */
@@ -46,6 +48,9 @@ function copyProperty(object: object, key: string, parents: Set<object>): JsonVa
 
 export class MemoryStorage implements IStorage {
   private readonly values = new Map<string, JsonValue>()
+  async keys(prefix: string) {
+    return success([...this.values.keys()].filter(key => key.startsWith(prefix)).sort())
+  }
   async get(key: string) {
     return toJsonValue(this.values.get(key) ?? null)
   }
@@ -81,8 +86,23 @@ export class WebStorageReaderWriter implements Pick<IStorage, "get" | "set"> {
 }
 
 export class WebStorage extends WebStorageReaderWriter implements IStorage {
-  constructor(private readonly webStorage: Pick<Storage, "getItem" | "setItem" | "removeItem">) {
+  readonly keys?: IStorage["keys"]
+  constructor(private readonly webStorage: Pick<Storage, "getItem" | "setItem" | "removeItem"> &
+    Partial<Pick<Storage, "key" | "length">>) {
     super(webStorage)
+    if (typeof webStorage.key === "function" && "length" in webStorage) {
+      this.keys = async prefix => {
+        try {
+          const keys: string[] = []
+          const length = webStorage.length!
+          for (let index = 0; index < length; index++) {
+            const key = webStorage.key!(index)
+            if (key?.startsWith(prefix)) keys.push(key)
+          }
+          return success(keys.sort())
+        } catch (error) { return failure(describe(error)) }
+      }
+    }
   }
   async remove(key: string) {
     try {

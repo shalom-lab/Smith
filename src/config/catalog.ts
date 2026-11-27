@@ -35,8 +35,8 @@ export class Catalog<T> {
     } catch (error) { return failure(describe(error)) }
   }
 
-  edit<U>(change: (state: T) => Result<U>, committed = this.committed): Promise<Result<U>> {
-    return this.owner.runExclusive(this.key, async () => {
+  async edit<U>(change: (state: T) => Result<U>, committed = this.committed): Promise<Result<U>> {
+    const result = await this.owner.runExclusive(this.key, async () => {
       const state = await this.read()
       if (!state.ok) return state
       const next = change(state.data)
@@ -45,8 +45,9 @@ export class Catalog<T> {
       if (!encoded.ok) return encoded
       const saved = await this.storage.set(this.key, encoded.data)
       if (!saved.ok) return saved
-      committed?.()
       return next
     })
+    if (result.ok) committed?.()
+    return result
   }
 }

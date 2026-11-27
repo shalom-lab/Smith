@@ -96,4 +96,17 @@ const results = await Promise.allSettled([stopWaitingWithQueuedInput(), stopLive
   repeatedProviderCallId(), failureAfterAcceptedSteer()])
 for (const result of results) if (result.status === "rejected") console.error(result.reason)
 assert.ok(results.every(result => result.status === "fulfilled"))
+
+// Third-party adapters are a runtime boundary, including adapters written in plain JS.
+const malformed = fixture({ async generate() {
+  return success({ role: "assistant", content: 17 } as unknown as Reply)
+} })
+assert.equal((await malformed.open().run("preserve my history")).ok, false)
+const state = (await malformed.smith.sessions.load("edge")).data!
+assert.ok(!state.active)
+assert.deepEqual(state.history.map(m => m.role), ["user"])
+assert.equal((await malformed.smith.sessions.save("edge", { ...state, history: [
+  { role: "tool", callId: "bad", result: { ok: false, code: 0, data: null, msg: "broken", notifyType: "toast" } }
+]})).ok, false)
+assert.deepEqual((await malformed.smith.sessions.load("edge")).data?.history, state.history)
 console.log("通过：跨控制器取消、停止后执行队列、不可重放回答凭据、出错时保留用户补充。")

@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { maxTimerMs, waitWithSignal } from "../core/abort.js"
 import { failure, success, type Result } from "../core/result.js"
 import type { LLMAdapter, Message, ModelRequest, Reply, ToolCall } from "./adapter.js"
 
@@ -6,7 +7,7 @@ export interface OpenAICompatibleOptions {
   /** API root, for example https://api.openai.com/v1. */
   baseUrl: string
   modelName?: string
-  getApiKey?: () => string | undefined | Promise<string | undefined>
+  getApiKey?: (signal: AbortSignal) => string | undefined | Promise<string | undefined>
   fetch?: typeof fetch
   timeoutMs?: number
   /** Defaults to streaming when the caller requests text deltas. */
@@ -171,13 +172,18 @@ export class OpenAICompatibleAdapter implements LLMAdapter {
       const model = request.model?.modelName ?? this.options.modelName
       if (!model?.trim()) return failure("缺少模型名称")
       const stream = this.options.stream ?? Boolean(onTextDelta)
-      let key: string | undefined
-      try { key = await this.options.getApiKey?.() }
-      catch { return failure("无法读取模型服务凭据") }
       if (this.options.timeoutMs !== undefined) {
-        if (!Number.isSafeInteger(this.options.timeoutMs) || this.options.timeoutMs < 1) return failure("模型服务超时配置无效")
+        if (!Number.isSafeInteger(this.options.timeoutMs) || this.options.timeoutMs < 1 || this.options.timeoutMs > maxTimerMs) {
+          return failure("模型服务超时配置无效")
+        }
         timeout = AbortSignal.timeout(this.options.timeoutMs)
         signal = AbortSignal.any([signal, timeout])
+      }
+      let key: string | undefined
+      try { key = await waitWithSignal(signal, () => this.options.getApiKey?.(signal)) }
+      catch {
+        signal.throwIfAborted()
+        return failure("无法读取模型服务凭据")
       }
       signal.throwIfAborted()
       const headers = new Headers({ "Content-Type": "application/json" })
@@ -209,7 +215,7 @@ export class OpenAICompatibleAdapter implements LLMAdapter {
       signal.throwIfAborted()
       return output.finish()
     } catch (error) {
-      if (signal.aborted) return failure(timeout?.aborted ? "模型请求超时" : "模型请求已取消")
+      if (signal.aborted) return failure(timeout?.aborted && signal.reason === timeout.reason ? "模型请求超时" : "模型请求已取消")
       if (error instanceof ModelResponseError) return failure(error.message)
       const details = networkDetails(error)
       if (details) return failure("模型服务网络请求失败：" + details)

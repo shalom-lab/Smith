@@ -17,7 +17,8 @@ export interface Session {
   taskId?: string
   consumedInputIds?: string[]
   operationId?: string
-  pendingOperations?: { operationId: string; call: ToolCall; historyIndex: number }[]
+  pendingOperations?: { operationId: string; call: ToolCall; historyIndex: number;
+    retryCallId?: string; retryOperationId?: string }[]
   origin?: EventOrigin
   prompt: string
   history: Message[]
@@ -58,7 +59,8 @@ export class StoredSessions implements SessionStore {
     while (messageIds.length < session.history.length) messageIds.push(crypto.randomUUID())
     const updatedAt = Date.now()
     const encoded = toJsonValue({ ...session, messageIds, updatedAt })
-    const result = encoded.ok ? await this.storage.set("smith:session:" + id, encoded.data) : encoded
+    const checked = encoded.ok ? decodeSession(encoded.data) : encoded
+    const result = checked.ok && encoded.ok ? await this.storage.set("smith:session:" + id, encoded.data) : failure(checked.msg)
     if (result.ok) { session.messageIds = messageIds; session.updatedAt = updatedAt }
     this.events?.emit({ type: result.ok ? "session_saved" : "session_error", sessionId: id, detail: result.msg }, session.origin)
     return result

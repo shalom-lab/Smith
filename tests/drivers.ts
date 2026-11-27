@@ -26,6 +26,9 @@ check(indexed.ok, indexed.msg)
 
 const key = "sample'); DROP TABLE smith_kv; --"
 for (const store of [sqlite.data, indexed.data] as IStorage[]) {
+  await store.set("prefix%_a", 1)
+  await store.set("PREFIX%_b", 2)
+  check(JSON.stringify((await store.keys!("prefix%_")).data) === '["prefix%_a"]', "只枚举字面前缀")
   check((await store.get(key)).data === null, "新库应当为空")
   const dto = { x: ["a", "b"], count: 2 }
   const pending = store.set(key, dto)
@@ -56,3 +59,12 @@ check(!(await sqlite.data.get("persist")).ok, "SQLite 无效 JSON 使用 Result 
 db.close()
 check(!(await sqlite.data.get(key)).ok && !SQLiteStorage.open(db).ok, "关闭的 SQLite 使用 Result 返回失败")
 console.log("通过：IndexedDB 与 SQLite 的 JSON 契约、重开持久性和错误传播。")
+
+const bridge = SQLiteStorage.open({ exec() {}, prepare() {
+  return { async get() { return { value: "12" } }, async run() { throw Error("write refused") } }
+} })
+check(bridge.ok && (await bridge.data.get(key)).data === 12 && !(await bridge.data.set(key, 1)).ok &&
+  !(await bridge.data.remove(key)).ok, "异步语句的写入结果必须等待确认")
+const asyncSetup = { async exec() { throw Error("setup refused") }, prepare() { throw Error("not ready") } }
+// A plain JavaScript host can pass a bridge that TypeScript would reject.
+check(!SQLiteStorage.open(asyncSetup as unknown as SQLiteDatabase).ok, "异步初始化须明确失败")

@@ -15,7 +15,7 @@ function binding(generate: LLMAdapter["generate"]): ModelBinding {
 const done = (content: string) => success<Reply>({ role: "assistant", content })
 const call = (name: string, args: unknown) => success<Reply>({ role: "assistant", content: "", calls: [{ name, args, id: "root-call" }] })
 const grants = new Map<string, Grant>([["read", "resident"], ["network", "resident"], ["delete", "resident"]])
-const ask = { responder: "reviewer", questions: [{ kind: "text", id: "opinion", prompt: "成立吗？" }] }
+const ask = { responder: "reviewer", context: "已公开给评审的类型约束", questions: [{ kind: "text", id: "opinion", prompt: "成立吗？" }] }
 const rootModel = binding(async ({ messages, tools }) => {
   const last = messages.at(-1)
   if (last?.role === "tool") return done("父任务完成")
@@ -56,7 +56,10 @@ const childModel = binding(async ({ messages, tools, model }) => {
     check(results.length === 5 && results[0].result.ok && results.slice(1).every(m => !m.result.ok), "伪造调用突破叶实例限制")
     return done("评审完成")
   }
-  if (task.includes("questionId")) return done(JSON.stringify([{ questionId: "opinion", text: "成立" }]))
+  if (task.includes("questionId")) {
+    check(task.includes(ask.context) && !task.includes("问角色"), "角色缺少显式摘要或读到了父会话输入")
+    return done(JSON.stringify([{ questionId: "opinion", text: "成立" }]))
+  }
   active++
   peak = Math.max(peak, active)
   if (active === 2) setTimeout(release, 5)
@@ -142,6 +145,13 @@ const inDialog = orphan.discuss("等待宿主", ["wait"], grants, stopWaiting.si
 await hostEntered
 stopWaiting.abort()
 check(!(await inDialog).ok, "宿主未答时未取消等待")
+const bounded = new Orchestrator(smith, { roles, concurrency: 1, maxQueued: 0 })
+const limitSignal = new AbortController()
+const pendingLimit = bounded.discuss("占用", ["slow"], grants, limitSignal.signal)
+const excess = await bounded.discuss("超额", ["slow"], grants, limitSignal.signal)
+check(!excess.ok && excess.code === 429, "过多委派须按共享队列上限拒绝")
+limitSignal.abort()
+await pendingLimit
 const suspendedChild = events.find(e => e.agentId === "wait" && e.phase === "waiting_user_reply")
 check(suspendedChild?.sessionId, "没有待答子会话")
 const closed = await smith.sessions.load(suspendedChild.sessionId)

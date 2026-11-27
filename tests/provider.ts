@@ -73,6 +73,24 @@ const timed = new OpenAICompatibleAdapter({ ...options, timeoutMs: 5, async fetc
 } })
 const expired = await timed.generate(request, signal)
 check(!expired.ok && expired.msg.includes("超时"), "模型请求超时原因未保留")
+for (const stop of ["abort", "timeout"]) {
+  const controller = new AbortController()
+  let credentialSignal: AbortSignal | undefined
+  let requested = false
+  const slowVault = new OpenAICompatibleAdapter({ ...options, timeoutMs: stop === "timeout" ? 15 : undefined,
+    getApiKey(sig) { credentialSignal = sig; return new Promise<string>(() => {}) },
+    async fetch() { requested = true; return new Response() }
+  })
+  const pending = slowVault.generate(request, controller.signal)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const guard = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("凭据等待未中断")), 3000) })
+  if (stop === "abort") queueMicrotask(() => controller.abort())
+  try {
+    const stopped = await Promise.race([pending, guard])
+    check(!stopped.ok && stopped.msg.includes(stop === "timeout" ? "超时" : "取消") &&
+      credentialSignal?.aborted && !requested, "凭据等待应响应取消和超时")
+  } finally { clearTimeout(timer) }
+}
 const denied = new OpenAICompatibleAdapter({ ...options, getApiKey() { throw new Error("private detail") } })
 const unreadable = await denied.generate(request, signal)
 check(!unreadable.ok && !unreadable.msg.includes("private detail"), "凭据异常泄露至上游")

@@ -5,6 +5,8 @@ function check(condition: unknown, message: string): asserts condition {
 }
 const kv = new Map<string, string>()
 const backend = {
+  get length() { return kv.size },
+  key: (index: number) => [...kv.keys()][index] ?? null,
   getItem: (key: string) => kv.get(key) ?? null,
   setItem: (key: string, value: string) => { kv.set(key, value) },
   removeItem: (key: string) => { kv.delete(key) }
@@ -14,6 +16,9 @@ const cycle: { self?: unknown } = {}
 cycle.self = cycle
 
 for (const storage of [new MemoryStorage(), web] as IStorage[]) {
+  await storage.set("prefix%_a", 1)
+  await storage.set("PREFIX%_b", 2)
+  check(JSON.stringify((await storage.keys!("prefix%_")).data) === '["prefix%_a"]', "只枚举字面前缀")
   const dto = { present: true, rows: [null, "2026-11-27T00:00:00Z", 42] }
   const before = JSON.stringify(dto)
   check((await storage.set("sample", dto)).ok, "合法 JSON 写入失败")

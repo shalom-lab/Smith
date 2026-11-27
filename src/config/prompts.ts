@@ -13,11 +13,14 @@ const fields = z.object({
 const template = fields.extend({ id: z.string().min(1), createdAt: z.number() })
 export type PromptTemplate = z.infer<typeof template>
 export type PromptInput = z.input<typeof fields>
+export type PromptKind = "system" | "user"
 
 export class PromptManager {
   private readonly catalog: Catalog<PromptTemplate[]>
-  constructor(storage: IStorage, owner?: SessionOwnership, events?: EventSink) {
-    this.catalog = new Catalog(storage, "smith:prompts", z.array(template), () => [], owner,
+  constructor(storage: IStorage, owner?: SessionOwnership, events?: EventSink, readonly kind: PromptKind = "system") {
+    // The original key contains system prompts. A user shortcut has its own default.
+    const key = kind === "system" ? "smith:prompts" : "smith:user-prompts"
+    this.catalog = new Catalog(storage, key, z.array(template), () => [], owner,
       () => settingsChanged(events, "prompts_changed"))
   }
 

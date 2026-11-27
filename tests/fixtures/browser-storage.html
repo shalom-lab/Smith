@@ -1,0 +1,59 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Smith browser persistence test</title>
+<script type="importmap">{"imports":{"zod":"/node_modules/zod/index.js"}}</script>
+<script type="module">
+  import { BrowserOwnership, IndexedDBStorage, Smith, StoredSessions, success } from "/dist/src/index.js"
+
+  const value = result => {
+    if (!result.ok) throw Error(result.msg)
+    return result.data
+  }
+
+  try {
+    const peer = location.search === "?peer"
+    const storage = value(await IndexedDBStorage.open({ name: "smith-browser-test" }))
+    const owner = new BrowserOwnership("smith-browser-test")
+    const sessions = new StoredSessions(storage, undefined, owner)
+    const channel = new BroadcastChannel("smith-browser-test")
+    const runtime = new Smith({ sessions, currentModel: () => ({
+      model: { providerId: "fixture", modelName: "test" }, supportsTools: true,
+      budget: { window: 16000, reserve: 128, count: r => JSON.stringify(r).length },
+      adapter: { async generate() {
+        return success(peer ? { role: "assistant", content: "finished" } : {
+          role: "assistant", content: "", calls: [{ id: "q", name: "ask_user",
+            args: { questions: [{ kind: "text", id: "message", prompt: "Continue?" }] } }]
+        })
+      } }
+    }) }).open({ sessionId: "conversation", systemPrompt: "test" })
+
+    if (!peer) {
+      for (const key of ["p\uffff", "p\uffffx", "q", "\uffff"]) value(await storage.set(key, 1))
+      if (value(await storage.keys("p\uffff")).join() !== "p\uffff,p\uffffx" ||
+        value(await storage.keys("\uffff")).length !== 1) throw Error("IndexedDB prefix range is incorrect")
+      const result = value(await runtime.run("ask"))
+      if (result.status !== "waiting_user_reply") throw Error("Expected a durable pending question")
+      storage.close()
+      value(await owner.runExclusive("conversation", async () => {
+        const checked = new Promise(resolve => channel.onmessage = resolve)
+        if (!window.open("/?peer")) throw Error("Could not open the second tab")
+        await checked
+        return success(undefined)
+      }))
+    } else {
+      const claimed = await owner.tryRunExclusive("conversation", async () => success(true))
+      if (claimed !== undefined) throw Error("Second tab acquired a lock still held in the first tab")
+      channel.postMessage("lock observed")
+      const state = value(await sessions.load("conversation"))
+      const result = value(await runtime.resume(state.pending.callId, [{ questionId: "message", text: "yes" }]))
+      const end = value(await sessions.load("conversation"))
+      if (result.status !== "done" || result.text !== "finished" || end.active || end.taskId !== state.taskId)
+        throw Error("Second tab could not resume the original task")
+      storage.close()
+      await fetch("/result", { method: "POST", body: "passed" })
+    }
+    channel.close()
+  } catch (error) {
+    await fetch("/result", { method: "POST", body: String(error) })
+  }
+</script>

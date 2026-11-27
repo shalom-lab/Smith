@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { describe, failure, success, type Result } from "../core/result.js"
-import type { ToolCapability, ToolRegistry } from "./registry.js"
+import type { GuardedTool, ToolCapability, ToolRegistry } from "./registry.js"
 import { createToolResultParser } from "./results.js"
 
 /** The host owns the MCP transport, handshake, credentials and connection lifetime. */
@@ -20,6 +20,13 @@ const resultSchema = z.object({
   content: z.array(z.looseObject({ type: z.string() })), structuredContent: jsonObject.optional(), isError: z.boolean().optional()
 })
 export type McpSchemaCompiler = (schema: Record<string, unknown>) => (args: unknown) => Result<void>
+export interface McpCatalogOptions {
+  compileSchema?: McpSchemaCompiler
+  /** The host must implement read-only preview and atomic conditional commit at the target. */
+  guardFor?: (remoteName: string) => GuardedTool<Record<string, unknown>, unknown> | undefined
+  maxPages?: number
+  maxTools?: number
+}
 const parseValidationResult = createToolResultParser(z.void())
 
 // Zod's JSON Schema importer ignores some assertion keywords. Reject those contracts
@@ -86,26 +93,51 @@ async function modelToolName(namespace: string, name: string) {
 
 /** Returns registered model-visible names for granting, or unregistering on disconnect. */
 export async function registerMcpTools(registry: ToolRegistry, namespace: string, client: McpToolClient,
-  signal: AbortSignal, compileSchema: McpSchemaCompiler = compileWithZod): Promise<Result<string[]>> {
+  signal: AbortSignal, options: McpSchemaCompiler | McpCatalogOptions = {}): Promise<Result<string[]>> {
   try {
     if (!namespace.trim()) return failure("缺少 MCP 服务名称")
+    const { compileSchema = compileWithZod, guardFor, maxPages = 64, maxTools = 1024 } =
+      typeof options === "function" ? { compileSchema: options } : options
+    if (![maxPages, maxTools].every(n => Number.isSafeInteger(n) && n > 0)) return failure("MCP 目录上限须为正整数")
     const entries: Parameters<ToolRegistry["registerCatalog"]>[0][number][] = []
     const cursors = new Set<string>()
     let cursor: string | undefined
     do {
       signal.throwIfAborted()
-      const page = pageSchema.parse(await client.listTools(cursor === undefined ? {} : { cursor }, { signal }))
+      if (cursors.size >= maxPages) return failure("MCP 目录超过页数上限")
+      const raw = await client.listTools(cursor === undefined ? {} : { cursor }, { signal })
+      signal.throwIfAborted()
+      if (raw && typeof raw === "object" && "tools" in raw && Array.isArray(raw.tools) &&
+          raw.tools.length > maxTools - entries.length) return failure("MCP 目录超过工具数上限")
+      const page = pageSchema.parse(raw)
       for (const tool of page.tools) {
         if (tool.inputSchema.type !== "object") return failure("MCP 工具输入必须为对象：" + tool.name)
         const validate = compileSchema(tool.inputSchema)
+        const parseArgs = (input: unknown) => {
+          const args = jsonObject.safeParse(input)
+          if (!args.success) return failure("MCP 工具输入必须为对象")
+          const checked = parseValidationResult(validate(args.data), tool.name + ".validate")
+          return checked.ok ? success(args.data) : checked
+        }
+        const hostGuard = guardFor?.(tool.name)
         entries.push({
           name: await modelToolName(namespace, tool.name), description: tool.description ?? tool.name, inputSchema: tool.inputSchema,
+          source: { kind: "mcp", namespace, remoteName: tool.name },
           capabilities: client.capabilities?.(tool.name) ?? ["network"],
+          guard: hostGuard && {
+            revision: hostGuard.revision,
+            async prepare(input, signal) {
+              const args = parseArgs(input)
+              return args.ok ? hostGuard.prepare(args.data, signal) : args
+            },
+            async executeApproved(input, token, signal, progress, context) {
+              const args = parseArgs(input)
+              return args.ok ? hostGuard.executeApproved(args.data, token, signal, progress, context) : args
+            }
+          },
           async handler(input, signal, _progress, context) {
-            const args = jsonObject.safeParse(input)
-            if (!args.success) return failure("MCP 工具输入必须为对象")
-            const checked = parseValidationResult(validate(args.data), tool.name + ".validate")
-            if (!checked.ok) return checked
+            const args = parseArgs(input)
+            if (!args.ok) return args
             signal.throwIfAborted()
             const result = resultSchema.parse(await client.callTool({ name: tool.name, arguments: args.data },
               { signal, operationId: context.operationId }))

@@ -28,12 +28,12 @@ const categories = {
   tool_call: "tool_call", tool_progress: "tool_call", tool_result: "tool_call"
 } as const satisfies Record<AgentEvent["type"], AgentStandardEvent["type"]>
 export class EventBus implements EventSink {
-  private listeners = new Set<(event: AgentEvent, standard: AgentStandardEvent) => void>()
-  subscribe(listener: (event: AgentEvent, standard: AgentStandardEvent) => void) {
+  private listeners = new Set<(event: AgentEvent, standard: AgentStandardEvent) => unknown>()
+  subscribe(listener: (event: AgentEvent, standard: AgentStandardEvent) => unknown) {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
   }
-  subscribeStandard(listener: (event: AgentStandardEvent) => void) {
+  subscribeStandard(listener: (event: AgentStandardEvent) => unknown) {
     return this.subscribe((_detail, standard) => listener(standard))
   }
   emit(event: AgentEvent, origin?: EventOrigin) {
@@ -46,7 +46,12 @@ export class EventBus implements EventSink {
       isInnerThought: event.type === "context_ready", timestamp: Date.now()
     }
     for (const listener of this.listeners) {
-      try { listener(event, standard) } catch { /* An observer cannot interrupt the runtime. */ }
+      try {
+        const pending = listener(event, standard)
+        if (pending != null && (typeof pending === "object" || typeof pending === "function")) {
+          void Promise.resolve(pending).catch(() => {})
+        }
+      } catch { /* An observer cannot interrupt the runtime. */ }
     }
   }
 }

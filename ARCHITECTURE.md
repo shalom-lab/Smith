@@ -43,7 +43,18 @@ export function createSmith(
 }
 ```
 
-**当前 CLI 的实际装配**更简单。它调用 `new Smith({ currentModel })`，使用默认的 `EventBus`、`ToolRegistry` 和 `MemorySessions`，打开 `sessionId = "cli"` 的会话。CLI 直接消费运行结果来显示回复、问题和审批，默认没有挂载日志器。它额外注册了 `text_stats` 和 `append_note` 两个示例工具，笔记写在进程内的数组中。[CLI 宿主](examples/smith.ts)
+**当前 CLI 的实际装配**由 `ChatSessionManager` 新建会话 ID，`MemorySessions` 保存本次历史，SQLite 保存跨进程复用的提示词预设。运行时与预设管理器接入同一条 EventBus。CLI 根据执行结果展示回复、问题和审批，可选诊断日志默认关闭。示例注册了本地工具 `text_stats` 和 `append_note`，笔记保存在进程内的数组中。[CLI 宿主](examples/smith.ts) · [预设存储](examples/cli-presets.ts)
+
+### 配置、提示词预设和斜杠命令
+
+| 边界 | 所有者 | 使用方式 |
+| --- | --- | --- |
+| 应用设置 | `ConfigManager` 经宿主注入的 `IStorage` 读写 JSON，并发布配置变更事件 | CLI 的服务地址和密钥仍由环境配置提供 |
+| 系统预设 | `PromptManager` 的 system 目录 | 新会话复制默认预设的文本。`/preset apply` 显式更改当前空闲会话 |
+| 用户快捷提示词 | `PromptManager` 的 user 目录，有独立的增删改查、默认值和存储键 | `/prompt use` 读取模板，作为一条用户消息发送，可附加本次输入 |
+| 斜杠命令 | 宿主使用 `SlashCommandRegistry` 解析人类输入 | `/help`、`/tools` 直接显示信息，`/prompt use` 产生消息，`/exit` 退出 |
+
+普通文本直接进入会话。输入 `//help` 可以将字面量 `/help` 发给模型。模板展开后只发送一次，正文中的斜杠不会再次触发命令。未知命令向用户报告。等待回答或审批时，CLI 专门读取答案或批准选择。[命令协议](src/host/slash.ts) · [CLI 路由](examples/cli-commands.ts)
 
 ## 一条消息如何跑完
 
@@ -75,7 +86,7 @@ NO_PROXY=localhost,127.0.0.1,::1
 
 ## 存储、会话与日志
 
-`IStorage` 提供异步的 `get`、`set`、`remove`，存储值限于可无损表示的 JSON。`StoredSessions` 负责把提示词快照、消息、剩余工具调用和待办存入驱动。`StoredLogs` 负责日志追加、过滤和 JSON 导入导出。宿主可以给设置、会话、日志分别传入驱动，也可用 `openHostStorage()` 选择配置和记录后端。[存储契约](src/storage/storage.ts) · [宿主选择逻辑](src/storage/host.ts)
+`IStorage` 提供异步的 `get`、`set`、`remove`，存储值限于可无损表示的 JSON。驱动可实现 `keys(prefix)`，按字面前缀枚举数据。`StoredSessions` 保存提示词快照、消息、剩余工具调用和待办。宿主可以给设置、会话、日志分别传入驱动，也可用 `openHostStorage()` 选择配置和记录后端。[存储契约](src/storage/storage.ts) · [宿主选择逻辑](src/storage/host.ts)
 
 | 驱动 | 数据放在哪里 | 典型用法 |
 | --- | --- | --- |
@@ -86,9 +97,13 @@ NO_PROXY=localhost,127.0.0.1,::1
 
 `SessionOwnership` 协调对同一会话的并发写入和审批领取。单进程可用 `MemoryOwnership`，同源页面可用相同命名空间的 `BrowserOwnership`。多个进程写同一个库时，宿主需要提供所有写入方共用的锁机制。[写入协调接口](src/session/ownership.ts) · [驱动测试](tests/drivers.ts)
 
-`EventBus` 发布运行、会话和工具注册事件，配置管理器也可以接入同一总线。UI 用 `subscribeStandard` 订阅，用返回的函数取消订阅。`phase` 可区分流式文本 `model_delta`、最终回复 `done`、保存会话 `session_saved` 等具体事件。配置 `logger` 后，`Smith` 把它接为订阅者。`DiagnosticLogger` 整理并脱敏事件，只依赖日志仓库的 `append` 接口，`StoredLogs` 才负责通过 `IStorage` 写入。恢复对话从会话仓库读取。[事件定义](src/core/events.ts) · [日志实现](src/logging/logger.ts) · [日志测试](tests/logging.ts)
+`EventBus` 发布运行、会话、工具和配置事件。UI 用 `subscribeStandard` 订阅实时文本与状态，用返回的函数取消订阅。同步抛错和异步失败都隔离在各自的订阅者内。配置 `logger` 后，`Smith` 把它接为订阅者。诊断订阅跳过流式文本，只为最终回复和工具进度记录阶段名。`DiagnosticLogger` 依赖日志仓库的 `append` 接口。`StoredLogs` 通过 `IStorage` 写入，提供过滤、分页、导入导出和按页清理。恢复对话从会话仓库读取。[事件定义](src/core/events.ts) · [日志实现](src/logging/logger.ts) · [日志测试](tests/logging.ts)
+
+旧版诊断日志在读取和导出时也会隐藏这些阶段的正文。已有数据库文件和备份可能仍含升级前写入的片段。宿主可用 `StoredLogs.retainPages(n)` 清理保留范围外的日志页，并按自身策略处理旧备份。
 
 ## 工具如何暴露、校验与审批
+
+宿主用 `registry.list()/describe(name)` 查工具目录，每项带有 `source.kind`。系统内建是 `builtin`，宿主注册的实现是 `local`，MCP 工具是 `mcp` 并保留服务命名空间和原始工具名。来源用于展示和审计。授权由当前实例的 grants 单独决定。`runtime.listTools()` 供 UI 查看当前实例可发现的工具及已开启的内建能力。模型仍按需检索和展开。分页搜索返回 `items / hasMore / nextCursor`。[工具注册表](src/tools/registry.ts) · [MCP 注册](src/tools/mcp.ts)
 
 - **默认能力**　支持工具调用的模型可以看到 `search_tools`、`expand_tool`，以及默认开启的 `ask_user`。业务工具先注册到宿主的 `ToolRegistry`，再由 `smith.open({ grants, … })` 授予当前实例。模型要读取设置、日志或其他数据时，同样需要宿主提供并授权相应工具。[运行时内建工具](src/runtime/agent.ts) · [工具注册表](src/tools/registry.ts)
 - **渐进披露**　`resident` 工具直接出现在模型请求中。`discoverable` 工具可先检索名称和说明，再展开本次执行需要的完整参数定义。`internal` 工具供已授权的工具在内部调用。`allow / ask / deny` 控制执行权限，`allowNetwork`、`allowDelete` 可进一步禁止声明了相应能力的工具。工具实际可访问的资源由宿主控制。[授权与可见性](src/tools/registry.ts)
@@ -117,7 +132,7 @@ NO_PROXY=localhost,127.0.0.1,::1
 | 模块 | 何时接入 |
 | --- | --- |
 | [配置、提示词、Provider 管理](src/config/index.ts) | 宿主需要设置管理、提示词模板、服务连接测试或模型切换时。Provider 保存凭据引用，实际密钥由宿主解析 |
-| [Plan 工具](src/tools/plan.ts) | 任务需要显式保存步骤时注册，以会话和执行 ID 关联计划 |
+| [Plan 工具](src/tools/plan.ts) | 任务需要显式保存步骤时注册，以会话和执行 ID 关联计划。将同一个 `PlanStore` 传入 `ChatSessionManager` 的资源列表即可随会话清理计划 |
 | [Worker 宿主](src/host/worker.ts) | 需要在独立 Worker 中执行时，通过 MessagePort 驱动运行时。构建后可运行 `node dist/examples/smith-worker.js` |
 | [MCP 工具接入](src/tools/mcp.ts) · [服务示例](examples/mcp-stdio.ts) | 可接入已连接的 MCP 客户端，也可把宿主授权的能力开放为服务。构建后，stdio 示例的启动命令为 `node`，参数为 `dist/examples/mcp-stdio.js` 的绝对路径 |
 | [多 Agent 编排](src/orchestration/orchestrator.ts) | 单 Agent 需要委派任务时接入。编排器用同一个 `Smith.open` 创建子运行时，共享基础设施，分配独立会话和子链路。角色、父级授权和请求共同限定工具范围，并发数和深度由宿主控制。子 Agent 默认关闭追问和再委派 |

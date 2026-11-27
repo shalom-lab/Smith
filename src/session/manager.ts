@@ -21,6 +21,10 @@ export interface NewSession {
   modelName?: string
 }
 type ManagedStore = SessionStore & { remove(id: string): Promise<Result<void>> }
+/** Optional data owned by a session, such as plans stored in another driver. Cleanup must be retryable. */
+export interface SessionResource {
+  removeSession(sessionId: string, lastExecution?: string): Promise<Result<void>>
+}
 
 function editable(state: Session) {
   return !state.active && !state.pending && !state.approval && !state.inFlight && !state.remaining.length
@@ -46,7 +50,8 @@ function checkExchanges(messages: readonly Message[]): Result<void> {
 export class ChatSessionManager {
   private readonly directory: Catalog<SessionMeta[]>
   constructor(metadata: IStorage, private readonly sessions: ManagedStore,
-    private readonly prompts?: Pick<PromptManager, "get" | "getDefault">) {
+    private readonly prompts?: Pick<PromptManager, "get" | "getDefault"> & Partial<Pick<PromptManager, "kind">>,
+    private readonly resources: readonly SessionResource[] = []) {
     this.directory = new Catalog(metadata, "smith:session-directory", z.array(metaSchema), () => [], sessions.ownership)
   }
 
@@ -56,6 +61,7 @@ export class ChatSessionManager {
     if (input.systemPrompt !== undefined) return success(input.systemPrompt)
     if (input.promptTemplateId !== undefined && !this.prompts) return failure("未配置模板管理器")
     if (!this.prompts) return success("")
+    if (this.prompts.kind === "user") return failure("会话系统提示必须使用系统预设目录")
     const template = input.promptTemplateId !== undefined ? await this.prompts.get(input.promptTemplateId) : await this.prompts.getDefault()
     if (!template.ok) return template
     if (!template.data && input.promptTemplateId !== undefined) return failure("提示词模板不存在")
@@ -149,9 +155,14 @@ export class ChatSessionManager {
 
   async delete(id: string): Promise<Result<void>> {
     const removed = await this.withIdle(id, async state => {
-      if (!state) return success(undefined)
-      const remove = () => this.sessions.remove(id)
-      return this.sessions.inbox
+      const remove = async () => {
+        for (const resource of this.resources) {
+          const cleaned = await resource.removeSession(id, state?.taskId)
+          if (!cleaned.ok) return cleaned
+        }
+        return state ? this.sessions.remove(id) : success(undefined)
+      }
+      return state && this.sessions.inbox
         ? this.sessions.inbox.removeSession(id, state.consumedInputIds ?? [], remove) : remove()
     })
     // If directory cleanup fails after deletion, reads already hide the absent snapshot.

@@ -44,6 +44,20 @@ export class IndexedDBStorage implements IStorage {
 
   close(): void { this.database.close() }
 
+  async keys(prefix: string): Promise<Result<string[]>> {
+    // Bound the native index scan by the next UTF-16 prefix. An injected IDBFactory
+    // may have no global IDBKeyRange; filtering keys also supports that host.
+    const keys = await this.request("readonly", store => {
+      if (!prefix || !globalThis.IDBKeyRange) return store.getAllKeys()
+      const base = prefix.replace(/\uffff+$/, "")
+      if (!base) return store.getAllKeys(IDBKeyRange.lowerBound(prefix))
+      const upper = base.slice(0, -1) + String.fromCharCode(base.charCodeAt(base.length - 1) + 1)
+      return store.getAllKeys(IDBKeyRange.bound(prefix, upper, false, true))
+    })
+    return keys.ok ? success(keys.data.filter((key): key is string =>
+      typeof key === "string" && key.startsWith(prefix))) : keys
+  }
+
   async get(key: string): Promise<Result<JsonValue | null>> {
     const raw = await this.request<unknown>("readonly", store => store.get(key))
     return raw.ok ? toJsonValue(raw.data === undefined ? null : raw.data) : raw
