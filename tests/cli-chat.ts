@@ -54,12 +54,12 @@ function installModelStub() {
 }
 
 function runChat(args: string[], input: string, endInput: boolean, mockProvider: boolean | (() => void) = false,
-  presets = ":memory:"): Promise<string> {
+  presets = ":memory:", modelEnv: Record<string, string> = {}): Promise<string> {
   // Run the built entry point directly, without loading the host's .env or API credentials.
   const env = {
     SystemRoot: process.env.SystemRoot,
     SMITH_MODEL_MODE: mockProvider ? "openai-compatible" : "offline",
-    SMITH_BASE_URL: "https://smith.invalid", SMITH_MODEL_NAME: "fixture", SMITH_PRESETS_DB: presets
+    SMITH_BASE_URL: "https://smith.invalid", SMITH_MODEL_NAME: "fixture", SMITH_PRESETS_DB: presets, ...modelEnv
   }
   const stub = typeof mockProvider === "function" ? mockProvider : installModelStub
   const preload = mockProvider ? ["--import", "data:text/javascript," + encodeURIComponent("(" + stub.toString() + ")()")] : []
@@ -70,6 +70,27 @@ function runChat(args: string[], input: string, endInput: boolean, mockProvider:
     else child.stdin!.write(input)
   })
 }
+
+test("CLI uses Responses on the official API root and honors an explicit protocol on a proxy", async () => {
+  function stubResponses() {
+    globalThis.fetch = async (url, init) => {
+      const body = JSON.parse(String(init?.body))
+      console.log("ENDPOINT " + String(url))
+      return Response.json({ status: "completed", output: [{ type: "message", role: "assistant", content: [
+        { type: "output_text", text: "echo " + body.input.at(-1).content }
+      ] }] })
+    }
+  }
+  const fixtures: Record<string, string>[] = [
+    { SMITH_BASE_URL: "https://api.openai.com/v1", SMITH_API_KEY: "fixture" },
+    { SMITH_BASE_URL: "https://smith.invalid/v1", SMITH_API_PROTOCOL: "responses" }
+  ]
+  for (const env of fixtures) {
+    const out = await runChat(["hello"], "/exit\n", true, stubResponses, ":memory:", env)
+    assert.ok(out.includes("ENDPOINT " + env.SMITH_BASE_URL + "/responses"))
+    assert.match(out, /echo hello/)
+  }
+})
 
 test("an initial CLI argument and later input share one model history until /exit", async () => {
   // Keep stdin open so reaching /exit, independently of EOF, must terminate the child.

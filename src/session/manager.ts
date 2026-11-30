@@ -5,6 +5,7 @@ import type { ProviderSelection } from "../config/providers.js"
 import { emitSafely, type EventSink } from "../core/events.js"
 import { failure, success, type Result } from "../core/result.js"
 import type { Message } from "../model/adapter.js"
+import { forContinuationScope } from "../model/continuation.js"
 import { toJsonValue, type IStorage } from "../storage/storage.js"
 import { storedMessageSchema } from "./codec.js"
 import { loadIndexedHistory } from "./history-reader.js"
@@ -241,7 +242,7 @@ export class ChatSessionManager {
     const loaded = await loadIndexedHistory(this.sessions, id, "full")
     if (!loaded.ok) return loaded
     const { history, messageIds } = loaded.data
-    return success(history.map((row, index) => ({ ...row, id: messageIds[index] })))
+    return success(history.map((row, index) => ({ ...forContinuationScope(row), id: messageIds[index] })))
   }
 
   addMessage(id: string, message: Message) { return this.addMessages(id, [message]) }

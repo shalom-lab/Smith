@@ -1,5 +1,6 @@
 import { describe, failure, success, type Result } from "../core/result.js"
 import type { Message, ModelBinding, ModelRequest, ToolSpec } from "./adapter.js"
+import { forContinuationScope } from "./continuation.js"
 
 export interface Budget {
   window: number
@@ -57,7 +58,9 @@ function selectContext(prompt: string, history: readonly Message[], tools: reado
   }
   try {
     const turns: Message[][] = []
-    const messages = binding?.supportsTools === false ? textHistory(history) : history
+    const scope = binding?.supportsTools ? binding.adapter.continuationScope?.(model) : undefined
+    const scoped = binding ? history.map(message => forContinuationScope(message, scope)) : history
+    const messages = binding?.supportsTools === false ? textHistory(scoped) : scoped
     for (const message of messages) {
       if (startsTurn(message) || !turns.length) turns.push([])
       turns[turns.length - 1].push(message)

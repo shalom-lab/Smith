@@ -46,7 +46,7 @@ SMITH_MODEL_NAME=gpt-4.1-mini
 SMITH_API_KEY=
 ```
 
-重新运行 `npm run smith` 即可与模型对话。其他兼容 Chat Completions 的服务可以使用各自的地址、模型名和密钥。要切回离线演示，将 `SMITH_MODEL_MODE` 设为 `offline`。终端中已有的同名环境变量优先于 `.env`。
+重新运行 `npm run smith` 即可与模型对话。OpenAI 官方地址默认使用 Responses API，其他地址默认使用 Chat Completions。代理或自建服务可用 `SMITH_API_PROTOCOL=responses` 或 `SMITH_API_PROTOCOL=chat-completions` 指定协议。切回离线演示时将 `SMITH_MODEL_MODE` 设为 `offline`。终端中已有的同名环境变量优先于 `.env`。
 
 ## 开发
 

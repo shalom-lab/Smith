@@ -1,6 +1,7 @@
 import { failure, success, type Result } from "../core/result.js"
 import type { Message, ModelBinding, ModelRequest, ToolSpec } from "./adapter.js"
 import { buildContext, type Budget } from "./context.js"
+import { forContinuationScope } from "./continuation.js"
 
 export type HistorySummarizer = (omitted: readonly Message[], signal: AbortSignal) => Promise<Result<string>>
 
@@ -38,7 +39,7 @@ export function createSummarizingContextBuilder(summarize: HistorySummarizer) {
     const omitted: Message[] = []
     for (let turn = 0; turn < starts.length - kept && turn + 1 < starts.length; turn++) {
       const rows = history.slice(starts[turn], starts[turn + 1]).filter(row => row.role !== "system")
-      if (completeTurn(rows)) for (const row of rows) omitted.push(row)
+      if (completeTurn(rows)) for (const row of rows) omitted.push(forContinuationScope(row))
     }
     if (!omitted.length) return baseline
 

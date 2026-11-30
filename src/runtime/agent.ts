@@ -4,6 +4,7 @@ import { describe, failure, success, type Result } from "../core/result.js"
 import type { EventSink, EventOrigin } from "../core/events.js"
 import type { LLMAdapter, ToolCall, ModelBinding, ToolSpec } from "../model/adapter.js"
 import { buildPagedContext, type Budget, type ContextBuilder } from "../model/context.js"
+import { forContinuationScope } from "../model/continuation.js"
 import type { Session, SessionStore, Pending, PendingApproval } from "../session/store.js"
 import type { SessionOwnership } from "../session/ownership.js"
 import type { OperationOutcome } from "../tools/registry.js"
@@ -664,7 +665,9 @@ export class AgentRuntime {
       // Host callbacks receive a request to transform or serialize. Its mutable fields
       // cannot change the capability decision for a reply already in flight.
       const allowsToolReply = supportsTools && request.data.tools.length > 0
-      const modelRequest = request.data.model ? { ...request.data, model: { ...request.data.model } } : request.data
+      const scope = supportsTools ? model.continuationScope?.(request.data.model) : undefined
+      const modelRequest = { ...request.data, ...(request.data.model && { model: { ...request.data.model } }),
+        messages: request.data.messages.map(message => forContinuationScope(message, scope)) }
       this.event("context_ready", `第 ${state.rounds + 1} 轮，发送 ${request.data.messages.length} 条消息和 ${request.data.tools.length} 个工具定义`)
       this.event("model_start", "")
       let streaming = true
@@ -687,7 +690,9 @@ export class AgentRuntime {
         }
         calls = calls.map(call => used.has(call.id) ? { ...call, id: crypto.randomUUID() } : call)
       }
-      state.history.push({ role: "assistant", content: reply.data.content, ...(calls.length && { calls }) })
+      const continuation = reply.data.continuation
+      state.history.push({ role: "assistant", content: reply.data.content, ...(calls.length && { calls }),
+        ...(calls.length && continuation && continuation.scope === scope && { continuation }) })
       if (calls.length) {
         state.remaining = [...calls]
         continue
@@ -792,7 +797,10 @@ export class AgentRuntime {
       if (!page.ok) return page
       if ((state.historyOffset ?? 0) >= before) return failure("会话历史分页游标未前移")
     }
-    return buildContext(state.prompt, structuredClone(state.history), tools, selection, signal)
+    const scope = "adapter" in selection ? selection.supportsTools && selection.adapter.continuationScope?.(selection.model)
+      : this.options.model?.continuationScope?.()
+    const history = state.history.map(row => forContinuationScope(row, scope || undefined))
+    return buildContext(state.prompt, structuredClone(history), tools, selection, signal)
   }
 
   private async save(state: Session) {

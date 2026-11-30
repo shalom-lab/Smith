@@ -4,7 +4,7 @@ import { createInterface } from "node:readline"
 import { z } from "zod"
 import { describe, failure, success, type Result } from "../src/core/result.js"
 import type { LLMAdapter, ModelBinding, Reply } from "../src/model/adapter.js"
-import { OpenAICompatibleAdapter } from "../src/model/openai-compatible.js"
+import { createOpenAIAdapter, OPENAI_PROTOCOLS } from "../src/model/openai-protocol.js"
 import { Smith } from "../src/smith.js"
 import type { AgentRuntime } from "../src/runtime/agent.js"
 import { validateAnswers, type Answer, type Ask } from "../src/tools/questions.js"
@@ -75,8 +75,10 @@ function chooseModel(): ModelBinding {
   if (new URL(baseUrl).hostname === "api.openai.com" && !process.env.SMITH_API_KEY?.trim()) {
     throw new Error("请在项目根目录 .env 的 SMITH_API_KEY 中填写 OpenAI API Key。")
   }
+  const protocol = z.enum(OPENAI_PROTOCOLS).optional().safeParse(process.env.SMITH_API_PROTOCOL?.trim() || undefined)
+  if (!protocol.success) throw new Error("SMITH_API_PROTOCOL 仅支持 " + OPENAI_PROTOCOLS.join(" 或 "))
   return { model: { providerId: "openai-compatible", modelName, maxTokens: 1024 },
-    adapter: new OpenAICompatibleAdapter({ baseUrl, getApiKey: () => process.env.SMITH_API_KEY }),
+    adapter: createOpenAIAdapter({ baseUrl, getApiKey: () => process.env.SMITH_API_KEY }, protocol.data),
     supportsTools: true, budget }
 }
 

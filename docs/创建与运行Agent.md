@@ -150,15 +150,30 @@ Tauri 的 capability 需要 `fs:allow-open`、`fs:allow-read`、`fs:allow-write`
 应用可以在创建会话前读取提供方目录。下例的 `baseUrl` 和 `getApiKey` 由宿主提供，内置预设 `OPENAI_COMPATIBLE_PRESETS` 可用于填充名称和根地址。一次查询返回模型 ID 和服务提供的可选显示名称。
 
 ```ts
-import { OpenAICompatibleAdapter, type ModelCatalogAdapter } from "smith-agent-harness"
+import { createOpenAIAdapter } from "smith-agent-harness"
 
 async function loadModels(baseUrl: string, getApiKey: () => string, signal: AbortSignal) {
-  const catalog: ModelCatalogAdapter = new OpenAICompatibleAdapter({ baseUrl, getApiKey, timeoutMs: 15_000 })
+  const catalog = createOpenAIAdapter({ baseUrl, getApiKey, timeoutMs: 15_000 })
   return catalog.listModels(signal)
 }
 ```
 
 宿主用返回的 `id` 做选择值，用 `displayName ?? id` 展示，把用户选中的 ID 写入 `ProviderInput.models`。如果某个私有部署的别名未列出，宿主也可以接收手动填写的 ID。模型是否支持工具调用、上下文预算等能力由宿主在 `ModelBinding` 里声明。[模型接口](../src/model/adapter.ts) · [提供方管理](../src/config/providers.ts)
+
+同一连接可同时配置纯文本模型和支持工具的模型。将需要关闭工具的模型 ID 放入 `ProviderInput.textOnlyModels`，宿主绑定时取 `supportsTools: !info.textOnlyModels.includes(modelName)`。旧连接读出的 `textOnlyModels` 默认为空数组。
+
+`createOpenAIAdapter(options)` 为 OpenAI 官方端点选择 Responses 协议，其他兼容端点默认使用 Chat Completions。宿主可传第二个参数显式选择 `"responses"` 或 `"chat-completions"`，适用于自定义代理。Smith CLI 的 `SMITH_API_PROTOCOL` 环境变量也支持这两个值。
+
+模型目录可读后，用户还可以单独测试所选模型能否回答文本。宿主在用户确认测试时调用下面的函数。这会发出一次可能计费的生成请求，输入为固定的简短文本，不带会话历史或工具。[测试实现](../src/model/test-model.ts)
+
+```ts
+import { testModel, type ModelBinding } from "smith-agent-harness"
+
+async function checkSelectedModel(binding: ModelBinding, signal: AbortSignal) {
+  const result = await testModel(binding, signal)
+  return result.ok ? "已验证文本对话" : result.msg
+}
+```
 
 ## 在同一段聊天里切模型
 

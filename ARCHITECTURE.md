@@ -76,7 +76,11 @@ Provider 测连与持久化分两步进行。保存前会再次核对同一个 P
 
 ## 模型接入与替换
 
-`ModelBinding` 把 `providerId`、`modelName`、采样参数、`LLMAdapter`、工具能力和上下文预算绑定在一起。运行时统一调用 `adapter.generate(request, signal, onTextDelta)`。内置 `OpenAICompatibleAdapter` 支持 Chat Completions 的 JSON 和 SSE 响应。离线演示实现同一个接口。切换供应商由宿主返回另一个绑定完成。CLI 按序列化后的字节数估算预算，生产宿主可注入对应模型的 token 计数器和可选的历史摘要器。[适配器接口](src/model/adapter.ts) · [兼容服务实现](src/model/openai-compatible.ts) · [上下文摘要](src/model/summary.ts)
+`ModelBinding` 把模型、采样参数、`LLMAdapter`、工具能力和上下文预算绑定在一起。运行时统一调用 `adapter.generate(request, signal, onTextDelta)`。宿主通过 `createOpenAIAdapter(options, protocol?)` 选择协议。OpenAI 官方 API 根地址默认走 Responses，其他地址默认走 Chat Completions；两者都可以显式覆盖。已有连接在读取时使用相同规则。[适配器接口](src/model/adapter.ts) · [协议选择](src/model/openai-protocol.ts)
+
+Responses 适配器使用 `store: false`，从 Smith 会话历史构造每次请求。工具返回时按 `call_id` 配对；推理模型所需的加密续接数据随工具批次保存，只有原连接和模型可以取回。切换模型、转为纯文本对话或生成历史摘要时，内核会过滤这部分数据。CLI 按序列化字节估算预算，宿主也可以注入适合模型的 token 计数器。[Responses 适配器](src/model/openai-responses.ts) · [上下文构建](src/model/context.ts)
+
+提供方配置中的 `textOnlyModels` 可声明仅支持文本的模型。保存配置时，宿主可以用 `listModels` 验证模型目录；要验证某个模型能生成文本，可显式调用 `testModel(binding, signal)`，它会单独发送一条短消息。HTTP 错误报告请求路径和状态，并在服务端返回已识别的错误代码或参数时显示它们。[提供方管理](src/config/providers.ts) · [文本对话测试](src/model/test-model.ts)
 
 Windows 上如果浏览器走手动代理，而 CLI 报 `fetch failed`，可在本机 `.env` 让 Node 使用同一个代理。以下配置适用于已验证的 Node.js 22.23.2，请把端口替换为系统代理的实际值。终端已有 `NODE_OPTIONS` 时，将参数追加到原值。[Node.js 代理启动参数](https://nodejs.org/download/release/v22.21.0/docs/api/cli.html#--use-env-proxy)
 

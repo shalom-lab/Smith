@@ -1,24 +1,10 @@
 import { z } from "zod"
-import { maxTimerMs, waitWithSignal } from "../core/abort.js"
 import { failure, success, type Result } from "../core/result.js"
-import type { DiscoveredModel, LLMAdapter, Message, ModelCatalogAdapter, ModelRequest, Reply, ToolCall } from "./adapter.js"
-
-export interface OpenAICompatibleOptions {
-  /** API root, for example https://api.openai.com/v1. */
-  baseUrl: string
-  modelName?: string
-  getApiKey?: (signal: AbortSignal) => string | undefined | Promise<string | undefined>
-  fetch?: typeof fetch
-  timeoutMs?: number
-  /** Defaults to streaming when the caller requests text deltas. */
-  stream?: boolean
-  maxTokensField?: "max_completion_tokens" | "max_tokens"
-}
+import type { LLMAdapter, Message, ModelRequest, Reply, ToolCall } from "./adapter.js"
+import { OpenAITransport, ModelResponseError, isEventStream, readJson, readSseData } from "./openai-transport.js"
+export type { OpenAICompatibleOptions } from "./openai-transport.js"
 
 const textField = z.string().nullish()
-const modelDirectory = z.object({ data: z.array(z.object({
-  id: z.string().trim().min(1), display_name: textField, name: textField
-})) })
 const callPart = z.object({
   index: z.number().int().nonnegative().optional(), id: z.string().optional(), type: z.literal("function").optional(),
   function: z.object({ name: z.string().optional(), arguments: z.string().optional() }).optional()
@@ -29,42 +15,6 @@ const message = z.object({
 const choices = z.object({ choices: z.array(z.object({
   index: z.literal(0).optional(), message: message.optional(), delta: message.optional(), finish_reason: textField
 })).max(1) })
-
-const transportCodes = new Map<string, string>([
-  ["ENOTFOUND", "DNS 找不到主机"], ["EAI_AGAIN", "DNS 暂时无法解析主机"],
-  ["ENETUNREACH", "网络不可达"], ["EHOSTUNREACH", "主机不可达"],
-  ["ECONNREFUSED", "连接被拒绝"], ["ECONNRESET", "连接被重置"],
-  ["ETIMEDOUT", "网络连接超时"], ["UND_ERR_CONNECT_TIMEOUT", "建立连接超时"],
-  ["UND_ERR_HEADERS_TIMEOUT", "等待响应头超时"], ["UND_ERR_BODY_TIMEOUT", "读取响应超时"],
-  ["UND_ERR_SOCKET", "网络连接意外关闭"], ["EACCES", "网络访问被拒绝"], ["EPERM", "网络访问被拒绝"],
-  ["CERT_HAS_EXPIRED", "TLS 证书已过期"], ["ERR_TLS_CERT_ALTNAME_INVALID", "TLS 证书主机名不匹配"],
-  ["UNABLE_TO_VERIFY_LEAF_SIGNATURE", "无法验证 TLS 证书链"],
-  ["UNABLE_TO_GET_ISSUER_CERT_LOCALLY", "缺少受信任的 TLS 签发证书"],
-  ["DEPTH_ZERO_SELF_SIGNED_CERT", "TLS 证书为自签名"], ["SELF_SIGNED_CERT_IN_CHAIN", "TLS 证书链含自签名证书"]
-])
-
-/** The error graph may contain credentials, URLs and request bodies. Only return known transport codes. */
-function networkDetails(error: unknown): string {
-  const pending = [error]
-  const seen = new Set<object>()
-  const details = new Set<string>()
-  while (pending.length) {
-    const cause = pending.pop()
-    if (typeof cause !== "object" || cause === null || seen.has(cause)) continue
-    seen.add(cause)
-    if ("code" in cause && typeof cause.code === "string") {
-      const label = transportCodes.get(cause.code)
-      if (label) details.add(label + " (" + cause.code + ")")
-    }
-    if ("cause" in cause) pending.push(cause.cause)
-    if ("errors" in cause && Array.isArray(cause.errors)) {
-      for (const nested of cause.errors) pending.push(nested)
-    }
-  }
-  return [...details].join("；")
-}
-
-class ModelResponseError extends Error {}
 
 function wireMessage(msg: Message) {
   if (msg.role === "tool") return { role: msg.role, tool_call_id: msg.callId, content: JSON.stringify(msg.result) }
@@ -126,67 +76,7 @@ class Completion {
   }
 }
 
-async function* responseChunks(response: Response, signal: AbortSignal) {
-  if (!response.body) throw new ModelResponseError("缺少响应流")
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  const cancel = () => { void reader.cancel().catch(() => {}) }
-  signal.addEventListener("abort", cancel, { once: true })
-  try {
-    while (true) {
-      signal.throwIfAborted()
-      const { done, value } = await reader.read()
-      signal.throwIfAborted()
-      yield { text: decoder.decode(value, { stream: !done }), done }
-      if (done) return
-    }
-  } finally {
-    signal.removeEventListener("abort", cancel)
-    cancel()
-    reader.releaseLock()
-  }
-}
-
-async function readJson(response: Response, signal: AbortSignal): Promise<unknown> {
-  const parts: string[] = []
-  for await (const { text } of responseChunks(response, signal)) parts.push(text)
-  return JSON.parse(parts.join(""))
-}
-
-async function readCompletion(response: Response, signal: AbortSignal, stream: boolean, output: Completion,
-  onText?: (text: string) => void) {
-  if (!stream) {
-    output.append(await readJson(response, signal), false, onText)
-    return
-  }
-  let pending = ""
-  let data: string[] = []
-  const newline = /\r\n|\n|\r/g
-  for await (const { text, done } of responseChunks(response, signal)) {
-    // Only the trailing CR can combine with the next chunk's first byte.
-    newline.lastIndex = pending.endsWith("\r") ? pending.length - 1 : pending.length
-    pending += text
-    let start = 0
-    let separator: RegExpExecArray | null
-    while ((separator = newline.exec(pending))) {
-      if (!done && separator[0] === "\r" && newline.lastIndex === pending.length) break
-      const line = pending.slice(start, separator.index)
-      start = newline.lastIndex
-      if (line === "data" || line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""))
-      if (line || !data.length) continue
-      const event = data.join("\n")
-      data = []
-      if (event === "[DONE]") return
-      output.append(JSON.parse(event), true, onText)
-    }
-    pending = pending.slice(start)
-    if (done && (pending || data.length)) throw new ModelResponseError("模型响应流被截断")
-  }
-}
-
-export class OpenAICompatibleAdapter implements LLMAdapter, ModelCatalogAdapter {
-  constructor(private readonly options: OpenAICompatibleOptions) {}
-
+export class OpenAICompatibleAdapter extends OpenAITransport implements LLMAdapter {
   async generate(request: ModelRequest, signal: AbortSignal, onTextDelta?: (text: string) => void): Promise<Result<Reply>> {
     if (signal.aborted) return failure("模型请求已取消")
     const model = request?.model?.modelName ?? this.options.modelName
@@ -194,10 +84,14 @@ export class OpenAICompatibleAdapter implements LLMAdapter, ModelCatalogAdapter 
     const stream = this.options.stream ?? Boolean(onTextDelta)
     return this.request("/chat/completions", signal, async (response, active) => {
       const output = new Completion()
-      const mediaType = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase()
-      const useStream = mediaType === "text/event-stream" ||
-        (stream && mediaType !== "application/json" && !mediaType?.endsWith("+json"))
-      await readCompletion(response, active, useStream, output, onTextDelta)
+      if (isEventStream(response, stream)) {
+        for await (const frame of readSseData(response, active)) {
+          if (frame === "[DONE]") break
+          output.append(JSON.parse(frame), true, onTextDelta)
+        }
+      } else {
+        output.append(await readJson(response, active), false, onTextDelta)
+      }
       return output.finish()
     }, () => JSON.stringify({
       model, stream, messages: request.messages.map(wireMessage),
@@ -207,73 +101,5 @@ export class OpenAICompatibleAdapter implements LLMAdapter, ModelCatalogAdapter 
         type: "function", function: { name: tool.name, description: tool.description, parameters: tool.inputSchema }
       })) : undefined
     }))
-  }
-
-  listModels(signal: AbortSignal): Promise<Result<DiscoveredModel[]>> {
-    return this.request("/models", signal, async (response, active) => {
-      const catalog = modelDirectory.safeParse(await readJson(response, active))
-      if (!catalog.success) return failure("模型目录格式无效", 422)
-      const models = new Map<string, DiscoveredModel>()
-      for (const entry of catalog.data.data) {
-        if (models.has(entry.id)) continue
-        const displayName = entry.display_name?.trim() || entry.name?.trim()
-        models.set(entry.id, displayName ? { id: entry.id, displayName } : { id: entry.id })
-      }
-      return success([...models.values()])
-    })
-  }
-
-  private async request<T>(path: "/chat/completions" | "/models", signal: AbortSignal,
-    read: (response: Response, signal: AbortSignal) => Promise<Result<T>>, makeBody?: () => string): Promise<Result<T>> {
-    let timeout: AbortSignal | undefined
-    let phase: "setup" | "fetch" | "response" = "setup"
-    try {
-      signal.throwIfAborted()
-      if (this.options.timeoutMs !== undefined) {
-        if (!Number.isSafeInteger(this.options.timeoutMs) || this.options.timeoutMs < 1 || this.options.timeoutMs > maxTimerMs) {
-          return failure("模型服务超时配置无效")
-        }
-        timeout = AbortSignal.timeout(this.options.timeoutMs)
-        signal = AbortSignal.any([signal, timeout])
-      }
-      let key: string | undefined
-      try { key = await waitWithSignal(signal, () => this.options.getApiKey?.(signal)) }
-      catch {
-        signal.throwIfAborted()
-        return failure("无法读取模型服务凭据")
-      }
-      signal.throwIfAborted()
-      const headers = new Headers(makeBody ? { "Content-Type": "application/json" } : { Accept: "application/json" })
-      if (key) headers.set("Authorization", "Bearer " + key)
-      const url = new URL(this.options.baseUrl)
-      url.pathname = url.pathname.replace(/\/+$/, "") + path
-      const init: RequestInit = makeBody ? { method: "POST", body: makeBody() } :
-        { method: "GET", redirect: "error", credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store" }
-      phase = "fetch"
-      const response = await waitWithSignal(signal, async () => {
-        const received = await (this.options.fetch ?? globalThis.fetch)(url, { ...init, signal, headers })
-        if (signal.aborted) {
-          void received.body?.cancel().catch(() => {})
-          signal.throwIfAborted()
-        }
-        return received
-      })
-      phase = "response"
-      if (!response.ok) {
-        void response.body?.cancel().catch(() => {})
-        return failure("模型服务返回 HTTP " + response.status, response.status)
-      }
-      const result = await read(response, signal)
-      signal.throwIfAborted()
-      return result
-    } catch (error) {
-      if (signal.aborted) return failure(timeout?.aborted && signal.reason === timeout.reason ? "模型请求超时" : "模型请求已取消")
-      if (error instanceof ModelResponseError) return failure(error.message)
-      const details = networkDetails(error)
-      if (details) return failure("模型服务网络请求失败：" + details)
-      if (phase === "fetch") return failure("模型服务网络请求失败，请检查网络连接及代理设置")
-      if (phase === "response") return failure("读取模型响应失败，请检查响应格式或网络连接")
-      return failure("无法构造模型请求，请检查服务地址、参数和凭据格式")
-    }
   }
 }

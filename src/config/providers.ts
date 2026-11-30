@@ -2,12 +2,14 @@ import { z } from "zod"
 import { maxTimerMs, waitWithSignal } from "../core/abort.js"
 import type { EventSink } from "../core/events.js"
 import { failure, success, type Result } from "../core/result.js"
+import { OPENAI_PROTOCOLS, resolveOpenAIProtocol, type OpenAIProtocol } from "../model/openai-protocol.js"
 import type { SessionOwnership } from "../session/ownership.js"
 import type { IStorage } from "../storage/storage.js"
 import { Catalog } from "./catalog.js"
 import { settingsChanged } from "./events.js"
 
 const name = z.string().trim().min(1)
+const modelIds = z.array(name).refine(list => new Set(list).size === list.length)
 const endpoint = name.refine(value => {
   try {
     const url = new URL(value)
@@ -15,9 +17,9 @@ const endpoint = name.refine(value => {
   } catch { return false }
 })
 const provider = z.strictObject({
-  id: name, name, baseUrl: endpoint, models: z.array(name).min(1).refine(list => new Set(list).size === list.length),
-  timeoutMs: z.number().int().positive().optional(), credentialRef: name.optional()
-})
+  id: name, name, baseUrl: endpoint, models: modelIds.nonempty(), textOnlyModels: modelIds.optional(),
+  protocol: z.enum(OPENAI_PROTOCOLS).optional(), timeoutMs: z.number().int().positive().optional(), credentialRef: name.optional()
+}).refine(item => item.textOnlyModels?.every(id => item.models.includes(id)) ?? true)
 const selection = z.object({ providerId: name, modelName: name })
 const catalogSchema = z.object({
   providers: z.array(provider), selection: selection.nullable(),
@@ -25,8 +27,15 @@ const catalogSchema = z.object({
 })
 type ProviderCatalog = z.infer<typeof catalogSchema>
 export type ProviderSelection = z.infer<typeof selection>
-export type ProviderInput = Omit<z.input<typeof provider>, "models"> & { models: readonly string[] }
-export type ProviderInfo = Omit<ProviderInput, "credentialRef"> & { hasCredential: boolean }
+export type ProviderInput = Omit<z.input<typeof provider>, "models" | "textOnlyModels"> & {
+  models: readonly string[]
+  textOnlyModels?: readonly string[]
+}
+export type ProviderInfo = Omit<ProviderInput, "credentialRef" | "protocol" | "textOnlyModels"> & {
+  hasCredential: boolean
+  protocol: OpenAIProtocol
+  textOnlyModels: readonly string[]
+}
 
 /** The host resolves opaque references using its vault, OS keychain or environment. */
 export type CredentialResolver = (ref: string, providerId: string, signal?: AbortSignal) => Promise<Result<string>>
@@ -34,13 +43,16 @@ export type ConnectionProbe = (config: ProviderInfo, apiKey: string | undefined,
 
 function publicInfo(value: ProviderInput): ProviderInfo {
   const { credentialRef, ...info } = value
-  return { ...info, models: [...info.models], hasCredential: credentialRef !== undefined }
+  return { ...info, protocol: resolveOpenAIProtocol(info.baseUrl, info.protocol),
+    models: [...info.models], textOnlyModels: [...(info.textOnlyModels ?? [])], hasCredential: credentialRef !== undefined }
 }
 
 function validated(config: ProviderInput): Result<z.output<typeof provider>> {
   const parsed = provider.safeParse(config)
   if (!parsed.success) return failure("Provider 配置无效")
   const item = parsed.data
+  if (item.protocol === undefined) delete item.protocol
+  if (item.textOnlyModels === undefined) delete item.textOnlyModels
   if (item.timeoutMs === undefined) delete item.timeoutMs
   else if (item.timeoutMs > maxTimerMs) return failure("Provider 超时配置无效")
   if (item.credentialRef === undefined) delete item.credentialRef

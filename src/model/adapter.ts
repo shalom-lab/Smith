@@ -1,4 +1,5 @@
 import type { Result } from "../core/result.js"
+import type { JsonValue } from "../storage/storage.js"
 import type { Budget } from "./context.js"
 
 export interface ToolSpec { name: string; description: string; inputSchema: object }
@@ -6,7 +7,7 @@ export interface ToolCall { id: string; name: string; args: unknown }
 export type Message =
   | { role: "user"; content: string; steer?: true }
   | { role: "system"; content: string }
-  | { role: "assistant"; content: string; calls?: ToolCall[] }
+  | { role: "assistant"; content: string; calls?: ToolCall[]; continuation?: { scope: string; data: JsonValue } }
   | { role: "tool"; callId: string; result: Result<unknown> }
 /** Older adapters omit stopReason for a complete generation. */
 export type Reply = Extract<Message, { role: "assistant" }> & { stopReason?: "complete" | "length" }
@@ -24,6 +25,8 @@ export interface ModelRequest {
 }
 export interface LLMAdapter {
   generate(request: ModelRequest, signal: AbortSignal, onTextDelta?: (text: string) => void): Promise<Result<Reply>>
+  /** Identifies the model connection allowed to receive its private tool continuation. */
+  continuationScope?(model?: ModelConfig): string
 }
 export interface DiscoveredModel {
   readonly id: string
