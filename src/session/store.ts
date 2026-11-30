@@ -1,7 +1,7 @@
-import { failure, type Result } from "../core/result.js"
+import type { Result } from "../core/result.js"
 import type { EventSink, EventOrigin } from "../core/events.js"
-import { MemoryStorage, toJsonValue, WebStorage, WebStorageReaderWriter, type IStorage } from "../storage/storage.js"
-import { decodeSession } from "./codec.js"
+import { MemoryStorage, WebStorage, WebStorageReaderWriter } from "../storage/storage.js"
+import { SessionHistoryPages, type SessionStorage } from "./history-pages.js"
 import type { Message, ToolCall } from "../model/adapter.js"
 import type { Ask } from "../tools/questions.js"
 import { BrowserOwnership, MemoryOwnership, type SessionOwnership } from "./ownership.js"
@@ -22,6 +22,8 @@ export interface Session {
   origin?: EventOrigin
   prompt: string
   history: Message[]
+  /** Number of earlier messages omitted from a loadRecent view. */
+  historyOffset?: number
   /** Assigned lazily for snapshots created before the history manager was installed. */
   messageIds?: string[]
   updatedAt?: number
@@ -40,34 +42,56 @@ export interface SessionStore {
   readonly ownership?: SessionOwnership
   load(id: string, origin?: EventOrigin): Promise<Result<Session | null>>
   save(id: string, session: Session): Promise<Result<void>>
+  loadRecent?(id: string, origin?: EventOrigin): Promise<Result<Session | null>>
+  /** Prepend up to this many immutable pages. Infinity loads all earlier messages. */
+  prependHistory?(id: string, state: Session, pages?: number): Promise<Result<void>>
+  /** Checkpoint metadata and appended messages. Use full load/save to edit older messages. */
+  saveRecent?(id: string, state: Session): Promise<Result<void>>
+  archivedCallIds?(state: Session): readonly string[]
 }
+const localAccess = new MemoryOwnership()
 export class StoredSessions implements SessionStore {
   readonly inbox: SessionInbox
-  constructor(private readonly storage: Pick<IStorage, "get" | "set"> & Partial<Pick<IStorage, "remove">>, private readonly events?: EventSink,
-    readonly ownership?: SessionOwnership) { this.inbox = new SessionInbox(storage, ownership ?? new MemoryOwnership()) }
-  async load(id: string, origin?: EventOrigin) {
-    const stored = await this.storage.get("smith:session:" + id)
-    const result = stored.ok ? decodeSession(stored.data) : stored
+  private readonly pages: SessionHistoryPages
+  private readonly incremental = new WeakSet<Session>()
+  protected pageOwner?: SessionOwnership
+  constructor(private readonly storage: SessionStorage, private readonly events?: EventSink,
+    readonly ownership?: SessionOwnership) {
+    this.inbox = new SessionInbox(storage, ownership ?? new MemoryOwnership())
+    this.pages = new SessionHistoryPages(storage)
+    this.pageOwner = ownership
+  }
+  // Short storage operations share a separate lock from the runtime's whole-turn lease.
+  private access<T>(id: string, work: () => Promise<Result<T>>) {
+    if (this.pageOwner) {
+      // Resource IDs of Web Storage wrappers can differ between tabs. The host's
+      // shared owner already identifies the backend; only the session belongs in this key.
+      return this.pageOwner.runExclusive(JSON.stringify(["smith:history-access", id]), work)
+    }
+    return localAccess.runExclusive(JSON.stringify(["smith:history-access", this.storage.coordinationId ?? null, id]), work)
+  }
+  async load(id: string, origin?: EventOrigin, recent = false) {
+    const result = await this.access(id, () => this.pages.load(id, recent))
     this.events?.emit({ type: result.ok ? "session_loaded" : "session_error", sessionId: id, detail: result.msg },
       origin ?? result.data?.origin)
     return result
   }
+  loadRecent(id: string, origin?: EventOrigin) { return this.load(id, origin, true) }
+  prependHistory(id: string, state: Session, pages = 1) { return this.access(id, () => this.pages.prepend(id, state, pages)) }
+  archivedCallIds(state: Session) { return this.pages.archivedCallIds(state) }
+  async saveRecent(id: string, state: Session) {
+    this.incremental.add(state)
+    try { return await this.save(id, state) }
+    finally { this.incremental.delete(state) }
+  }
   async save(id: string, session: Session) {
-    const messageIds = [...(session.messageIds ?? [])]
-    if (messageIds.length > session.history.length || new Set(messageIds).size !== messageIds.length)
-      return failure("会话消息标识与历史不一致")
-    while (messageIds.length < session.history.length) messageIds.push(crypto.randomUUID())
-    const updatedAt = Date.now()
-    const encoded = toJsonValue({ ...session, messageIds, updatedAt })
-    const checked = encoded.ok ? decodeSession(encoded.data) : encoded
-    const result = checked.ok && encoded.ok ? await this.storage.set("smith:session:" + id, encoded.data) : failure(checked.msg)
-    if (result.ok) { session.messageIds = messageIds; session.updatedAt = updatedAt }
+    const recent = this.incremental.delete(session)
+    const result = await this.access(id, () => this.pages.save(id, session, recent))
     this.events?.emit({ type: result.ok ? "session_saved" : "session_error", sessionId: id, detail: result.msg }, session.origin)
     return result
   }
   async remove(id: string): Promise<Result<void>> {
-    const key = "smith:session:" + id
-    return this.storage.remove ? this.storage.remove(key) : this.storage.set(key, null)
+    return this.access(id, () => this.pages.remove(id))
   }
 }
 export class MemorySessions extends StoredSessions {
@@ -80,6 +104,8 @@ function hasRemoveItem(storage: SessionWebStorage): storage is Required<SessionW
 export class BrowserSessions extends StoredSessions {
   constructor(storage: SessionWebStorage, events?: EventSink, ownership?: SessionOwnership) {
     super(hasRemoveItem(storage) ? new WebStorage(storage) : new WebStorageReaderWriter(storage), events, ownership ?? new BrowserOwnership())
+    // Legacy direct snapshot access also works in hosts without the Web Locks API.
+    if (!ownership && !globalThis.navigator?.locks) this.pageOwner = undefined
   }
 }
 

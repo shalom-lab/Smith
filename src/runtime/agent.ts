@@ -2,8 +2,8 @@ import { z } from "zod"
 import { waitWithSignal } from "../core/abort.js"
 import { describe, failure, success, type Result } from "../core/result.js"
 import type { EventSink, EventOrigin } from "../core/events.js"
-import type { LLMAdapter, ToolCall, ModelBinding } from "../model/adapter.js"
-import { buildContext, type Budget, type ContextBuilder } from "../model/context.js"
+import type { LLMAdapter, ToolCall, ModelBinding, ToolSpec } from "../model/adapter.js"
+import { buildPagedContext, type Budget, type ContextBuilder } from "../model/context.js"
 import type { Session, SessionStore, Pending, PendingApproval } from "../session/store.js"
 import type { SessionOwnership } from "../session/ownership.js"
 import type { OperationOutcome } from "../tools/registry.js"
@@ -52,6 +52,11 @@ type Action = { input: string; receipt?: string } | { callId: string; answers: A
 // One host may re-open its UI while a request is in flight on another controller.
 const activeSessions = new WeakMap<SessionStore, Map<string, AbortController>>()
 
+type PagedStore = Required<Pick<SessionStore, "loadRecent" | "saveRecent" | "prependHistory" | "archivedCallIds">>
+function supportsPagedHistory(store: SessionStore): store is SessionStore & PagedStore {
+  return !!(store.loadRecent && store.saveRecent && store.prependHistory && store.archivedCallIds)
+}
+
 function callKey(call: ToolCall) {
   return JSON.stringify([call.name, call.args], (_key, value: unknown) => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return value
@@ -67,6 +72,22 @@ export class AgentRuntime {
   private markInputReady?: () => void
   constructor(private options: RuntimeOptions) {}
   get sessionId() { return this.options.sessionId }
+
+  private readRecent(origin?: EventOrigin) {
+    const { sessions, sessionId } = this.options
+    return supportsPagedHistory(sessions) ? sessions.loadRecent(sessionId, origin) : sessions.load(sessionId, origin)
+  }
+
+  private async loadForUpdate(origin?: EventOrigin) {
+    const loaded = await this.readRecent(origin)
+    if (!loaded.ok) return loaded
+    const state = loaded.data
+    // Reconciliation edits an existing tool result at an absolute history index.
+    if (state?.historyOffset !== undefined && (state.inFlight || state.pendingOperations?.length)) {
+      return this.options.sessions.load(this.sessionId, origin)
+    }
+    return loaded
+  }
 
   private builtins() {
     const { allowAskUser, delegation } = this.options
@@ -90,12 +111,12 @@ export class AgentRuntime {
     await this.inputReady
     const { sessions, sessionId } = this.options
     if (!sessions.inbox) return failure("会话仓库未配置输入收件箱")
-    const loaded = await sessions.load(sessionId)
+    const loaded = await this.readRecent()
     if (!loaded.ok) return loaded
     if (!loaded.data?.active || !loaded.data.taskId) return failure("没有可补充的执行")
     const taskId = loaded.data.taskId
     return sessions.inbox.append(sessionId, text, taskId, async () => {
-      const current = await sessions.load(sessionId)
+      const current = await this.readRecent()
       if (!current.ok) return current
       if (this.options.abortSignal?.aborted) return failure("执行已停止")
       return current.data?.active && current.data.taskId === taskId ? success(undefined) : failure("该执行已结束")
@@ -113,7 +134,7 @@ export class AgentRuntime {
     if (queued.ok) {
       if (this.current) this.wakeQueue = true
       else {
-        const loaded = await sessions.load(sessionId)
+        const loaded = await this.readRecent()
         if (!loaded.ok) return loaded
         if (loaded.data?.active) {
           if (!loaded.data.pending && !loaded.data.approval) this.wakeAfterOwner()
@@ -140,7 +161,7 @@ export class AgentRuntime {
         let firstFailure: Result<void> | undefined
         let failedReceipt: string | undefined
         while (!signal.aborted) {
-          const loaded = await sessions.load(sessionId)
+          const loaded = await this.loadForUpdate()
           if (!loaded.ok) return loaded
           const state = loaded.data
           // A failed task must reach a durable idle checkpoint before another task starts.
@@ -207,7 +228,7 @@ export class AgentRuntime {
     }
     try {
       const result = await this.exclusive(async () => {
-        const loaded = await sessions.load(sessionId)
+        const loaded = await this.loadForUpdate()
         if (!loaded.ok) return loaded
         if (!loaded.data?.active) return success(undefined)
         const state = loaded.data
@@ -232,9 +253,8 @@ export class AgentRuntime {
   /** Called explicitly after restart. Reconciliation only calls the tool's read-only checker. */
   async checkOperation(operationId: string): Promise<Result<OperationOutcome>> {
     if (this.current) return failure("当前会话正在运行")
-    const { sessions, sessionId } = this.options
     return this.exclusive(async () => {
-      const loaded = await sessions.load(sessionId)
+      const loaded = await this.loadForUpdate()
       if (!loaded.ok) return loaded
       const state = loaded.data
       if (!state) return failure("会话不存在")
@@ -275,7 +295,7 @@ export class AgentRuntime {
   async send(text: string): Promise<Result<Outcome | { status: "steered" }>> {
     if (typeof text !== "string" || !text.trim()) return failure("输入需要非空文本")
     const { sessions, sessionId } = this.options
-    const loaded = await sessions.load(sessionId)
+    const loaded = await this.readRecent()
     if (!loaded.ok) return loaded
     if (this.current || loaded.data?.active) {
       const snapshot = loaded.data
@@ -284,7 +304,7 @@ export class AgentRuntime {
         const owner = sessions.ownership
         if (owner?.tryRunExclusive) {
           const idle = await owner.tryRunExclusive(sessionId, async () => {
-            const latest = await sessions.load(sessionId)
+            const latest = await this.readRecent()
             if (!latest.ok) return latest
             return success(!latest.data?.pending && !latest.data?.approval)
           })
@@ -328,7 +348,7 @@ export class AgentRuntime {
     if (state.inFlight) {
       state.pendingOperations ??= []
       state.pendingOperations.push({ operationId: state.operationId ?? crypto.randomUUID(),
-        call: state.inFlight, historyIndex: state.history.length })
+        call: state.inFlight, historyIndex: (state.historyOffset ?? 0) + state.history.length })
       state.history.push({ role: "tool", callId: state.inFlight.id, result: failure("操作可能已执行，结果未知，请核实") })
       delete state.operationId
     }
@@ -398,7 +418,7 @@ export class AgentRuntime {
     try { result = await this.advance(action, signal) }
     catch (error) { result = failure(signal.aborted ? "执行已停止" : describe(error)) }
     if (result.ok || !this.startedTask) return result
-    const loaded = await this.options.sessions.load(this.options.sessionId)
+    const loaded = await this.loadForUpdate()
     if (!loaded.ok) return loaded
     const state = loaded.data
     if (state?.active && state.taskId === this.startedTask && !state.pending && !state.approval) {
@@ -414,10 +434,11 @@ export class AgentRuntime {
     if (!Number.isSafeInteger(maxModelRequests) || maxModelRequests < 1) return failure("模型请求预算无效")
     this.origin = { agentId: this.options.agentId ?? sessionId, traceId: this.options.traceId ?? crypto.randomUUID(),
       ...(this.options.subTraceId && { subTraceId: this.options.subTraceId }) }
-    const loaded = await sessions.load(sessionId, "input" in action ? this.origin : undefined)
+    const loaded = await this.loadForUpdate("input" in action ? this.origin : undefined)
     if (!loaded.ok) return loaded
     const state: Session = loaded.data ?? {
-      prompt: systemPrompt, history: [], expanded: [], pending: null, remaining: [], rounds: 0, active: false
+      prompt: systemPrompt, history: [], expanded: [], pending: null, remaining: [], rounds: 0, active: false,
+      ...(supportsPagedHistory(sessions) && { historyOffset: 0 })
     }
     if ("input" in action) {
       if (state.pending || state.approval) return failure("请处理当前待办或停止执行")
@@ -624,8 +645,7 @@ export class AgentRuntime {
       }
       const model = "adapter" in selection ? selection.adapter : this.options.model
       if (!model) return failure("模型未配置")
-      const request = await waitWithSignal(signal, () =>
-        (this.options.buildContext ?? buildContext)(state.prompt, structuredClone(state.history), visible, selection, signal))
+      const request = await waitWithSignal(signal, () => this.modelContext(state, visible, selection, signal))
       if (!request.ok) return request
       signal.throwIfAborted()
       // Host callbacks receive a request to transform or serialize. Its mutable fields
@@ -648,7 +668,10 @@ export class AgentRuntime {
       if (calls.length && !allowsToolReply) return failure("当前模型不支持工具调用")
       if (new Set(calls.map(call => call.id)).size !== calls.length) return failure("模型返回了重复调用 ID")
       if (calls.length) {
-        const used = new Set(state.history.flatMap(row => row.role === "assistant" ? (row.calls ?? []).map(c => c.id) : []))
+        const used = new Set(this.options.sessions.archivedCallIds?.(state))
+        for (const row of state.history) if (row.role === "assistant") {
+          for (const call of row.calls ?? []) used.add(call.id)
+        }
         calls = calls.map(call => used.has(call.id) ? { ...call, id: crypto.randomUUID() } : call)
       }
       state.history.push({ role: "assistant", content: reply.data.content, ...(calls.length && { calls }) })
@@ -743,8 +766,26 @@ export class AgentRuntime {
     } finally { running = false }
   }
 
+  private async modelContext(state: Session, tools: ToolSpec[], selection: Budget | ModelBinding, signal: AbortSignal) {
+    const { sessions, sessionId, buildContext } = this.options
+    const prepend = (pages?: number) => sessions.prependHistory?.(sessionId, state, pages)
+      ?? Promise.resolve(failure("会话仓库未提供历史分页"))
+    if (!buildContext) return buildPagedContext(state.prompt, state, tools, selection, signal, prepend)
+    // Host builders (including summarizers) are entitled to a detached, complete history.
+    while (state.historyOffset) {
+      signal.throwIfAborted()
+      const before = state.historyOffset
+      const page = await prepend(Infinity)
+      if (!page.ok) return page
+      if ((state.historyOffset ?? 0) >= before) return failure("会话历史分页游标未前移")
+    }
+    return buildContext(state.prompt, structuredClone(state.history), tools, selection, signal)
+  }
+
   private async save(state: Session) {
-    const result = await this.options.sessions.save(this.options.sessionId, state)
+    const { sessions, sessionId } = this.options
+    const result = state.historyOffset !== undefined && supportsPagedHistory(sessions)
+      ? await sessions.saveRecent(sessionId, state) : await sessions.save(sessionId, state)
     if (result.ok && state.active && this.startedTask && state.taskId === this.startedTask) this.markInputReady?.()
     return result
   }

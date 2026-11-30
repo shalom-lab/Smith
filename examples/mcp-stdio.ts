@@ -9,7 +9,7 @@ import { createMcpSessionTools } from "../src/tools/mcp-host.js"
 const supportedVersion = "2025-11-25"
 const smith = new Smith({ currentModel: () => ({
   model: { providerId: "local", modelName: "echo" }, supportsTools: false,
-  budget: { window: 16000, reserve: 256, count: request => JSON.stringify(request).length },
+  budget: { window: 16000, reserve: 256, monotonic: true, count: request => JSON.stringify(request).length },
   adapter: { async generate({ messages }, signal) {
     signal.throwIfAborted()
     const last = messages.at(-1)

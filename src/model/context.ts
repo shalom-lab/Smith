@@ -4,10 +4,14 @@ import type { Message, ModelBinding, ModelRequest, ToolSpec } from "./adapter.js
 export interface Budget {
   window: number
   reserve: number
+  /** When inserting messages cannot reduce count(), selection can stop before reading older turns. */
+  monotonic?: boolean
   count(request: ModelRequest): number
 }
 export type ContextBuilder = (prompt: string, history: readonly Message[], tools: readonly ToolSpec[],
   selection: Budget | ModelBinding, signal: AbortSignal) => Result<ModelRequest> | Promise<Result<ModelRequest>>
+const startsTurn = (message: Message) => message.role === "user" && !message.steer
+
 // Keep an assistant's tool calls together with all subsequent results in this turn.
 function exchanges(messages: readonly Message[]): Message[][] {
   const groups: Message[][] = []
@@ -32,8 +36,8 @@ function textHistory(messages: readonly Message[]): Message[] {
   })
 }
 
-export function buildContext(prompt: string, history: readonly Message[], tools: readonly ToolSpec[],
-  selection: Budget | ModelBinding): Result<ModelRequest> {
+function selectContext(prompt: string, history: readonly Message[], tools: readonly ToolSpec[],
+  selection: Budget | ModelBinding, hasOlder: boolean): Result<ModelRequest> | undefined {
   const binding = "adapter" in selection ? selection : undefined
   const budget = "adapter" in selection ? selection.budget : selection
   const model = binding?.model
@@ -55,11 +59,12 @@ export function buildContext(prompt: string, history: readonly Message[], tools:
     const turns: Message[][] = []
     const messages = binding?.supportsTools === false ? textHistory(history) : history
     for (const message of messages) {
-      if ((message.role === "user" && !message.steer) || !turns.length) turns.push([])
+      if (startsTurn(message) || !turns.length) turns.push([])
       turns[turns.length - 1].push(message)
     }
     const system: Message = { role: "system", content: prompt }
-    if (fits([system, ...messages])) return success(request([system, ...messages]))
+    const full = [system, ...messages]
+    if (fits(full)) return hasOlder ? undefined : success(request(full))
 
     const current = turns.pop() ?? []
     const groups = exchanges(current)
@@ -82,5 +87,73 @@ export function buildContext(prompt: string, history: readonly Message[], tools:
       recent = candidate
     }
     return success(request([system, ...recent]))
+  } catch (error) { return failure(describe(error)) }
+}
+
+interface HistoryWindow {
+  readonly history: readonly Message[]
+  /** Number of messages before the first loaded message. */
+  readonly historyOffset?: number
+}
+
+function initialWindow(selection: Budget | ModelBinding): number {
+  const budget = "adapter" in selection ? selection.budget : selection
+  // A custom counter may give a smaller count for a longer request.
+  return budget.monotonic === true ? 32 : Infinity
+}
+
+// An undefined result asks for an earlier turn. The leading partial turn may contain
+// steering or one end of a tool exchange, so only evaluate from a known turn boundary.
+function probeWindow(prompt: string, source: HistoryWindow, tools: readonly ToolSpec[], selection: Budget | ModelBinding,
+  size: number, isolate: boolean): Result<ModelRequest> | undefined {
+  let start = Math.max(0, source.history.length - size)
+  const hasOlder = start > 0 || (source.historyOffset ?? 0) > 0
+  if (hasOlder) {
+    while (start < source.history.length && !startsTurn(source.history[start])) start++
+    if (start === source.history.length) return undefined
+  }
+  const recent = start ? source.history.slice(start) : source.history
+  return selectContext(prompt, isolate ? structuredClone(recent) : recent, tools, selection, hasOlder)
+}
+
+export function buildContext(prompt: string, history: readonly Message[], tools: readonly ToolSpec[],
+  selection: Budget | ModelBinding): Result<ModelRequest> {
+  for (let size = initialWindow(selection); ; size *= 2) {
+    const result = probeWindow(prompt, { history }, tools, selection, size, false)
+    if (result) return result
+  }
+}
+
+/** prepend() reads one older page. prepend(Infinity) requests the full prefix when the counter requires it. */
+export async function buildPagedContext(prompt: string, source: HistoryWindow, tools: readonly ToolSpec[],
+  selection: Budget | ModelBinding, signal: AbortSignal, prepend: (pages?: number) => Promise<Result<void>>): Promise<Result<ModelRequest>> {
+  try {
+    let size = initialWindow(selection)
+    for (;;) {
+      signal.throwIfAborted()
+      if (size !== Infinity || !source.historyOffset) {
+        const result = probeWindow(prompt, source, tools, selection, size, true)
+        if (result) return result
+      }
+      if (size < source.history.length) {
+        size *= 2
+        continue
+      }
+      // Grow in-memory windows geometrically, but try each new complete turn before asking storage
+      // for another page. A page containing only the middle of a turn cannot change the projection.
+      let addedTurn = false
+      while (source.historyOffset && !addedTurn) {
+        const offset = source.historyOffset
+        const loaded = await prepend(size === Infinity ? Infinity : undefined)
+        signal.throwIfAborted()
+        if (!loaded.ok) return loaded
+        const added = offset - (source.historyOffset ?? 0)
+        if (added <= 0) return failure("读取会话历史未向前推进")
+        if (size !== Infinity) {
+          size = Math.max(size, source.history.length)
+          addedTurn = source.history.slice(0, added).some(startsTurn)
+        }
+      }
+    }
   } catch (error) { return failure(describe(error)) }
 }

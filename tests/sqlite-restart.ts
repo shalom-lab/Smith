@@ -18,7 +18,7 @@ async function runPhase(mode: string, file: string) {
     let runtime: AgentRuntime
     const binding: ModelBinding = {
       model: { providerId: "test", modelName: "fixture" }, supportsTools: true,
-      budget: { window: 16000, reserve: 256, count: r => JSON.stringify(r).length },
+      budget: { window: 16000, reserve: 256, monotonic: true, count: r => JSON.stringify(r).length },
       adapter: { async generate(request) {
         if (mode === "crash-send" || mode === "crash-queue") {
           const snapshot = await sessions.load("s")
@@ -39,11 +39,16 @@ async function runPhase(mode: string, file: string) {
     }
     runtime = new Smith({ sessions, currentModel: () => binding }).open({ sessionId: "s", systemPrompt: "test" })
     if (mode === "write") {
+      const earlier = Array.from({ length: 160 }, (_, index) => ({ role: "user" as const, content: "message " + index }))
+      assert.ok((await sessions.save("s", { prompt: "test", history: earlier, expanded: [],
+        remaining: [], pending: null, active: false, rounds: 0 })).ok)
       const first = await runtime.run("ask")
       assert.ok(first.ok && first.data.status === "waiting_user_reply")
     } else if (mode === "resume") {
       const snapshot = await sessions.load("s")
       assert.ok(snapshot.ok && snapshot.data?.pending)
+      assert.deepEqual(snapshot.data.history[0], { role: "user", content: "message 0" })
+      assert.ok((await sessions.loadRecent("s")).data?.historyOffset)
       const reply = await runtime.resume(snapshot.data.pending.callId, [{ questionId: "q", text: "yes" }])
       assert.ok(reply.ok && reply.data.status === "done")
       const final = await sessions.load("s")

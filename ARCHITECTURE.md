@@ -92,6 +92,10 @@ NO_PROXY=localhost,127.0.0.1,::1
 
 `IStorage` 提供异步的 `get`、`set`、`remove`，存储值限于可无损表示的 JSON。驱动可实现 `keys(prefix)`，按字面前缀枚举数据。`StoredSessions` 保存提示词快照、消息、剩余工具调用和待办。宿主可以给设置、会话、日志分别传入驱动，也可用 `openHostStorage()` 选择配置和记录后端。[存储契约](src/storage/storage.ts) · [宿主选择逻辑](src/storage/host.ts)
 
+会话历史按每页 32 条消息存放。运行时追加消息时，先写满页，再用一次写入同时提交页索引、尾页和运行状态。重启后从已提交的位置恢复。旧版单键会话可直接读取，下次保存时转为分页格式。`load()` 和 `getHistory()` 仍可读取完整历史；核实旧工具结果时也会读取完整历史，按原消息位置回填。[分页存储](src/session/history-pages.ts) · [恢复测试](tests/runtime-history.ts)
+
+CLI 按最近轮次向前取页，并为模型输出预留空间。当前轮的用户输入和补充要求、工具调用及对应结果都参与上下文选取。一次执行跨很多页时可能需要一直回读到该轮开头。工具调用 ID 的去重索引也会随调用数增长。要复测会话读写量与完整回合的耗时，先执行 `npm run build`，再执行 `node scripts/bench-history.mjs`。[上下文实现](src/model/context.ts) · [长会话基准](scripts/bench-history.mjs)
+
 | 驱动 | 数据放在哪里 | 典型用法 |
 | --- | --- | --- |
 | [MemoryStorage](src/storage/storage.ts) | 当前实例的内存 | CLI 临时会话、测试 |

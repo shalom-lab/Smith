@@ -23,7 +23,7 @@ if (isMainThread) {
   const port: MessagePort = workerData.port
   const model: ModelBinding = {
     model: { providerId: "demo", modelName: "offline" }, supportsTools: true,
-    budget: { window: 16000, reserve: 500, count: input => JSON.stringify(input).length },
+    budget: { window: 16000, reserve: 500, monotonic: true, count: input => JSON.stringify(input).length },
     adapter: { async generate({ messages }) {
       const last = messages.at(-1)
       if (last?.role === "user") return success({ role: "assistant", content: "", calls: [

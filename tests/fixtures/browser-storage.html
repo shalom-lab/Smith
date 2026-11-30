@@ -18,7 +18,7 @@
     const channel = new BroadcastChannel("smith-browser-test")
     const runtime = new Smith({ sessions, currentModel: () => ({
       model: { providerId: "fixture", modelName: "test" }, supportsTools: true,
-      budget: { window: 16000, reserve: 128, count: r => JSON.stringify(r).length },
+      budget: { window: 16000, reserve: 128, monotonic: true, count: r => JSON.stringify(r).length },
       adapter: { async generate() {
         return success(peer ? { role: "assistant", content: "finished" } : {
           role: "assistant", content: "", calls: [{ id: "q", name: "ask_user",
@@ -28,6 +28,11 @@
     }) }).open({ sessionId: "conversation", systemPrompt: "test" })
 
     if (!peer) {
+      const history = Array.from({ length: 96 }, (_, i) => [
+        { role: "user", content: "question " + i }, { role: "assistant", content: "x".repeat(160) }
+      ]).flat()
+      value(await sessions.save("conversation", { prompt: "test", history, expanded: [],
+        remaining: [], pending: null, active: false, rounds: 0 }))
       for (const key of ["p\uffff", "p\uffffx", "q", "\uffff"]) value(await storage.set(key, 1))
       if (value(await storage.keys("p\uffff")).join() !== "p\uffff,p\uffffx" ||
         value(await storage.keys("\uffff")).length !== 1) throw Error("IndexedDB prefix range is incorrect")
@@ -45,6 +50,8 @@
       if (claimed !== undefined) throw Error("Second tab acquired a lock still held in the first tab")
       channel.postMessage("lock observed")
       const state = value(await sessions.load("conversation"))
+      if (state.history[0]?.content !== "question 0" || !value(await sessions.loadRecent("conversation")).historyOffset)
+        throw Error("Second tab did not recover archived history")
       const result = value(await runtime.resume(state.pending.callId, [{ questionId: "message", text: "yes" }]))
       const end = value(await sessions.load("conversation"))
       if (result.status !== "done" || result.text !== "finished" || end.active || end.taskId !== state.taskId)

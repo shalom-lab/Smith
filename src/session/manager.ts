@@ -103,12 +103,16 @@ export class ChatSessionManager {
     })
   }
 
+  private readRecent(id: string) {
+    return this.sessions.loadRecent?.(id) ?? this.sessions.load(id)
+  }
+
   async list(): Promise<Result<SessionMeta[]>> {
     const entries = await this.directory.read()
     if (!entries.ok) return entries
     const items: SessionMeta[] = []
     for (const entry of entries.data) {
-      const state = await this.sessions.load(entry.id)
+      const state = await this.readRecent(entry.id)
       if (!state.ok) return state
       if (state.data) items.push({ ...entry, updatedAt: Math.max(entry.updatedAt, state.data.updatedAt ?? 0) })
     }
@@ -120,7 +124,7 @@ export class ChatSessionManager {
     if (!entries.ok) return entries
     const entry = entries.data.find(item => item.id === id)
     if (!entry) return success(null)
-    const state = await this.sessions.load(id)
+    const state = await this.readRecent(id)
     if (!state.ok) return state
     return success(state.data ? { ...entry, updatedAt: Math.max(entry.updatedAt, state.data.updatedAt ?? 0) } : null)
   }
@@ -139,16 +143,16 @@ export class ChatSessionManager {
   private async withIdle<T>(id: string, work: (state: Session | null) => Promise<Result<T>>): Promise<Result<T>> {
     const owner = this.sessions.ownership
     if (!owner) return failure("会话管理需要与运行时共享会话锁")
-    const read = async () => {
-      const state = await this.sessions.load(id)
+    const read = async (recentOnly: boolean) => {
+      const state = recentOnly ? await this.readRecent(id) : await this.sessions.load(id)
       if (!state.ok) return state
       return state.data && !editable(state.data) ? failure("会话正在运行或等待输入") : state
     }
     // Reject edits immediately while the model owns the lock. Check again after acquiring it.
-    const observed = await read()
+    const observed = await read(true)
     if (!observed.ok) return observed
     return owner.runExclusive(id, async () => {
-      const current = await read()
+      const current = await read(false)
       return current.ok ? work(current.data) : current
     })
   }
@@ -160,7 +164,8 @@ export class ChatSessionManager {
           const cleaned = await resource.removeSession(id, state?.taskId)
           if (!cleaned.ok) return cleaned
         }
-        return state ? this.sessions.remove(id) : success(undefined)
+        // A paged store can still have staged pages after an interrupted first write or deletion.
+        return state || this.sessions.saveRecent ? this.sessions.remove(id) : success(undefined)
       }
       return this.sessions.inbox
         ? this.sessions.inbox.removeSession(id, state?.consumedInputIds ?? [], remove) : remove()
