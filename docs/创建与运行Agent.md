@@ -1,0 +1,84 @@
+# 创建与运行 Agent
+
+把 Smith 接入应用时，先用 `new Smith({ currentModel, ... })` 配置宿主共用的模型、会话仓库和工具注册表，再用 `smith.open({ sessionId, systemPrompt, ... })` 创建一个 Agent。**`open()` 同步返回 `AgentRuntime`；调用 `await agent.run(用户输入)` 才开始执行任务。**
+
+## 跑通第一轮对话
+
+下面的 TypeScript 示例使用本地适配器回显输入，可以离线运行。在 Smith 仓库根目录执行 `npm ci` 和 `npm run build`，将示例保存为根目录下的 `hello.mts`，再执行 `node --experimental-strip-types hello.mts`。项目的开发环境使用 Node.js 22.16 或更高版本。
+
+```ts
+import { Smith, success, type ModelBinding } from "smith-agent-harness"
+
+const binding: ModelBinding = {
+  model: { providerId: "local", modelName: "echo" },
+  supportsTools: false,
+  budget: {
+    window: 16000,
+    reserve: 1024,
+    count: request => new TextEncoder().encode(JSON.stringify(request)).length,
+  },
+  adapter: {
+    async generate(request) {
+      const input = request.messages.at(-1)
+      const text = input?.role === "user" ? input.content : ""
+      return success({ role: "assistant", content: `收到「${text}」` })
+    },
+  },
+}
+
+const smith = new Smith({ currentModel: () => binding })
+const agent = smith.open({
+  sessionId: "chat-001",
+  systemPrompt: "你是 Smith，用中文回答。",
+})
+
+const result = await agent.run("你好")
+if (!result.ok) throw new Error(result.msg)
+if (result.data.status === "done") console.log(result.data.text)
+```
+
+运行后会输出 `收到「你好」`。接入真实模型时，将 `binding` 换成宿主配置的模型绑定即可。示例按序列化字节数估算上下文大小，接入模型时可提供对应的 token 计数器。[CLI 的模型绑定示例](../examples/smith.ts) · [接入大模型](../README.md#接入大模型)
+
+## 宿主配置 · `new Smith(options)`
+
+通常一个应用创建一个 `Smith`，再用它打开多个会话。只有 `currentModel` 必填。
+
+| 参数 | 用途和默认行为 |
+| --- | --- |
+| **`currentModel`** | 每次请求模型前调用，返回 `ModelBinding`。`model` 指定 `providerId`、`modelName` 和可选的 `temperature`、`topP`、`maxTokens`；`adapter`、`supportsTools` 和 `budget` 分别提供调用实现、工具支持情况和上下文预算。 |
+| `sessions` | 会话仓库，默认是 `MemorySessions`。要跨重启续聊，把 IndexedDB 或 SQLite 驱动交给 `StoredSessions`，再将这个仓库传给 Smith。 |
+| `registry` | 工具注册表。省略时 Smith 创建一个，可通过 `smith.registry` 注册工具。每个 Agent 的使用权限由下面的 `grants` 指定。 |
+| `events` | 共享事件总线。省略时 Smith 创建一个，CLI 和 Web UI 都可以通过 `smith.events` 订阅。 |
+| `logger`、`onLogFailure` | 可选的日志器和日志写入失败回调。提供 `logger` 后，Smith 会将它接到事件总线上。 |
+
+当前 CLI 用内存保存聊天历史，用 SQLite 保存提示词预设。开发自己的宿主时，可以分别选择这两类数据的存储方式。[宿主装配与存储注入示例](../ARCHITECTURE.md#宿主如何组装-smith) · [模型绑定接口](../src/model/adapter.ts)
+
+## Agent 配置 · `smith.open(options)`
+
+| 参数 | 用途和默认行为 |
+| --- | --- |
+| **`sessionId`**（必填） | 指定这段对话。重新打开相同的会话仓库和 ID，可继续已有对话。独立对话应使用不同的 ID。 |
+| **`systemPrompt`**（必填） | 初始化新会话的系统提示词。已有会话继续使用仓库里保存的提示词。 |
+| `grants` | 按工具名授权，默认是空表。例如 `new Map([["text_stats", "resident"]] as const)` 会向这个 Agent 开放已注册的 `text_stats`。工具可设置为常驻、按需发现或仅内部调用。 |
+| `allowNetwork`、`allowDelete` | 设为 `false` 时，拒绝声明了对应网络或删除能力的工具。宿主注册工具时应标明这些能力。 |
+| `maxModelRequests` | 一次任务最多请求模型多少次，默认 `16`。可以为子 Agent 设置更小的上限。 |
+| `currentModel`、`buildContext` | 可为本实例单独选择模型绑定，或定制每次发给模型的上下文。省略时使用宿主的模型绑定和默认上下文构建器。 |
+| `abortSignal`、`allowAskUser` | 宿主可通过 `AbortSignal` 取消执行。`allowAskUser` 默认开启，设为 `false` 后关闭内建的 `ask_user`。 |
+| `agentId`、`traceId`、`subTraceId` | 分别标识 Agent、根链路和子链路，用于关联事件与日志。普通单 Agent 可以省略。 |
+| `delegation` | 注入委派能力。当 `roles` 含有可用角色且提供 `spawn` 时，本实例开放内建的 `spawn_agent`。 |
+
+以 CLI 的笔记工具为例，宿主先用 `smith.registry.registerGuarded(...)` 注册 `append_note`，打开 Agent 时再为它指定 `{ visibility: "resident", permission: "ask" }`。这样模型能提出写笔记的请求，实际写入要等用户批准。内建的 `search_tools` 和 `expand_tool` 可以帮助模型发现和展开已授权的工具。[CLI 工具注册与授权](../examples/smith.ts) · [完整创建接口](../src/smith.ts)
+
+## 收到结果后怎样继续
+
+`run()` 返回 `Promise<Result<Outcome>>`。先检查 `result.ok`，失败原因在 `result.msg`。成功时，再按 `result.data.status` 处理。
+
+| 状态 | 宿主下一步 |
+| --- | --- |
+| `done` | 显示 `result.data.text`。要继续对话，可在同一实例上再次调用 `run("下一条消息")`。 |
+| `waiting_user_reply` | 展示 `pending.questions`，收集答案后调用 `agent.resume(pending.callId, answers)`。 |
+| `waiting_approval` | 展示 `pending.preview`，按用户选择调用 `agent.approve(pending.approvalId)` 或 `agent.deny(pending.approvalId)`。 |
+
+表中的 `pending` 是相应分支的 `result.data.pending`。恢复执行后，继续按同样的状态处理下一次结果。[运行时接口](../src/runtime/agent.ts)
+
+子 Agent 也通过 `smith.open(...)` 创建。编排器会沿用宿主的会话仓库和事件总线，分配新的 `sessionId` 和 `subTraceId`，并传入该角色的提示词、工具授权与模型请求上限。[子 Agent 的实际创建代码](../src/orchestration/orchestrator.ts)
