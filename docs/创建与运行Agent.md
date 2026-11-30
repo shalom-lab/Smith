@@ -145,6 +145,21 @@ Tauri 的 capability 需要 `fs:allow-open`、`fs:allow-read`、`fs:allow-write`
 
 刷新页面或重新打开应用时，先用 `chats.getHistory(id)` 还原消息，再用 `getSessionStatus(smith.sessions, id)` 读取当前检查点。这两次读取各自返回读取时的状态。若状态为 `waiting_user_reply` 或 `waiting_approval`，用返回的 ID 接着处理。`unfinished` 表示上次保存时执行尚未结束，另一个标签页可能仍在处理。`idle` 表示当前没有活跃任务，会话不存在时返回 `success(null)`。对中断后待核实的操作，可凭 `unresolvedOperations` 中的 `operationId` 调用 `agent.checkOperation(id)`。[状态接口](../src/session/status.ts)
 
+## 获取提供方的模型清单
+
+应用可以在创建会话前读取提供方目录。下例的 `baseUrl` 和 `getApiKey` 由宿主提供，内置预设 `OPENAI_COMPATIBLE_PRESETS` 可用于填充名称和根地址。一次查询返回模型 ID 和服务提供的可选显示名称。
+
+```ts
+import { OpenAICompatibleAdapter, type ModelCatalogAdapter } from "smith-agent-harness"
+
+async function loadModels(baseUrl: string, getApiKey: () => string, signal: AbortSignal) {
+  const catalog: ModelCatalogAdapter = new OpenAICompatibleAdapter({ baseUrl, getApiKey, timeoutMs: 15_000 })
+  return catalog.listModels(signal)
+}
+```
+
+宿主用返回的 `id` 做选择值，用 `displayName ?? id` 展示，把用户选中的 ID 写入 `ProviderInput.models`。如果某个私有部署的别名未列出，宿主也可以接收手动填写的 ID。模型是否支持工具调用、上下文预算等能力由宿主在 `ModelBinding` 里声明。[模型接口](../src/model/adapter.ts) · [提供方管理](../src/config/providers.ts)
+
 ## 在同一段聊天里切模型
 
 让 `ChatSessionManager` 和 `Smith` 使用同一个会话仓库。下面假设宿主已有 `sessions`、`metadataStorage`、`events` 和可用的 `ModelBinding[]` 列表 `bindings`，其中包含所选模型。

@@ -25,6 +25,14 @@ export interface ModelRequest {
 export interface LLMAdapter {
   generate(request: ModelRequest, signal: AbortSignal, onTextDelta?: (text: string) => void): Promise<Result<Reply>>
 }
+export interface DiscoveredModel {
+  readonly id: string
+  readonly displayName?: string
+}
+/** Optional provider capability, usable before choosing a model for generation. */
+export interface ModelCatalogAdapter {
+  listModels(signal: AbortSignal): Promise<Result<DiscoveredModel[]>>
+}
 export interface ModelBinding {
   readonly model: ModelConfig
   readonly adapter: LLMAdapter

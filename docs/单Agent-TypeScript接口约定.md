@@ -39,6 +39,7 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 ## 配置、模型与上下文
 
 - `ConfigManager.get/set/remove` 管理应用 JSON 设置，成功写入和删除会发布 `config_changed`。模型服务配置归 `ProviderManager`，可复用的提示词文本归 `PromptManager`。
+- `OPENAI_COMPATIBLE_PRESETS` 为 CLI、Web、Tauri 提供只读配置模板，每项包含 `id`、`name` 和 `baseUrl`。宿主可用模板填写名称与 API 根地址，保存连接时再分配独立的提供方 ID。模型目录在用户请求后向实际端点查询。[DeepSeek 接入说明](https://api-docs.deepseek.com/) · [OpenRouter 模型目录](https://openrouter.ai/docs/api/api-reference/models/list-all-models-and-their-properties)
 - `new PromptManager(storage, owner?, events?, kind?)` 的 `kind` 默认为 `"system"`。另建 `"user"` 实例可管理快捷输入。两类目录共享 `create/update/delete/list/get/setDefault/getDefault` 接口，各有存储键和默认项。删除默认项后 `getDefault()` 返回空值，直到宿主再指定默认项。[预设目录](../src/config/prompts.ts)
 - `ProviderManager.test(config, signal)` 将同一个有效信号传给 `CredentialResolver(ref, providerId, signal?)` 和 `ConnectionProbe(info, apiKey, signal)`。配置 `timeoutMs` 后，读凭据和探测共用这段时间。旧的双参数凭据解析器仍可直接注入。取消或超时会立即结束等待，迟到的凭据无法触发探测。`saveAfterTest` 只在测连成功后提交。宿主升级时，可用 `importExisting(config)` 离线导入原来已经保存的配置，此操作校验结构、保留当前默认选项，并对已存在或已删除的 ID 返回 409。持久化记录可保存不透明的 `credentialRef`。UI 获取的 `ProviderInfo` 带 `hasCredential`。宿主通过 `connect` 组装 Adapter。默认 Provider、模型可通过 `setDefault/getDefault` 管理。
 - `LLMAdapter.generate(request, signal, onTextDelta?)` 返回 `Promise<Result<Reply>>`。Runtime 校验所有适配器返回的 Result 和 assistant 回复，再加入正式历史。assistant 的 `calls` 含 `id/name/args`，tool 用 `callId` 回填 Result。有截断标记的回复禁止发起工具。兼容服务适配器把同一取消信号传给 `getApiKey(signal)` 和请求，`timeoutMs` 包括等待凭据的时间。[回复校验](../src/model/reply.ts)

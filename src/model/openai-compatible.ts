@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { maxTimerMs, waitWithSignal } from "../core/abort.js"
 import { failure, success, type Result } from "../core/result.js"
-import type { LLMAdapter, Message, ModelRequest, Reply, ToolCall } from "./adapter.js"
+import type { DiscoveredModel, LLMAdapter, Message, ModelCatalogAdapter, ModelRequest, Reply, ToolCall } from "./adapter.js"
 
 export interface OpenAICompatibleOptions {
   /** API root, for example https://api.openai.com/v1. */
@@ -16,6 +16,9 @@ export interface OpenAICompatibleOptions {
 }
 
 const textField = z.string().nullish()
+const modelDirectory = z.object({ data: z.array(z.object({
+  id: z.string().trim().min(1), display_name: textField, name: textField
+})) })
 const callPart = z.object({
   index: z.number().int().nonnegative().optional(), id: z.string().optional(), type: z.literal("function").optional(),
   function: z.object({ name: z.string().optional(), arguments: z.string().optional() }).optional()
@@ -144,19 +147,22 @@ async function* responseChunks(response: Response, signal: AbortSignal) {
   }
 }
 
+async function readJson(response: Response, signal: AbortSignal): Promise<unknown> {
+  const parts: string[] = []
+  for await (const { text } of responseChunks(response, signal)) parts.push(text)
+  return JSON.parse(parts.join(""))
+}
+
 async function readCompletion(response: Response, signal: AbortSignal, stream: boolean, output: Completion,
   onText?: (text: string) => void) {
-  const chunks = responseChunks(response, signal)
   if (!stream) {
-    const parts: string[] = []
-    for await (const { text } of chunks) parts.push(text)
-    output.append(JSON.parse(parts.join("")), false, onText)
+    output.append(await readJson(response, signal), false, onText)
     return
   }
   let pending = ""
   let data: string[] = []
   const newline = /\r\n|\n|\r/g
-  for await (const { text, done } of chunks) {
+  for await (const { text, done } of responseChunks(response, signal)) {
     // Only the trailing CR can combine with the next chunk's first byte.
     newline.lastIndex = pending.endsWith("\r") ? pending.length - 1 : pending.length
     pending += text
@@ -178,17 +184,51 @@ async function readCompletion(response: Response, signal: AbortSignal, stream: b
   }
 }
 
-export class OpenAICompatibleAdapter implements LLMAdapter {
+export class OpenAICompatibleAdapter implements LLMAdapter, ModelCatalogAdapter {
   constructor(private readonly options: OpenAICompatibleOptions) {}
 
   async generate(request: ModelRequest, signal: AbortSignal, onTextDelta?: (text: string) => void): Promise<Result<Reply>> {
+    if (signal.aborted) return failure("模型请求已取消")
+    const model = request?.model?.modelName ?? this.options.modelName
+    if (typeof model !== "string" || !model.trim()) return failure("缺少模型名称")
+    const stream = this.options.stream ?? Boolean(onTextDelta)
+    return this.request("/chat/completions", signal, async (response, active) => {
+      const output = new Completion()
+      const mediaType = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase()
+      const useStream = mediaType === "text/event-stream" ||
+        (stream && mediaType !== "application/json" && !mediaType?.endsWith("+json"))
+      await readCompletion(response, active, useStream, output, onTextDelta)
+      return output.finish()
+    }, () => JSON.stringify({
+      model, stream, messages: request.messages.map(wireMessage),
+      temperature: request.model?.temperature, top_p: request.model?.topP,
+      [this.options.maxTokensField ?? "max_completion_tokens"]: request.model?.maxTokens,
+      tools: request.tools.length ? request.tools.map(tool => ({
+        type: "function", function: { name: tool.name, description: tool.description, parameters: tool.inputSchema }
+      })) : undefined
+    }))
+  }
+
+  listModels(signal: AbortSignal): Promise<Result<DiscoveredModel[]>> {
+    return this.request("/models", signal, async (response, active) => {
+      const catalog = modelDirectory.safeParse(await readJson(response, active))
+      if (!catalog.success) return failure("模型目录格式无效", 422)
+      const models = new Map<string, DiscoveredModel>()
+      for (const entry of catalog.data.data) {
+        if (models.has(entry.id)) continue
+        const displayName = entry.display_name?.trim() || entry.name?.trim()
+        models.set(entry.id, displayName ? { id: entry.id, displayName } : { id: entry.id })
+      }
+      return success([...models.values()])
+    })
+  }
+
+  private async request<T>(path: "/chat/completions" | "/models", signal: AbortSignal,
+    read: (response: Response, signal: AbortSignal) => Promise<Result<T>>, makeBody?: () => string): Promise<Result<T>> {
     let timeout: AbortSignal | undefined
     let phase: "setup" | "fetch" | "response" = "setup"
     try {
       signal.throwIfAborted()
-      const model = request.model?.modelName ?? this.options.modelName
-      if (!model?.trim()) return failure("缺少模型名称")
-      const stream = this.options.stream ?? Boolean(onTextDelta)
       if (this.options.timeoutMs !== undefined) {
         if (!Number.isSafeInteger(this.options.timeoutMs) || this.options.timeoutMs < 1 || this.options.timeoutMs > maxTimerMs) {
           return failure("模型服务超时配置无效")
@@ -203,21 +243,15 @@ export class OpenAICompatibleAdapter implements LLMAdapter {
         return failure("无法读取模型服务凭据")
       }
       signal.throwIfAborted()
-      const headers = new Headers({ "Content-Type": "application/json" })
+      const headers = new Headers(makeBody ? { "Content-Type": "application/json" } : { Accept: "application/json" })
       if (key) headers.set("Authorization", "Bearer " + key)
       const url = new URL(this.options.baseUrl)
-      url.pathname = url.pathname.replace(/\/+$/, "") + "/chat/completions"
-      const body = JSON.stringify({
-        model, stream, messages: request.messages.map(wireMessage),
-        temperature: request.model?.temperature, top_p: request.model?.topP,
-        [this.options.maxTokensField ?? "max_completion_tokens"]: request.model?.maxTokens,
-        tools: request.tools.length ? request.tools.map(tool => ({
-          type: "function", function: { name: tool.name, description: tool.description, parameters: tool.inputSchema }
-        })) : undefined
-      })
+      url.pathname = url.pathname.replace(/\/+$/, "") + path
+      const init: RequestInit = makeBody ? { method: "POST", body: makeBody() } :
+        { method: "GET", redirect: "error", credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store" }
       phase = "fetch"
       const response = await waitWithSignal(signal, async () => {
-        const received = await (this.options.fetch ?? globalThis.fetch)(url, { method: "POST", signal, headers, body })
+        const received = await (this.options.fetch ?? globalThis.fetch)(url, { ...init, signal, headers })
         if (signal.aborted) {
           void received.body?.cancel().catch(() => {})
           signal.throwIfAborted()
@@ -229,13 +263,9 @@ export class OpenAICompatibleAdapter implements LLMAdapter {
         void response.body?.cancel().catch(() => {})
         return failure("模型服务返回 HTTP " + response.status, response.status)
       }
-      const output = new Completion()
-      const mediaType = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase()
-      const useStream = mediaType === "text/event-stream" ||
-        (stream && mediaType !== "application/json" && !mediaType?.endsWith("+json"))
-      await readCompletion(response, signal, useStream, output, onTextDelta)
+      const result = await read(response, signal)
       signal.throwIfAborted()
-      return output.finish()
+      return result
     } catch (error) {
       if (signal.aborted) return failure(timeout?.aborted && signal.reason === timeout.reason ? "模型请求超时" : "模型请求已取消")
       if (error instanceof ModelResponseError) return failure(error.message)
