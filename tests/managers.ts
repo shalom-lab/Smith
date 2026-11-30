@@ -64,6 +64,18 @@ assert(!(await providers.saveAfterTest(input, signal)).ok, "cancelled probe pers
 data(await providers.remove("test"))
 assert(data(await providers.list()).length === 0, "provider not removed")
 
+// Restoring locally saved settings must work offline, and stale migrations cannot undo subsequent edits or deletions.
+const offline = new ProviderManager(new MemoryStorage(), async () => { throw new Error("unexpected key read") },
+  async () => { throw new Error("unexpected network request") })
+assert(!(await offline.importExisting({ ...input, timeoutMs: Number.MAX_SAFE_INTEGER })).ok, "invalid import accepted")
+const migrations = await Promise.all([offline.importExisting(input), offline.importExisting(input)])
+assert(migrations.filter(result => result.ok).length === 1 && migrations.some(result => result.code === 409), "double import")
+assert(data(await offline.getDefault()) === null, "migration silently changed default")
+assert((await offline.importExisting({ ...input, name: "overwrite" })).code === 409, "migration overwrote an entry")
+assert(data(await offline.get(input.id))?.name === input.name, "import lost the original settings")
+data(await offline.remove(input.id))
+assert((await offline.importExisting(input)).code === 409, "late migration resurrected a removed provider")
+
 async function testInterruptedConnections() {
   const preAborted = new AbortController()
   preAborted.abort()

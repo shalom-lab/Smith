@@ -37,6 +37,16 @@ function publicInfo(value: ProviderInput): ProviderInfo {
   return { ...info, models: [...info.models], hasCredential: credentialRef !== undefined }
 }
 
+function validated(config: ProviderInput): Result<z.output<typeof provider>> {
+  const parsed = provider.safeParse(config)
+  if (!parsed.success) return failure("Provider 配置无效")
+  const item = parsed.data
+  if (item.timeoutMs === undefined) delete item.timeoutMs
+  else if (item.timeoutMs > maxTimerMs) return failure("Provider 超时配置无效")
+  if (item.credentialRef === undefined) delete item.credentialRef
+  return success(item)
+}
+
 // Keep revisions separate from provider records so existing catalogs and older readers remain compatible.
 function revision(state: ProviderCatalog, id: string) {
   return state.revisions?.["id:" + id] ?? JSON.stringify(state.providers.find(item => item.id === id))
@@ -93,29 +103,30 @@ export class ProviderManager {
   }
 
   async test(config: ProviderInput, signal: AbortSignal): Promise<Result<void>> {
-    const parsed = provider.safeParse(config)
-    if (!parsed.success) return failure("Provider 配置无效")
+    const parsed = validated(config)
+    if (!parsed.ok) return parsed
+    return this.probe(parsed.data, signal)
+  }
+
+  private async probe(item: ProviderInput, signal: AbortSignal): Promise<Result<void>> {
     if (signal.aborted) return failure("连接测试已取消")
-    const { timeoutMs } = parsed.data
-    if (timeoutMs !== undefined && timeoutMs > maxTimerMs) return failure("Provider 超时配置无效")
+    const { timeoutMs } = item
     const timeout = timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs)
     const active = timeout ? AbortSignal.any([signal, timeout]) : signal
-    const result = await this.withCredentials(parsed.data, (info, apiKey) => this.testConnection(info, apiKey, active), active)
+    const result = await this.withCredentials(item, (info, apiKey) => this.testConnection(info, apiKey, active), active)
     if (active.aborted) return failure(timeout?.aborted && active.reason === timeout.reason ? "连接测试超时" : "连接测试已取消")
     return result
   }
 
   async saveAfterTest(config: ProviderInput, signal: AbortSignal): Promise<Result<ProviderInfo>> {
-    const parsed = provider.safeParse(config)
-    if (!parsed.success) return failure("Provider 配置无效")
+    const parsed = validated(config)
+    if (!parsed.ok) return parsed
     const item = parsed.data
-    if (item.credentialRef === undefined) delete item.credentialRef
-    if (item.timeoutMs === undefined) delete item.timeoutMs
     if (signal.aborted) return failure("连接测试已取消")
     const initial = await this.catalog.read()
     if (!initial.ok) return initial
     const expected = revision(initial.data, item.id)
-    const tested = await this.test(item, signal)
+    const tested = await this.probe(item, signal)
     if (!tested.ok) return tested
     let clearedDefault = false
     return this.catalog.edit(state => {
@@ -132,6 +143,21 @@ export class ProviderManager {
       }
       return success(publicInfo(item))
     }, () => this.providerChanged(clearedDefault))
+  }
+
+  /** Migrate a previously persisted host configuration without transmitting its credential.
+   * An existing record or deletion wins over any late migration. New user input uses saveAfterTest. */
+  async importExisting(config: ProviderInput): Promise<Result<ProviderInfo>> {
+    const parsed = validated(config)
+    if (!parsed.ok) return parsed
+    const item = parsed.data
+    return this.catalog.edit(state => {
+      if (revision(state, item.id) !== undefined) return failure("已处理此 Provider，不能覆盖或恢复", 409)
+      state.providers.push(item)
+      state.revisions ??= {}
+      state.revisions["id:" + item.id] = crypto.randomUUID()
+      return success(publicInfo(item))
+    }, () => this.providerChanged(false))
   }
 
   remove(id: string): Promise<Result<void>> {
