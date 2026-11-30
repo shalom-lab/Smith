@@ -1,4 +1,5 @@
 import process from "node:process"
+import { resolve } from "node:path"
 import { createInterface } from "node:readline"
 import { z } from "zod"
 import { describe, failure, success, type Result } from "../src/core/result.js"
@@ -13,6 +14,7 @@ import { MemorySessions } from "../src/session/store.js"
 import { MemoryStorage } from "../src/storage/storage.js"
 import { SessionNotes } from "../src/session/notes.js"
 import { PlanStore } from "../src/tools/plan.js"
+import { NodeWorkspaceFiles } from "../src/workspace/node.js"
 import { installTools, metric, noteSchema } from "./cli-tools.js"
 import { cliCommands } from "./cli-commands.js"
 import { openCliPresets } from "./cli-presets.js"
@@ -130,6 +132,16 @@ async function runTurn(runtime: AgentRuntime, text: string, read: ReadLine): Pro
 }
 
 async function main() {
+  const args = process.argv.slice(2)
+  let workspaceRoot: string | undefined
+  if (args[0] === "--workspace") {
+    args.shift()
+    const directory = args.shift()
+    if (!directory?.trim() || directory === "--") throw new Error("--workspace 需要指定已存在的项目目录，例如 --workspace .")
+    workspaceRoot = resolve(directory)
+  }
+  if (args[0] === "--") args.shift()
+  const workspace = workspaceRoot ? new NodeWorkspaceFiles(workspaceRoot) : undefined
   const binding = chooseModel()
   const events = new EventBus()
   const sessions = new MemorySessions(events)
@@ -161,7 +173,8 @@ async function main() {
     const systemPrompt = selected?.content ?? "你是 Smith CLI 助手。需要回顾历史、保存笔记、规划任务或使用用户快捷提示词时，先检索可用工具。"
     const session = unwrap(await chats.create({ systemPrompt }))
     const runtime = smith.open({ sessionId: session.id, systemPrompt,
-      grants: unwrap(installTools(smith, notes, plans, presets.user)), abortSignal: controller.signal })
+      grants: unwrap(installTools(smith, notes, plans, presets.user, workspace)),
+      abortSignal: controller.signal })
     events.subscribe(event => {
       if (event.type === "tool_progress" && event.sessionId === session.id) console.log(event.detail)
     })
@@ -173,8 +186,9 @@ async function main() {
       return answer
     }
     console.log("Smith · " + binding.model.modelName)
+    if (workspaceRoot) console.log("工作区 " + workspaceRoot)
     if (process.stdin.isTTY) console.log("输入 /help 查看命令，/exit 结束对话。")
-    let firstMessage: string | undefined = process.argv.slice(2).join(" ") || undefined
+    let firstMessage: string | undefined = args.join(" ") || undefined
     while (!controller.signal.aborted) {
       const text = await read("你 > ", firstMessage)
       firstMessage = undefined

@@ -1,0 +1,124 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import { z } from "zod"
+import { failure, success, type Result } from "../src/core/result.js"
+import { AgentRuntime } from "../src/runtime/agent.js"
+import { MemorySessions } from "../src/session/store.js"
+import { MemoryStorage } from "../src/storage/storage.js"
+import { ToolRegistry, type Grant } from "../src/tools/registry.js"
+import { registerFileTools } from "../src/tools/workspace.js"
+import { StorageWorkspaceFiles } from "../src/workspace/storage.js"
+
+const signal = new AbortController().signal
+const execution = { sessionId: "review", executionId: "one" }
+const ask = { visibility: "resident", permission: "ask" } as const
+const path = "docs/方案.md"
+const openFiles = () => new StorageWorkspaceFiles(new MemoryStorage(), "project")
+
+function value<T>(result: Result<T>) {
+  assert.ok(result.ok, result.msg)
+  return result.data
+}
+
+test("read_file reads bounded Unicode pages of the pinned revision, shared across authorized sessions", async () => {
+  const registry = new ToolRegistry(), files = openFiles()
+  value(registerFileTools(registry, files))
+  const grants = new Map<string, Grant>([["read_file", "discoverable"]])
+  const tools = registry.scope(grants)
+  const read = (args: object) => tools.execute("read_file", { path, ...args }, ["read_file"], signal, undefined, undefined, execution)
+  const { revision } = value(await files.writeText(path, "A🚀B", null, signal))
+  assert.deepEqual(tools.visible([]), [])
+  assert.equal(registry.describe("read_file")?.source.kind, "builtin")
+  assert.equal(tools.has("write_file"), false)
+  assert.deepEqual(value(await read({ length: 2 })), { path, revision, offset: 0, nextOffset: 1, totalLength: 4, text: "A" })
+  const other = { sessionId: "other-chat", executionId: "two" }
+  const next = await tools.execute("read_file", { path, revision, length: 2, offset: 1 }, ["read_file"], signal, undefined, undefined, other)
+  assert.deepEqual(value(next), { path, revision, offset: 1, nextOffset: 3, totalLength: 4, text: "🚀" })
+  assert.deepEqual(value(await read({ revision, offset: 3 })), { path, revision, offset: 3, nextOffset: null, totalLength: 4, text: "B" })
+  for (const args of [{ offset: 2 }, { offset: 5 }, { length: 4097 }, { workspaceId: "private" }, { path: "../other" }])
+    assert.equal((await read(args)).ok, false)
+  value(await files.writeText(path, "newer", revision, signal))
+  assert.equal((await read({ revision, offset: 1 })).code, 409)
+  grants.clear()
+  assert.equal((await read({})).ok, false)
+})
+
+test("a file approval covers the full payload, relative path, execution and previewed version", async () => {
+  const files = openFiles(), registry = new ToolRegistry()
+  value(registerFileTools(registry, files))
+  const grants = new Map<string, Grant>([["write_file", ask]])
+  const tools = registry.scope(grants)
+  const args = { path, text: "x".repeat(2500) + "a" + "y".repeat(2500), expectedRevision: null }
+  const token = value(await tools.prepare("write_file", args, [], signal, undefined, execution))
+  assert.match(token.preview, /新建.*方案\.md/)
+  assert.match(token.preview, /省略/)
+  assert.ok(token.preview.length < 800)
+  assert.equal((await files.readText(path, signal)).code, 404)
+  assert.equal((await tools.execute("write_file", args, [], signal, undefined, undefined, execution)).ok, false)
+  const save = (input: object, scope = execution) => tools.executeApproved("write_file", input,
+    token.preconditionToken, [], signal, undefined, undefined, scope)
+  assert.equal((await save({ ...args, text: args.text.replace("a", "b") })).code, 409)
+  assert.equal((await save({ ...args, path: "different.txt" })).code, 409)
+  assert.equal((await save(args, { ...execution, executionId: "next" })).code, 409)
+  assert.equal((await files.readText(path, signal)).code, 404)
+  const original = value(await save(args))
+  const current = value(await files.readText(path, signal))
+  assert.deepEqual(original, { path, revision: current.revision })
+  assert.equal(current.text, args.text)
+  assert.equal((await save(args)).code, 409)
+  assert.equal((await tools.prepare("write_file", args, [], signal, undefined, execution)).code, 409)
+  const edit = { path, text: args.text.replace("a", "b"), expectedRevision: current.revision }
+  const change = value(await tools.prepare("write_file", edit, [], signal, undefined, execution))
+  assert.match(change.preview, /2500[^]*原文 "a"[^]*新文 "b"/)
+  value(await files.writeText(path, "another writer", current.revision, signal))
+  assert.equal((await tools.executeApproved("write_file", edit, change.preconditionToken, [], signal,
+    undefined, undefined, execution)).code, 409)
+  assert.equal(value(await files.readText(path, signal)).text, "another writer")
+})
+
+test("registration conflicts roll back and non-missing read failures never become create previews", async () => {
+  const registry = new ToolRegistry()
+  value(registry.register("write_file", "host tool", z.object({}), async () => success(null)))
+  const files = openFiles()
+  assert.equal(registerFileTools(registry, files).ok, false)
+  assert.equal(registry.describe("read_file"), undefined)
+  value(registry.unregister("write_file"))
+  value(registerFileTools(registry, {
+    readText: async () => failure("文件不可访问", 403),
+    writeText: async () => { throw new Error("unexpected write") }
+  }))
+  const scope = registry.scope(new Map([["write_file", ask]]))
+  assert.equal((await scope.prepare("write_file", { path, text: "" }, [], signal)).code, 403)
+})
+
+test("runtime renews an unpinned preview after an edit and returns stale pinned edits to the model", async () => {
+  const files = openFiles(), registry = new ToolRegistry()
+  value(registerFileTools(registry, files))
+  const start = value(await files.writeText(path, "seed", null, signal))
+  const scope = registry.scope(new Map([["write_file", ask]]))
+  const run = (sessionId: string, args: object) => new AgentRuntime({ sessionId, sessions: new MemorySessions(),
+    tools: scope, systemPrompt: "", maxModelRequests: 3, budget: { window: 16000, reserve: 100, count: () => 100 },
+    model: { async generate({ messages }) {
+      const last = messages.at(-1)!
+      return last.role === "user" ? success({ role: "assistant", content: "", calls: [{ id: "save", name: "write_file", args }] })
+        : success({ role: "assistant", content: last.role === "tool" ? String(last.result.code) : "unexpected" })
+    } }
+  })
+  const first = run("first", { path, text: "approved" })
+  const waiting = value(await first.run("write"))
+  assert.ok(waiting.status === "waiting_approval")
+  value(await files.writeText(path, "external", start.revision, signal))
+  const refreshed = value(await first.approve(waiting.pending.approvalId))
+  assert.ok(refreshed.status === "waiting_approval")
+  assert.notEqual(refreshed.pending.approvalId, waiting.pending.approvalId)
+  assert.match(refreshed.pending.preview, /external/)
+  assert.equal(value(await files.readText(path, signal)).text, "external")
+  assert.deepEqual(value(await first.approve(refreshed.pending.approvalId)), { status: "done", text: "0" })
+  const { revision } = value(await files.readText(path, signal))
+  const pinned = run("second", { path, text: "my edit", expectedRevision: revision })
+  const edit = value(await pinned.run("edit"))
+  assert.ok(edit.status === "waiting_approval")
+  value(await files.writeText(path, "another change", revision, signal))
+  assert.deepEqual(value(await pinned.approve(edit.pending.approvalId)), { status: "done", text: "409" })
+  assert.equal(value(await files.readText(path, signal)).text, "another change")
+})

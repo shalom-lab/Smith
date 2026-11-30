@@ -10,12 +10,15 @@ import { createSaveNoteGuard, registerNoteTools } from "../src/tools/notes.js"
 import { registerPlanTool, type PlanStore } from "../src/tools/plan.js"
 import { registerPromptPresetTools } from "../src/tools/prompt-presets.js"
 import type { Grant } from "../src/tools/registry.js"
+import { registerFileTools } from "../src/tools/workspace.js"
+import type { WorkspaceFiles } from "../src/workspace/files.js"
 
 export const metric = z.enum(["characters", "lines"])
 export const noteSchema = z.strictObject({ note: noteInputSchema.shape.body })
 const statsSchema = z.strictObject({ text: z.string(), metric })
 
-export function installTools(smith: Smith, notes: SessionNotes, plans: PlanStore, prompts: PromptManager): Result<Map<string, Grant>> {
+export function installTools(smith: Smith, notes: SessionNotes, plans: PlanStore, prompts: PromptManager,
+  files?: WorkspaceFiles): Result<Map<string, Grant>> {
   const { registry } = smith
   const installs = [
     () => registerHistoryTools(registry, new SessionHistoryReader(smith.sessions)),
@@ -62,5 +65,11 @@ export function installTools(smith: Smith, notes: SessionNotes, plans: PlanStore
   for (const name of ["search_history", "read_message", "list_notes", "read_note", "list_prompt_presets",
     "read_prompt_preset", "report_status", "plan"]) grants.set(name, "discoverable")
   grants.set("save_note", { visibility: "discoverable", permission: "ask" })
+  if (files) {
+    const registered = registerFileTools(registry, files)
+    if (!registered.ok) return registered
+    grants.set("read_file", "discoverable")
+    grants.set("write_file", { visibility: "discoverable", permission: "ask" })
+  }
   return success(grants)
 }

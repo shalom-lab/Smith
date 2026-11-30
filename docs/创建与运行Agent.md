@@ -94,6 +94,39 @@ const notebookAgent = smith.open({ sessionId: "chat-001", systemPrompt: "你是 
 
 内建的 `search_tools`、`expand_tool` 允许模型按需发现上述能力。运行时给会话工具传入真实的 `sessionId`，模型只需提供搜索词、消息 ID 或笔记内容。配置了 `ask` 的保存请求会产生 `waiting_approval`，宿主展示预览再提交决定。[CLI 工具注册与授权](../examples/cli-tools.ts) · [其他内核模块工具](../ARCHITECTURE.md#工具如何暴露校验与审批)
 
+## 给 Agent 一个工作区
+
+宿主先将工具注册表绑定到一个工作区，再按 Agent 授予读写权限。两个会话可以共享同一个项目。要让不同项目相互隔离，为每个项目装配各自的注册表。下面的例子沿用已创建的 `smith`，让 Web 宿主把虚拟文件保存在 IndexedDB。
+
+```ts
+import { IndexedDBStorage, StorageWorkspaceFiles, registerFileTools, type Grant } from "smith-agent-harness"
+
+const opened = await IndexedDBStorage.open({ name: "smith-web" })
+if (!opened.ok) throw new Error(opened.msg)
+const files = new StorageWorkspaceFiles(opened.data, "project-42")
+const installed = registerFileTools(smith.registry, files)
+if (!installed.ok) throw new Error(installed.msg)
+const grants = new Map<string, Grant>([
+  ["read_file", "discoverable"],
+  ["write_file", { visibility: "discoverable", permission: "ask" }]
+])
+const editor = smith.open({ sessionId: "chat-001", systemPrompt: "你是项目助手。", grants })
+```
+
+| 宿主 | 注入给 `registerFileTools` 的实现 |
+| --- | --- |
+| CLI / Node | 从 `smith-agent-harness/workspace/node` 导入 `NodeWorkspaceFiles`，传入 `new NodeWorkspaceFiles(projectRoot)`。CLI 中对应 `npm run smith -- --workspace .` |
+| Web 虚拟工作区 | `new StorageWorkspaceFiles(storage, workspaceId)`。每个完整路径对应一条独立记录，例如 `docs` 与 `docs/guide.md` 可以同时存在。浏览器跨标签页写入使用 Web Locks，其他多进程宿主可通过第三个参数提供共享锁 |
+| Tauri 桌面目录 | 从 `smith-agent-harness` 导入 `TauriWorkspaceFiles`，从 `@tauri-apps/plugin-fs` 导入 `* as fs`，传入 `new TauriWorkspaceFiles(selectedDirectory, fs)`。应用为已选目录配置插件作用域以及打开、读取、写入、查询状态、重命名和清理临时文件的权限。[Tauri 文件插件](https://v2.tauri.app/reference/javascript/fs/) |
+
+Tauri 的 capability 需要 `fs:allow-open`、`fs:allow-read`、`fs:allow-write`、`fs:allow-lstat`、`fs:allow-fstat`、`fs:allow-exists`、`fs:allow-rename`、`fs:allow-remove` 和 `core:resources:allow-close`。路径作用域包括授权根本身及其允许访问的文件。在启用 `requireLiteralLeadingDot` 的平台上，还需显式允许授权目录中的 `.smith-workspace.lock` 和 `.smith-workspace-*.tmp`，用于协调写入、暂存与清理。[Tauri 文件系统作用域](https://v2.tauri.app/plugin/file-system/)
+
+文件工具接受以 `/` 分隔的相对路径和不超过 1 MiB 的 UTF-8 文本。`read_file({ path, offset?, length?, revision? })` 返回文本片段、版本和 `nextOffset`。翻页时原样传回版本和偏移量，偏移量按 UTF-16 码元计数。`write_file({ path, text, expectedRevision? })` 会替换整份文本。编辑已有内容时，传刚读到的 `revision`；仅新建时传 `null`。省略时，审批绑定到预览那一刻的版本。如果指定的版本已过期，工具返回 `409` 供模型重新读取。[工具定义](../src/tools/workspace.ts)
+
+本机适配器在已有父目录内创建文件，会拒绝遍历、符号链接以及 `.git`、`.env` 等受保护路径。CLI 和 Tauri 用同目录写锁协调 Smith 写入，并在发布前复核目标。对于同时使用其他编辑器的项目，复核与操作系统替换之间仍有一个竞争窗口。Tauri 对硬链接的检测取决于原生插件提供的元数据，Windows 插件没有硬链接计数。应把本机适配器绑定到用户信任的项目，并在 Tauri 原生端限制目录权限。[本机路径策略](../src/workspace/native-policy.ts) · [Tauri 文件元数据](https://v2.tauri.app/reference/javascript/fs/#fileinfo)
+
+如果写入进程被强制终止，可能留下 `.smith-workspace.lock` 或同目录的 `.smith-workspace-*.tmp`。Tauri 在新建文件发布前还会短暂独占目标名，中断时可能留下空文件。确认相关写入进程都已退出后，先核对目标正文，再清理遗留文件、重试。
+
 ## 收到结果后怎样继续
 
 `run()` 返回 `Promise<Result<Outcome>>`。先检查 `result.ok`，失败原因在 `result.msg`。成功时，再按 `result.data.status` 处理。

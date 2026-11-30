@@ -1,0 +1,79 @@
+import { z } from "zod"
+import { waitWithSignal } from "../core/abort.js"
+import { describe, failure, success, type Result } from "../core/result.js"
+import { BrowserOwnership, type SessionOwnership } from "../session/ownership.js"
+import { storageOwner } from "../storage/coordination.js"
+import type { IStorage } from "../storage/storage.js"
+import { validateWorkspacePath, validateWorkspaceText, type WorkspaceFiles, type WorkspaceText,
+  type WorkspaceWrite } from "./files.js"
+
+const fileRecord = z.strictObject({ text: z.string(), revision: z.string().min(1) })
+
+/** Use an origin-wide lock namespace in browser windows and workers, including independently opened tabs.
+ * Other hosts sharing a database across processes must inject their own shared owner. */
+export class StorageWorkspaceFiles implements WorkspaceFiles {
+  private readonly owner: SessionOwnership
+
+  constructor(private readonly storage: IStorage, private readonly workspaceId: string, owner?: SessionOwnership) {
+    this.owner = owner ?? (typeof globalThis.location !== "undefined"
+      ? new BrowserOwnership("smith:workspace-files:v1") : storageOwner(storage))
+  }
+
+  private key(path: string): Result<string> {
+    if (typeof this.workspaceId !== "string" || !this.workspaceId.trim()) return failure("工作区标识不能为空")
+    const checked = validateWorkspacePath(path)
+    return checked.ok ? success(JSON.stringify(["smith:workspace-file:v1", this.workspaceId, checked.data])) : checked
+  }
+
+  private async load(key: string, signal: AbortSignal): Promise<Result<WorkspaceText | null>> {
+    const entry = await waitWithSignal(signal, () => this.storage.get(key))
+    if (!entry.ok) return entry
+    if (entry.data === null) return success(null)
+    const record = fileRecord.safeParse(entry.data)
+    if (!record.success) return failure("工作区文件记录格式无效")
+    const text = validateWorkspaceText(record.data.text)
+    return text.ok ? success(record.data) : text
+  }
+
+  async readText(path: string, signal: AbortSignal): Promise<Result<WorkspaceText>> {
+    try {
+      const key = this.key(path)
+      if (!key.ok) return key
+      const file = await this.load(key.data, signal)
+      if (!file.ok) return file
+      return file.data === null ? failure("工作区文件不存在", 404) : success(file.data)
+    } catch (error) { return signal.aborted ? failure("工作区操作已取消", 499) : failure(describe(error)) }
+  }
+
+  async writeText(path: string, text: string, expectedRevision: string | null,
+    signal: AbortSignal): Promise<Result<WorkspaceWrite>> {
+    try {
+      signal.throwIfAborted()
+      const key = this.key(path)
+      if (!key.ok) return key
+      const checked = validateWorkspaceText(text)
+      if (!checked.ok) return checked
+      if (expectedRevision !== null && (typeof expectedRevision !== "string" || !expectedRevision))
+        return failure("文件版本无效")
+      const result = await this.owner.runExclusive(key.data, async () => {
+        const current = await this.load(key.data, signal)
+        if (!current.ok) return current
+        if ((current.data?.revision ?? null) !== expectedRevision) return failure("文件版本已变化，请重新预览", 409)
+        signal.throwIfAborted()
+        const revision = crypto.randomUUID()
+        let saved: Result<void>
+        try { saved = await this.storage.set(key.data, { revision, text }) }
+        catch (error) { saved = failure(describe(error)) }
+        if (!saved.ok) {
+          // A driver can lose the acknowledgment after committing. Verify under the same writer lock.
+          const confirmed = await this.storage.get(key.data)
+          if (!confirmed.ok) return saved
+          const record = fileRecord.safeParse(confirmed.data)
+          if (!record.success || record.data.revision !== revision || record.data.text !== text) return saved
+        }
+        return success({ revision })
+      })
+      return !result.ok && signal.aborted ? failure("工作区操作已取消", 499) : result
+    } catch (error) { return signal.aborted ? failure("工作区操作已取消", 499) : failure(describe(error)) }
+  }
+}

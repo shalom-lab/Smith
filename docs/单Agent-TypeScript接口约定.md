@@ -13,6 +13,7 @@
 | Runtime → 工具 | `ScopedTools` | 注册来源、可见性、当前授权、校验及实际 handler |
 | Runtime → 上下文 | 可注入 `ContextBuilder(prompt, history, tools, selection, signal)`，支持同步或异步 Result | 消息选取、摘要与预算策略 |
 | 业务 Manager → 存储 | `IStorage` | 各管理器分别注入内存、Web Storage、IndexedDB、SQLite 或宿主驱动 |
+| 文件工具 → 工作区 | `WorkspaceFiles.readText(path, signal)`、`writeText(path, text, expectedRevision, signal)` | 宿主绑定的真实目录或虚拟工作区。新建时传 `null`，修改时传读取的版本。两者都返回 `Promise<Result<T>>` |
 | 宿主 UI / Logger ← 模块 | `EventSink.emit`、`EventBus.subscribeStandard` | 可视化、日志接收和过滤 |
 
 依赖在构造函数或实例选项中显式传入。浏览器专用 API 封装在具体驱动中。示例和测试中的 Node API 位于宿主侧。[Smith 组装](../src/smith.ts) · [Runtime 选项](../src/runtime/agent.ts)

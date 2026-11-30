@@ -3,7 +3,7 @@ import { execFile } from "node:child_process"
 import process from "node:process"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { SlashCommandRegistry, type SlashCommand } from "../src/host/slash.js"
@@ -145,6 +145,60 @@ test("a pending question or approval can end the chat normally", async () => {
   const duringApproval = await runChat(["Smith"], "1\n", true)
   assert.match(duringApproval, /将以下内容存入本次运行的笔记本/)
   assert.doesNotMatch(duringApproval, /已写入本次运行的笔记本/)
+})
+
+test("CLI workspace files require an explicit root, can be discovered, and edit the disk only upon approval", async () => {
+  function workspaceModel() {
+    let turn = 0
+    globalThis.fetch = async (_url, init) => {
+      const { messages, tools } = JSON.parse(String(init?.body))
+      const last = messages.at(-1)
+      const result = last.role === "tool" ? JSON.parse(last.content) : null
+      const visible = tools.map((spec: { function: { name: string } }) => spec.function.name)
+      console.log("WORKSPACE " + JSON.stringify({ visible, result }))
+      const call = (name: string, args: object) => ({ name, arguments: JSON.stringify(args) })
+      const calls = [
+        [call("search_tools", { query: "_file", limit: 8 })],
+        [call("expand_tool", { name: "read_file" }), call("expand_tool", { name: "write_file" })],
+        [call("read_file", { path: "README.md" })],
+        [call("write_file", { path: "README.md", text: "updated by Smith", expectedRevision: result?.data?.revision })]
+      ][turn++]
+      const delta = calls ? { tool_calls: calls.map((fn, index) => ({
+        index, id: "workspace-" + turn + "-" + index, type: "function", function: fn
+      })) } : { content: "finished" }
+      return new Response("data: " + JSON.stringify({ choices: [{ index: 0, delta,
+        finish_reason: calls ? "tool_calls" : "stop" }] }) + "\n\ndata: [DONE]\n\n", {
+        headers: { "Content-Type": "text/event-stream" }
+      })
+    }
+  }
+  const unbound = await runChat([], "/tools\n/exit\n", true)
+  assert.doesNotMatch(unbound, /^(read_file|write_file) \[/m)
+  const folder = await mkdtemp(join(tmpdir(), "smith-cli-workspace-"))
+  const file = join(folder, "README.md")
+  try {
+    await writeFile(file, "original text")
+    for (const decision of ["n", "y"]) {
+      const output = await runChat(["--workspace", folder], "/tools\nedit README\n" + decision + "\n/exit\n", true, workspaceModel)
+      const lines = output.split(/\r?\n/)
+      const steps = lines.filter(line => line.startsWith("WORKSPACE ")).map(line => JSON.parse(line.slice(10)))
+      assert.equal(steps.length, 5, output)
+      const [first, search, expanded, read, write] = steps
+      for (const name of ["read_file", "write_file"]) {
+        assert.ok(lines.some(line => line.startsWith(name + " [builtin]")), name)
+        assert.ok(!first.visible.includes(name) && expanded.visible.includes(name))
+        assert.ok(search.result.data.items.some((item: { name: string }) => item.name === name))
+      }
+      assert.equal(read.result.data.text, "original text")
+      assert.ok(read.result.data.revision)
+      assert.match(output, /替换工作区文件 "README.md"/)
+      assert.ok(lines.includes('新文 "updated by Smith"'))
+      assert.equal(write.result.ok, decision === "y", write.result.msg)
+      if (write.result.ok) assert.notEqual(write.result.data.revision, read.result.data.revision)
+      else assert.match(write.result.msg, /拒绝/)
+      assert.equal(await readFile(file, "utf8"), decision === "y" ? "updated by Smith" : "original text")
+    }
+  } finally { await rm(folder, { recursive: true, force: true }) }
 })
 
 test("a literal exit command can be submitted as the answer to a model question", async () => {

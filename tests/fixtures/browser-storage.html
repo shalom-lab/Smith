@@ -4,6 +4,7 @@
 <script type="importmap">{"imports":{"zod":"/node_modules/zod/index.js"}}</script>
 <script type="module">
   import { BrowserOwnership, ChatSessionManager, IndexedDBStorage, Smith, StoredSessions, getSessionStatus, success } from "/dist/src/index.js"
+  import { StorageWorkspaceFiles } from "/dist/src/workspace/storage.js"
 
   const value = result => {
     if (!result.ok) throw Error(result.msg)
@@ -18,6 +19,9 @@
     const chats = new ChatSessionManager(storage, sessions)
     const id = resumeId ?? value(await chats.create({ systemPrompt: "test" })).id
     const channel = new BroadcastChannel("smith-browser-test")
+    const fileStore = value(await IndexedDBStorage.open({ name: "smith-browser-workspace" }))
+    const files = new StorageWorkspaceFiles(fileStore, "shared project")
+    const signal = new AbortController().signal
     const binding = modelName => ({
       model: { providerId: "fixture", modelName }, supportsTools: true,
       budget: { window: 16000, reserve: 128, monotonic: true, count: r => JSON.stringify(r).length },
@@ -45,16 +49,25 @@
       if (result.status !== "waiting_user_reply") throw Error("Expected a durable pending question")
       value(await chats.setModel(id, "fixture", "second"))
       storage.close()
+      const { revision } = value(await files.writeText("report.md", "first version", null, signal))
       value(await owner.runExclusive(id, async () => {
         const checked = new Promise(resolve => channel.onmessage = resolve)
         if (!window.open("/?resume=" + encodeURIComponent(id))) throw Error("Could not open the second tab")
         await checked
         return success(undefined)
       }))
+      const change = await files.writeText("report.md", "first tab", revision, signal)
+      channel.postMessage(change.code)
     } else {
       const claimed = await owner.tryRunExclusive(id, async () => success(true))
       if (claimed !== undefined) throw Error("Second tab acquired a lock still held in the first tab")
+      const { revision } = value(await files.readText("report.md", signal))
+      const peerCode = new Promise(resolve => channel.onmessage = event => resolve(event.data))
       channel.postMessage("lock observed")
+      const change = await files.writeText("report.md", "second tab", revision, signal)
+      if ([await peerCode, change.code].sort().join() !== "0,409" ||
+        value(await files.readText("report.md", signal)).text !== (change.ok ? "second tab" : "first tab"))
+        throw Error("Cross-tab workspace write lost the approved file revision")
       const state = value(await sessions.load(id))
       if (state.history[0]?.content !== "question 0" || !value(await sessions.loadRecent(id)).historyOffset)
         throw Error("Second tab did not recover archived history")
@@ -67,6 +80,7 @@
       storage.close()
       await fetch("/result", { method: "POST", body: "passed" })
     }
+    fileStore.close()
     channel.close()
   } catch (error) {
     await fetch("/result", { method: "POST", body: String(error) })
