@@ -272,7 +272,8 @@ export class AgentRuntime {
     if (!op) return failure("没有对应的待核实操作")
     const slot = state.history[op.historyIndex]
     if (slot?.role !== "tool" || slot.callId !== op.call.id) return failure("缺少对应的历史记录")
-    const checked = await this.options.tools.checkOutcome(op.call.name, op.call.args, operationId, signal)
+    const execution = op.executionId ? { sessionId: this.sessionId, executionId: op.executionId } : undefined
+    const checked = await this.options.tools.checkOutcome(op.call.name, op.call.args, operationId, signal, execution)
     if (checked.ok && checked.data.status === "completed") {
       const { result } = checked.data
       slot.result = result.ok && result.data === undefined ? success(null) : result
@@ -349,6 +350,7 @@ export class AgentRuntime {
     if (state.inFlight) {
       state.pendingOperations ??= []
       state.pendingOperations.push({ operationId: state.operationId ?? crypto.randomUUID(),
+        ...(state.taskId && { executionId: state.taskId }),
         call: state.inFlight, historyIndex: (state.historyOffset ?? 0) + state.history.length })
       state.history.push({ role: "tool", callId: state.inFlight.id, result: failure("操作可能已执行，结果未知，请核实") })
       delete state.operationId
@@ -540,7 +542,8 @@ export class AgentRuntime {
       state.denied.push(callKey(call))
       result = failure("用户拒绝了本次操作")
     } else {
-      const preview = await tools.prepare(call.name, call.args, state.expanded, signal, pending.preconditionToken)
+      const execution = { sessionId: this.sessionId, executionId: state.taskId! }
+      const preview = await tools.prepare(call.name, call.args, state.expanded, signal, pending.preconditionToken, execution)
       if (!preview.ok) {
         result = preview
       } else {
@@ -555,11 +558,11 @@ export class AgentRuntime {
         signal.throwIfAborted()
         result = await tools.executeApproved(call.name, call.args, pending.preconditionToken, state.expanded, signal,
           text => this.toolEvent("tool_progress", call, text), state.operationId,
-          { sessionId: this.options.sessionId, executionId: state.taskId! })
+          execution)
         if (!result.ok && result.code === STALE_APPROVAL) {
           const original = state.pendingOperations?.find(op => op.retryOperationId === state.operationId)
           if (original) delete original.retryOperationId
-          const fresh = await tools.prepare(call.name, call.args, state.expanded, signal)
+          const fresh = await tools.prepare(call.name, call.args, state.expanded, signal, undefined, execution)
           if (fresh.ok) {
             const renewed = await this.waitForApproval(state, call, fresh.data)
             return renewed.ok ? success(undefined) : renewed
@@ -615,7 +618,8 @@ export class AgentRuntime {
           result = failure("用户已拒绝相同操作")
         } else if (tools.permission(call.name) === "ask") {
           if (!this.options.sessions.ownership) return failure("此存储未提供授权领取机制")
-          const preview = await tools.prepare(call.name, call.args, state.expanded, signal)
+          const preview = await tools.prepare(call.name, call.args, state.expanded, signal, undefined,
+            { sessionId: this.sessionId, executionId: state.taskId! })
           if (preview.ok) {
             const waiting = await this.waitForApproval(state, call, preview.data)
             return waiting.ok ? success({ status: "waiting_approval", pending: waiting.data }) : waiting

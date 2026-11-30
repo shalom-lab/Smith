@@ -53,14 +53,16 @@ function installModelStub() {
   }
 }
 
-function runChat(args: string[], input: string, endInput: boolean, mockProvider = false, presets = ":memory:"): Promise<string> {
+function runChat(args: string[], input: string, endInput: boolean, mockProvider: boolean | (() => void) = false,
+  presets = ":memory:"): Promise<string> {
   // Run the built entry point directly, without loading the host's .env or API credentials.
   const env = {
     SystemRoot: process.env.SystemRoot,
     SMITH_MODEL_MODE: mockProvider ? "openai-compatible" : "offline",
     SMITH_BASE_URL: "https://smith.invalid", SMITH_MODEL_NAME: "fixture", SMITH_PRESETS_DB: presets
   }
-  const preload = mockProvider ? ["--import", "data:text/javascript," + encodeURIComponent("(" + installModelStub.toString() + ")()")] : []
+  const stub = typeof mockProvider === "function" ? mockProvider : installModelStub
+  const preload = mockProvider ? ["--import", "data:text/javascript," + encodeURIComponent("(" + stub.toString() + ")()")] : []
   return new Promise((resolve, reject) => {
     const child = execFile(process.execPath, [...preload, cli, ...args], { env, encoding: "utf8", windowsHide: true, timeout: 30000 },
       (error, stdout) => error ? reject(error) : resolve(stdout))
@@ -88,6 +90,53 @@ test("stdin supplies the first turn, tool answers, approval, and another turn be
   const output = await runChat([], "\nSmith\n1\ny\nHi\n1\ny\n", true)
   assert.match(output, /字符数（Unicode 码点）：5。 已写入本次运行的笔记本，第 1 条/)
   assert.match(output, /字符数（Unicode 码点）：2。 已写入本次运行的笔记本，第 2 条/)
+})
+
+test("CLI discovers notebook tools, approves an append, reads the same note and prints progress", async () => {
+  function installNotebookModel() {
+    let turn = 0
+    globalThis.fetch = async (_url, init) => {
+      const { messages, tools } = JSON.parse(String(init?.body))
+      const last = messages.at(-1)
+      const result = last.role === "tool" ? JSON.parse(last.content) : undefined
+      const visible = tools.map((spec: { function: { name: string } }) => spec.function.name)
+      console.log("NOTEBOOK " + JSON.stringify({ visible, result }))
+      const call = (name: string, args: object) => ({ name, arguments: JSON.stringify(args) })
+      const calls = [
+        [call("search_tools", { limit: 32 })],
+        ["list_notes", "read_note", "report_status"].map(name => call("expand_tool", { name })),
+        [call("append_note", { note: "批准保存的正文" })],
+        [call("list_notes", {})],
+        [call("read_note", { id: result?.data?.items?.[0]?.id })],
+        [call("report_status", { text: "笔记核对完毕" })]
+      ][turn++]
+      const delta = calls ? { tool_calls: calls.map((fn, index) => ({
+        index, id: "call-" + turn + "-" + index, type: "function", function: fn
+      })) } : { content: "验收完成" }
+      const frame = { choices: [{ index: 0, delta, finish_reason: calls ? "tool_calls" : "stop" }] }
+      return new Response("data: " + JSON.stringify(frame) + "\n\ndata: [DONE]\n\n", {
+        headers: { "Content-Type": "text/event-stream" }
+      })
+    }
+  }
+  const output = await runChat([], "/tools\n核对笔记\ny\n/exit\n", true, installNotebookModel)
+  const lines = output.split(/\r?\n/)
+  const steps = lines.filter(line => line.startsWith("NOTEBOOK ")).map(line => JSON.parse(line.slice(9)))
+  assert.equal(steps.length, 7)
+  const [first, searched, expanded, appended, listed, read, reported] = steps
+  for (const name of ["list_notes", "read_note", "report_status"]) {
+    assert.ok(lines.some(line => line.startsWith(name + " [builtin]")))
+    assert.ok(!first.visible.includes(name) && !searched.visible.includes(name))
+    assert.ok(searched.result.data.items.some((item: { name: string }) => item.name === name))
+    assert.ok(expanded.visible.includes(name))
+  }
+  assert.ok(lines.includes("将以下内容存入本次运行的笔记本：批准保存的正文"))
+  assert.match(appended.result.data, /第 1 条/)
+  const [note] = listed.result.data.items
+  assert.equal(listed.result.data.items.length, 1)
+  assert.deepEqual(read.result.data, { ...note, body: "批准保存的正文" })
+  assert.ok(reported.result.ok)
+  assert.ok(lines.includes("笔记核对完毕") && lines.includes("验收完成"))
 })
 
 test("a pending question or approval can end the chat normally", async () => {

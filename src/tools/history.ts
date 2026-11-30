@@ -1,0 +1,18 @@
+import { failure, type Result } from "../core/result.js"
+import { readMessageSchema, searchHistorySchema, type SessionHistoryReader } from "../session/history-reader.js"
+import type { ToolRegistry } from "./registry.js"
+
+export function registerHistoryTools(registry: ToolRegistry,
+  history: Pick<SessionHistoryReader, "search" | "readMessage">): Result<void> {
+  return registry.registerBuiltinGroup(group => {
+    const search = group.register("search_history",
+      "检索当前会话的历史消息。Search earlier user or assistant text, newest first, with message IDs and short excerpts.",
+      searchHistorySchema, async (input, signal, _progress, { execution }) => execution?.sessionId
+        ? history.search(execution.sessionId, input, signal) : failure("历史检索工具需要绑定当前会话"))
+    if (!search.ok) return search
+    return group.register("read_message",
+      "按消息 ID 分段读取会话历史正文。Read user or assistant text in this conversation. Continue with nextOffset.",
+      readMessageSchema, async (input, signal, _progress, { execution }) => execution?.sessionId
+        ? history.readMessage(execution.sessionId, input, signal) : failure("消息读取工具需要绑定当前会话"))
+  })
+}

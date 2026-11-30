@@ -2,7 +2,7 @@ import { z } from "zod"
 import { failure, success, type Result } from "../core/result.js"
 import { toJsonValue, type IStorage } from "../storage/storage.js"
 import { decodeSession, storedMessageSchema } from "./codec.js"
-import type { Session } from "./store.js"
+import type { HistoryPage, Session } from "./store.js"
 
 export type SessionStorage = Pick<IStorage, "get" | "set"> & Partial<Pick<IStorage, "remove" | "coordinationId">>
 const pageSize = 32
@@ -66,6 +66,15 @@ export class SessionHistoryPages {
     if (!raw.ok) return raw
     const parsed = pageSchema.safeParse(raw.data)
     return parsed.success ? success(parsed.data) : failure("缺少会话历史页或页面数据无效")
+  }
+
+  async previous(id: string, snapshot: Session, beforeOffset: number): Promise<Result<HistoryPage>> {
+    const cursor = this.cursors.get(snapshot)
+    if (cursor?.id !== id || !cursor.manifest || snapshot.historyOffset !== cursor.offset ||
+        !Number.isSafeInteger(beforeOffset) || beforeOffset <= 0 || beforeOffset > cursor.offset || beforeOffset % pageSize)
+      return failure("会话历史游标无效")
+    const page = await this.page(id, cursor.manifest.generation, beforeOffset / pageSize - 1)
+    return page.ok ? success({ ...page.data, historyOffset: beforeOffset - pageSize }) : page
   }
 
   async prepend(id: string, state: Session, pages: number): Promise<Result<void>> {

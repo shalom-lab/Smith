@@ -68,7 +68,31 @@ if (result.data.status === "done") console.log(result.data.text)
 | `agentId`、`traceId`、`subTraceId` | 分别标识 Agent、根链路和子链路，用于关联事件与日志。普通单 Agent 可以省略。 |
 | `delegation` | 注入委派能力。当 `roles` 含有可用角色且提供 `spawn` 时，本实例开放内建的 `spawn_agent`。 |
 
-以 CLI 的笔记工具为例，宿主先用 `smith.registry.registerGuarded(...)` 注册 `append_note`，打开 Agent 时再为它指定 `{ visibility: "resident", permission: "ask" }`。这样模型能提出写笔记的请求，实际写入要等用户批准。内建的 `search_tools` 和 `expand_tool` 可以帮助模型发现和展开已授权的工具。[CLI 工具注册与授权](../examples/smith.ts) · [完整创建接口](../src/smith.ts)
+## 给 Agent 开放会话历史与笔记
+
+下面沿用前面已创建的 `smith`。同一份笔记可以从 UI 调用 `notes.list(sessionId)` 查看，也可以让 Agent 调用 `list_notes` 检索。把 `MemoryStorage` 换成已打开的 IndexedDB 或 SQLite 驱动，就能持久化笔记。跨标签页或进程使用同一驱动时，为 `SessionNotes` 注入对应宿主共享的锁。[存储与并发](../ARCHITECTURE.md)
+
+```ts
+import { MemoryStorage, registerHistoryTools, registerNoteTools, SessionHistoryReader,
+  SessionNotes, type Grant } from "smith-agent-harness"
+
+const notes = new SessionNotes(new MemoryStorage(), undefined, smith.events)
+const reader = new SessionHistoryReader(smith.sessions)
+for (const registered of [registerHistoryTools(smith.registry, reader), registerNoteTools(smith.registry, notes)]) {
+  if (!registered.ok) throw new Error(registered.msg)
+}
+
+const grants = new Map<string, Grant>([
+  ["search_history", "discoverable"], ["read_message", "discoverable"],
+  ["list_notes", "discoverable"], ["read_note", "discoverable"],
+  ["save_note", { visibility: "discoverable", permission: "ask" }]
+])
+const notebookAgent = smith.open({ sessionId: "chat-001", systemPrompt: "你是 Smith。", grants })
+```
+
+笔记提交成功后，UI 可以订阅该会话的 `notes_changed`，再调用 `notes.list(sessionId)` 刷新列表。保存和清理都走同一事件协议，事件只携带变更动作。
+
+内建的 `search_tools`、`expand_tool` 允许模型按需发现上述能力。运行时给会话工具传入真实的 `sessionId`，模型只需提供搜索词、消息 ID 或笔记内容。配置了 `ask` 的保存请求会产生 `waiting_approval`，宿主展示预览再提交决定。[CLI 工具注册与授权](../examples/cli-tools.ts) · [其他内核模块工具](../ARCHITECTURE.md#工具如何暴露校验与审批)
 
 ## 收到结果后怎样继续
 

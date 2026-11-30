@@ -56,15 +56,78 @@ test("durable approvals resume with an attested release and renew after replacem
   const pending = await open(registry, "unattested").run("save")
   assert.ok(pending.ok && pending.data.status === "waiting_approval")
   const approvedScope = registry.scope(new Map([["write", ask]]))
+  const executionId = (await sessions.load("unattested")).data?.taskId
+  assert.ok(executionId)
   registry.unregister("write")
   install(registry, "after-claim", "v1")
-  const claim = await approvedScope.executeApproved("write", {}, pending.data.pending.preconditionToken, [], signal)
+  const claim = await approvedScope.executeApproved("write", {}, pending.data.pending.preconditionToken, [], signal,
+    undefined, undefined, { sessionId: "unattested", executionId })
   assert.equal(claim.code, STALE_APPROVAL)
   const updated = new ToolRegistry()
   install(updated, "unversioned")
   const renew = await open(updated, "unattested").approve(pending.data.pending.approvalId)
   assert.ok(renew.ok && renew.data.status === "waiting_approval")
   assert.deepEqual(writes, ["restored", "replacement"])
+})
+
+test("approval tokens follow one execution and legacy checkpoints renew before dispatch", async () => {
+  const sessions = new MemorySessions(), registry = new ToolRegistry()
+  let writes = 0
+  assert.ok(registry.registerGuarded("write", "write", z.object({}), {
+    async prepare() { return success({ preview: "Write record", preconditionToken: "v1" }) },
+    async executeApproved() { writes++; return success(null) }
+  }).ok)
+  const tools = registry.scope(new Map([["write", ask]]))
+  const sessionId = "legacy-approval"
+  const open = () => new AgentRuntime({ sessionId, sessions, systemPrompt: "", model: editModel, tools,
+    maxModelRequests: 4, budget: { window: 10000, reserve: 50, count: () => 100 } })
+  const waiting = await open().run("write")
+  assert.ok(waiting.ok && waiting.data.status === "waiting_approval")
+  const pending = waiting.data.pending
+  const record = await sessions.load(sessionId)
+  assert.ok(record.ok && record.data?.approval && record.data.taskId)
+  for (const scope of [undefined, { sessionId, executionId: "other" },
+    { sessionId: "other", executionId: record.data.taskId }]) {
+    const stale = await tools.executeApproved("write", {}, pending.preconditionToken, [], signal, undefined, undefined, scope)
+    assert.equal(stale.code, STALE_APPROVAL)
+  }
+  // A checkpoint from before the execution binding has the old envelope with no execution field.
+  const legacy = await tools.prepare("write", {}, [], signal)
+  assert.ok(legacy.ok)
+  assert.ok(!("execution" in JSON.parse(legacy.data.preconditionToken)))
+  record.data.approval.preconditionToken = legacy.data.preconditionToken
+  assert.ok((await sessions.save(sessionId, record.data)).ok)
+  const renewed = await open().approve(pending.approvalId)
+  assert.ok(renewed.ok && renewed.data.status === "waiting_approval")
+  assert.notEqual(renewed.data.pending.approvalId, pending.approvalId)
+  assert.equal(writes, 0)
+  assert.equal((await open().approve(pending.approvalId)).ok, false)
+  assert.equal((await open().approve(renewed.data.pending.approvalId)).data?.status, "done")
+  assert.equal(writes, 1)
+})
+
+test("dynamic external catalogs cannot claim the builtin origin", () => {
+  const registry = new ToolRegistry()
+  const entry = { name: "valid", description: "local entry", inputSchema: {}, handler: async () => success(null) }
+  const source = JSON.parse('{"kind":"builtin"}')
+  assert.equal(registry.registerCatalog([entry, { ...entry, name: "forged", source }]).ok, false)
+  assert.equal(registry.describe("valid"), undefined)
+  assert.equal(registry.describe("forged"), undefined)
+})
+
+test("nested calls share a frozen copy of the host's execution identity", async () => {
+  const registry = new ToolRegistry()
+  const execution = { sessionId: "original", executionId: "run" }
+  const schema = z.strictObject({})
+  registry.register("child", "read identity", schema, async (_, _signal, _report, context) => success(context.execution?.sessionId))
+  registry.register("parent", "compose", schema, async (_, _signal, _report, context) => {
+    assert.ok(context.execution)
+    assert.equal(Reflect.set(context.execution, "sessionId", "other"), false)
+    execution.sessionId = "new host session"
+    return context.invoke("child", {})
+  })
+  const scope = registry.scope(new Map([["parent", "resident"], ["child", "internal"]]))
+  assert.deepEqual(await scope.execute("parent", {}, [], signal, undefined, undefined, execution), success("original"))
 })
 
 test("the model can continue legacy search results without exposing the full catalog", async () => {
@@ -135,6 +198,7 @@ test("catalog reports the authority that installed each tool and paginates autho
 test("MCP publishes the remote identity and uses a host-owned preview and conditional commit", async () => {
   const registry = new ToolRegistry()
   let value = 1
+  const execution = { sessionId: "remote-notes", executionId: "edit" }
   const spec = { name: "note.edit", inputSchema: { type: "object", properties: { amount: { type: "integer" } },
     required: ["amount"] } }
   const client: McpToolClient = {
@@ -143,8 +207,12 @@ test("MCP publishes the remote identity and uses a host-owned preview and condit
   }
   const guard: GuardedTool<Record<string, unknown>, unknown> = {
     revision: "service-a-v1",
-    async prepare() { return success({ preview: "Update note", preconditionToken: String(value) }) },
-    async executeApproved(input, token) {
+    async prepare(_input, _signal, scope) {
+      assert.deepEqual(scope, execution)
+      return success({ preview: "Update note", preconditionToken: String(value) })
+    },
+    async executeApproved(input, token, _signal, _progress, context) {
+      assert.deepEqual(context.execution, execution)
       if (token !== String(value)) return failure("changed", STALE_APPROVAL)
       value += Number(input.amount)
       return success(value)
@@ -159,11 +227,11 @@ test("MCP publishes the remote identity and uses a host-owned preview and condit
   const scope = registry.scope(new Map([[name, ask]]))
   assert.equal((await scope.prepare(name, { amount: false }, [], signal)).ok, false)
   const args = { amount: 2 }
-  const preview = await scope.prepare(name, args, [], signal)
+  const preview = await scope.prepare(name, args, [], signal, undefined, execution)
   assert.ok(preview.ok)
   // Reusing the host's configuration object for another connection cannot change this registration.
   guard.executeApproved = async () => failure("different connection")
-  assert.ok((await scope.executeApproved(name, args, preview.data.preconditionToken, [], signal)).ok)
+  assert.ok((await scope.executeApproved(name, args, preview.data.preconditionToken, [], signal, undefined, undefined, execution)).ok)
   assert.equal(value, 3)
 })
 

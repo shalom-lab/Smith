@@ -46,7 +46,7 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 
 ## 正式会话与消息
 
-`SessionStore.load/save` 是完整会话的读写接口。宿主可以另外实现一组分页方法：`loadRecent` 读取带 `historyOffset` 的消息后缀，`prependHistory` 在同一对象上补入上一页，`saveRecent` 提交运行状态和追加消息，`archivedCallIds` 提供跨页去重所需的工具调用标识。Runtime 在这四个方法都可用时启用增量路径。修改旧消息使用完整读写接口。[会话契约](../src/session/store.ts)
+`SessionStore.load/save` 是完整会话的读写接口。宿主可以另外实现一组分页方法。`loadRecent` 读取带 `historyOffset` 的消息后缀，`prependHistory` 在同一对象上补入上一页，`saveRecent` 提交运行状态和追加消息，`archivedCallIds` 提供跨页去重所需的工具调用标识。Runtime 在这四个方法都可用时启用增量路径。历史检索还可使用 `readPreviousHistoryPage(id, snapshot, beforeOffset)` 逐页读取同一快照，释放已经扫描的正文。修改旧消息使用完整读写接口。[会话契约](../src/session/store.ts)
 
 当预算计数器保证插入消息后计数单调不减时，宿主可声明 `Budget.monotonic: true`。默认上下文构建器据此在确定窗口后结束读取。未声明该性质的计数器保留全量选取语义；宿主注入的 `ContextBuilder`（包括摘要器）获得完整历史的独立副本。[预算与分页选取](../src/model/context.ts)
 
@@ -65,10 +65,13 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 | 本地工具 | `register(name, description, zodSchema, handler, preHook?, capabilities?)` |
 | 需要具体预览的写操作 | `registerGuarded(name, description, zodSchema, { revision?, prepare, executeApproved }, capabilities?)` |
 | 只读核实已派发的外部操作 | `registerOutcomeCheck(name, check)` |
+| 按模块安装内核工具 | `registerHistoryTools`、`registerNoteTools`、`registerStatusTool`、`registerDiagnosticsTool`、`registerModelCatalogTool`、`registerPromptPresetTools` 均返回 `Result<void>`。每组原子注册，来源为 `builtin`。[参数与作用域](../ARCHITECTURE.md#工具如何暴露校验与审批) |
 | 接入远程目录 | `registerMcpTools(registry, namespace, connectedClient, signal, options?)`，第五个参数兼容直接传入 `compileSchema` |
 | 向实例授予权限 | `registry.scope(grants, { allowNetwork, allowDelete })`，或将对应选项传给 `Smith.open` |
 | 组合工具 | handler 的 `OperationContext.invoke(name, args)`，继承当前执行绑定、授权和取消信号 |
 | 计划扩展 | `registerPlanTool(registry, plans)` 接受 `new PlanStore(storage, ownership)`，也可使用原有的三个参数。宿主按需授予 `plan` |
+
+运行时把 `ExecutionScope { sessionId, executionId }` 传给 `prepare(args, signal, execution?)`、工具执行上下文以及 `checkOutcome(args, operationId, signal, execution?)`。审批绑定预览时的会话和执行，跨任务核实回执使用原操作保存的执行 ID。旧回执未记录该 ID 时，检查器收到 `undefined`；依赖作用域的检查器应保留待核实状态。
 
 模型适配器将工具参数 JSON 解析成值。对于 `register` 注册的工具，执行器用该工具的 Zod Schema 校验值，通过后把解析好的参数交给可选的 `preHook`。只有前置条件通过才执行 `handler`。这些检查随调用自动运行。
 

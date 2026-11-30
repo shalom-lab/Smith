@@ -1,6 +1,7 @@
 import { z } from "zod"
 import { failure, success, type Result } from "../core/result.js"
 import type { SessionOwnership } from "../session/ownership.js"
+import { removeIfPresent } from "../storage/remove.js"
 import type { IStorage } from "../storage/storage.js"
 import type { ToolRegistry } from "./registry.js"
 
@@ -66,21 +67,13 @@ export class PlanStore {
         for (const key of existing.data) keys.add(key)
       }
       for (const key of keys) {
-        const removed = await this.removeIfPresent(key)
+        const removed = await removeIfPresent(this.storage, key)
         if (!removed.ok) return removed
       }
-      return this.removeIfPresent(indexKey(sessionId))
+      return removeIfPresent(this.storage, indexKey(sessionId))
     })
   }
 
-  // A partial deletion leaves its index available for retries. Older host drivers
-  // can report an error when asked to remove a key that no longer exists.
-  private async removeIfPresent(key: string) {
-    const removed = await this.storage.remove(key)
-    if (removed.ok) return removed
-    const remaining = await this.storage.get(key)
-    return remaining.ok && remaining.data === null ? success(undefined) : removed
-  }
 }
 
 export function registerPlanTool(registry: ToolRegistry, plans: PlanStore): Result<void>
@@ -88,9 +81,9 @@ export function registerPlanTool(registry: ToolRegistry, storage: IStorage, owne
 export function registerPlanTool(registry: ToolRegistry, source: PlanStore | IStorage, ownership?: SessionOwnership): Result<void> {
   if (!(source instanceof PlanStore) && !ownership) return failure("计划存储需要共享锁")
   const plans = source instanceof PlanStore ? source : new PlanStore(source, ownership!)
-  return registry.register("plan", "Read the current execution plan or replace its steps using the last read version.",
+  return registry.registerBuiltinGroup(group => group.register("plan", "阅读或更新当前任务计划。Read the execution plan or replace its steps using the last read version.",
     commandSchema, async (command, signal, _progress, { execution }) => {
       if (!execution?.sessionId || !execution.executionId) return failure("计划工具需要绑定到会话中的本次执行")
       return plans.execute(execution.sessionId, execution.executionId, command, signal)
-    })
+    }))
 }

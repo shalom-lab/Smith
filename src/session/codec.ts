@@ -27,7 +27,7 @@ const session = z.object({
   consumedInputIds: z.array(z.string()).optional(),
   operationId: z.string().optional(),
   pendingOperations: z.array(z.object({ operationId: z.string(), call: toolCall, historyIndex: z.number().int().nonnegative(),
-    retryCallId: z.string().optional(), retryOperationId: z.string().optional() })).optional(),
+    executionId: z.string().optional(), retryCallId: z.string().optional(), retryOperationId: z.string().optional() })).optional(),
   origin: z.object({ agentId: z.string(), traceId: z.string(), subTraceId: z.string().optional() }).optional(),
   prompt: z.string(),
   history: z.array(storedMessageSchema),

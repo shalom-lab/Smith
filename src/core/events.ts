@@ -3,6 +3,7 @@ export type AgentEvent =
   | { type: "config_changed" | "prompts_changed" | "providers_changed" | "default_model_changed"; detail: string }
   | { sessionId: string; type: "context_ready" | "waiting_user_reply" | "waiting_approval" | "done" | "model_capabilities" | "model_start" | "model_delta" | "model_end" | "error" | "stopped"; detail: string }
   | { sessionId: string; type: "session_loaded" | "session_saved" | "session_error" | "session_model_changed"; detail: string }
+  | { sessionId: string; type: "notes_changed"; detail: "saved" | "cleared" }
   | { sessionId: string; type: "tool_call" | "tool_progress"; callId: string; detail: string }
   | { sessionId: string; type: "tool_result"; callId: string; detail: string; code: number }
 export interface EventOrigin { agentId: string; traceId: string; subTraceId?: string }
@@ -16,11 +17,20 @@ export interface AgentStandardEvent extends EventOrigin {
   phase: AgentEvent["type"]
 }
 export interface EventSink { emit(event: AgentEvent, origin?: EventOrigin): void }
+
+/** Notify observers after a commit. A custom sink can throw or return a rejected promise. */
+export function emitSafely(sink: EventSink | undefined, event: AgentEvent, origin?: EventOrigin): void {
+  try {
+    const pending: unknown = sink?.emit(event, origin)
+    if (pending != null) void Promise.resolve(pending).catch(() => {})
+  } catch { /* Observers cannot roll back a committed mutation. */ }
+}
+
 const categories = {
   config_changed: "status_change", prompts_changed: "status_change", providers_changed: "status_change",
   default_model_changed: "status_change",
   tool_registered: "status_change", tool_unregistered: "status_change", session_loaded: "status_change", session_saved: "status_change",
-  session_model_changed: "status_change", session_error: "error", error: "error", stopped: "status_change", waiting_user_reply: "status_change",
+  session_model_changed: "status_change", notes_changed: "status_change", session_error: "error", error: "error", stopped: "status_change", waiting_user_reply: "status_change",
   waiting_approval: "status_change",
   model_capabilities: "status_change",
   context_ready: "think",

@@ -7,40 +7,19 @@ import { OpenAICompatibleAdapter } from "../src/model/openai-compatible.js"
 import { Smith } from "../src/smith.js"
 import type { AgentRuntime } from "../src/runtime/agent.js"
 import { validateAnswers, type Answer, type Ask } from "../src/tools/questions.js"
-import { STALE_APPROVAL, type Grant } from "../src/tools/registry.js"
 import { EventBus } from "../src/core/events.js"
 import { ChatSessionManager } from "../src/session/manager.js"
 import { MemorySessions } from "../src/session/store.js"
 import { MemoryStorage } from "../src/storage/storage.js"
+import { SessionNotes } from "../src/session/notes.js"
+import { PlanStore } from "../src/tools/plan.js"
+import { installTools, metric, noteSchema } from "./cli-tools.js"
 import { cliCommands } from "./cli-commands.js"
 import { openCliPresets } from "./cli-presets.js"
 
 function unwrap<T>(result: Result<T>): T {
   if (!result.ok) throw new Error(result.msg)
   return result.data
-}
-
-const metric = z.enum(["characters", "lines"])
-const statsSchema = z.object({ text: z.string(), metric })
-const noteSchema = z.object({ note: z.string().min(1) })
-
-function installTools(smith: Smith) {
-  const notes: string[] = []
-  unwrap(smith.registry.register("text_stats", "统计文本的 Unicode 码点数或行数", statsSchema,
-    async ({ text, metric }) => success(metric === "characters"
-      ? `字符数（Unicode 码点）：${Array.from(text).length}`
-      : `行数：${text ? text.split(/\r\n|\n|\r/).length : 0}`)))
-  unwrap(smith.registry.registerGuarded("append_note", "把统计结果保存为本次 CLI 运行的内存笔记", noteSchema, {
-    async prepare({ note }) {
-      return success({ preview: "将以下内容存入本次运行的笔记本：" + note, preconditionToken: String(notes.length) })
-    },
-    async executeApproved({ note }, expected) {
-      if (String(notes.length) !== expected) return failure("笔记本已更新", STALE_APPROVAL)
-      notes.push(note)
-      return success("已写入本次运行的笔记本，第 " + notes.length + " 条。")
-    }
-  }))
-  return new Map<string, Grant>([["text_stats", "resident"], ["append_note", { visibility: "resident", permission: "ask" }]])
 }
 
 /** A deterministic adapter drives the same public tool and approval paths as a remote model. */
@@ -156,7 +135,10 @@ async function main() {
   const sessions = new MemorySessions(events)
   const smith = new Smith({ currentModel: () => binding, events, sessions })
   const presets = openCliPresets(events)
-  const chats = new ChatSessionManager(new MemoryStorage(), sessions, presets.system)
+  const storage = new MemoryStorage()
+  const notes = new SessionNotes(storage, sessions.ownership, events)
+  const plans = new PlanStore(storage, sessions.ownership!)
+  const chats = new ChatSessionManager(storage, sessions, presets.system, [notes, plans], events)
   const input = createInterface({ input: process.stdin, output: process.stdout, crlfDelay: Infinity })
   const lines = input[Symbol.asyncIterator]()
   const controller = new AbortController()
@@ -176,10 +158,13 @@ async function main() {
   }
   try {
     const selected = unwrap(await presets.system.getDefault())
-    const systemPrompt = selected?.content ?? "你是 Smith CLI 助手。可以调用文本统计工具并把结果写入本次运行的笔记。"
+    const systemPrompt = selected?.content ?? "你是 Smith CLI 助手。需要回顾历史、保存笔记、规划任务或使用用户快捷提示词时，先检索可用工具。"
     const session = unwrap(await chats.create({ systemPrompt }))
     const runtime = smith.open({ sessionId: session.id, systemPrompt,
-      grants: installTools(smith), abortSignal: controller.signal })
+      grants: unwrap(installTools(smith, notes, plans, presets.user)), abortSignal: controller.signal })
+    events.subscribe(event => {
+      if (event.type === "tool_progress" && event.sessionId === session.id) console.log(event.detail)
+    })
     const commands = cliCommands(presets.system, presets.user, id => chats.applyPrompt(session.id, id), () => runtime.listTools())
     const readAnswer = async (prompt: string) => {
       const answer = await read(prompt)

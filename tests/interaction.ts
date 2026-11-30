@@ -58,7 +58,8 @@ const snapshot = (): Session => ({ prompt: "notes", history: [
 const recovery = new Smith({ currentModel: () => binding({ async generate() { return success({ role: "assistant", content: "ok" }) } }) })
 let writes = 0, checks = 0
 recovery.registry.register("write_note", "save a note", z.object({}), async () => { writes++; return success("written") })
-recovery.registry.registerOutcomeCheck("write_note", async (_args, operationId) => {
+recovery.registry.registerOutcomeCheck("write_note", async (_args, operationId, _signal, execution) => {
+  assert.equal(execution, undefined, "a legacy operation must not borrow a newer execution scope")
   assert.equal(operationId, "receipt-1"); checks++
   return success({ status: "completed", result: success("stored note") })
 })
@@ -136,7 +137,7 @@ guardedRecovery.registry.registerGuarded("write_note", "guarded write", z.object
 })
 const guarded = guardedRecovery.open({ ...options,
   grants: new Map([["write_note", { visibility: "resident", permission: "ask" }]]) })
-await guardedRecovery.sessions.save(options.sessionId, snapshot())
+await guardedRecovery.sessions.save(options.sessionId, { ...snapshot(), taskId: "original-execution" })
 assert.equal((await guarded.checkOperation("receipt-1")).data?.status, "unknown")
 const preview = (await guarded.retryOperation("receipt-1")).data
 assert.ok(preview?.status === "waiting_approval")
@@ -144,8 +145,14 @@ assert.ok((await guarded.deny(preview.pending.approvalId)).ok)
 assert.equal((await guarded.checkOperation("receipt-1")).data?.status, "unknown")
 const secondPreview = (await guarded.retryOperation("receipt-1")).data
 assert.ok(secondPreview?.status === "waiting_approval")
-guardedRecovery.registry.registerOutcomeCheck("write_note", async () =>
-  success({ status: "completed", result: success("original write confirmed") }))
+const retryState = (await guardedRecovery.sessions.load(options.sessionId)).data!
+assert.ok(retryState.taskId && retryState.taskId !== "original-execution")
+assert.equal(retryState.pendingOperations?.[0].executionId, "original-execution")
+guardedRecovery.registry.registerOutcomeCheck("write_note", async (_args, id, _signal, execution) => {
+  assert.equal(id, "receipt-1")
+  assert.deepEqual(execution, { sessionId: options.sessionId, executionId: "original-execution" })
+  return success({ status: "completed", result: success("original write confirmed") })
+})
 assert.equal((await guarded.checkOperation("receipt-1")).data?.status, "completed")
 assert.equal((await guarded.approve(secondPreview.pending.approvalId)).ok, false)
 assert.equal((await guardedRecovery.sessions.load(options.sessionId)).data?.approval, null)

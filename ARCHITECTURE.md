@@ -43,7 +43,7 @@ export function createSmith(
 }
 ```
 
-**当前 CLI 的实际装配**由 `ChatSessionManager` 新建会话 ID，`MemorySessions` 保存本次历史，SQLite 保存跨进程复用的提示词预设。运行时与预设管理器接入同一条 EventBus。CLI 根据执行结果展示回复、问题和审批，可选诊断日志默认关闭。示例注册了本地工具 `text_stats` 和 `append_note`，笔记保存在进程内的数组中。[CLI 宿主](examples/smith.ts) · [预设存储](examples/cli-presets.ts)
+**当前 CLI 的实际装配**由 `ChatSessionManager` 新建会话 ID，`MemorySessions` 保存对话，`SessionNotes` 和 `PlanStore` 使用进程内的 `MemoryStorage`，SQLite 保存跨进程复用的提示词预设。CLI 订阅当前会话的 `tool_progress` 并显示进度。离线统计示例的 `append_note` 与内核的 `save_note` 共用同一笔记本。诊断日志与多模型目录由需要它们的宿主装配。[CLI 宿主](examples/smith.ts) · [CLI 工具](examples/cli-tools.ts) · [预设存储](examples/cli-presets.ts)
 
 ### 配置、提示词预设和斜杠命令
 
@@ -110,6 +110,20 @@ CLI 按最近轮次向前取页，并为模型输出预留空间。当前轮的�
 旧版诊断日志在读取和导出时也会隐藏这些阶段的正文。已有数据库文件和备份可能仍含升级前写入的片段。宿主可用 `StoredLogs.retainPages(n)` 清理保留范围外的日志页，并按自身策略处理旧备份。
 
 ## 工具如何暴露、校验与审批
+
+内核为下列模块提供可选工具。宿主注册一组工具后，可以对组内每个工具分别授权。标记为 `discoverable` 时，模型先检索工具，再按需获取其参数定义。
+
+| 模块与注册入口 | 模型能做什么 | 范围 |
+| --- | --- | --- |
+| 会话 · `registerHistoryTools(registry, reader)` | `search_history` 按字面检索，`read_message` 按稳定 ID 分段读正文 | 当前会话中用户和助手的文本，含已裁出模型上下文的消息 |
+| 笔记 · `registerNoteTools(registry, notes)` | `save_note` 追加笔记，`list_notes` 翻页看标题，`read_note` 读取正文 | 当前会话，跨任务可读。保存支持逐次审批及按操作 ID 核实回执 |
+| 进度 · `registerStatusTool(registry)` | `report_status` 把一句进度说明交给本次调用的进度回调 | 运行时发布 `tool_progress` 并携带真实链路和调用 ID |
+| 日志 · `registerDiagnosticsTool(registry, logs)` | `read_diagnostics` 按级别分页，默认查错误 | 当前会话的时间、级别、已知阶段及工具结果码。原始日志由宿主管理 |
+| 模型 · `registerModelCatalogTool(registry, providers)` | `list_models` 分页查看已配置的 Provider 和模型名称 | 宿主提供的目录。凭据解析和切换模型走宿主 API |
+| 用户快捷提示词 · `registerPromptPresetTools(registry, prompts)` | `list_prompt_presets` 搜索名称与说明，`read_prompt_preset` 分段读取指定或默认预设 | 宿主显式授权的用户目录；系统预设另由宿主管理。返回的正文作为普通工具结果 |
+| 计划 · `registerPlanTool(registry, plans)` | `plan` 读取步骤并按版本更新 | 当前会话中的本次执行 |
+
+CLI 默认装配了会话、笔记、进度、用户快捷提示词和计划。用户快捷提示词使用当前用户跨会话共享的目录，子 Agent 只有获得相应工具授权后才能读取。其他宿主可把笔记接到自己的 `IStorage`，把同一 `SessionNotes` 实例加入 `ChatSessionManager` 的资源列表，删除会话时一起清理。[宿主接入示例](docs/创建与运行Agent.md#给-agent-开放会话历史与笔记)
 
 宿主用 `registry.list()/describe(name)` 查工具目录，每项带有 `source.kind`。系统内建是 `builtin`，宿主注册的实现是 `local`，MCP 工具是 `mcp` 并保留服务命名空间和原始工具名。来源用于展示和审计。授权由当前实例的 grants 单独决定。`runtime.listTools()` 供 UI 查看当前实例可发现的工具及已开启的内建能力。模型仍按需检索和展开。分页搜索返回 `items / hasMore / nextCursor`。[工具注册表](src/tools/registry.ts) · [MCP 注册](src/tools/mcp.ts)
 

@@ -18,7 +18,7 @@ export interface Session {
   consumedInputIds?: string[]
   operationId?: string
   pendingOperations?: { operationId: string; call: ToolCall; historyIndex: number;
-    retryCallId?: string; retryOperationId?: string }[]
+    executionId?: string; retryCallId?: string; retryOperationId?: string }[]
   origin?: EventOrigin
   prompt: string
   history: Message[]
@@ -37,12 +37,19 @@ export interface Session {
   rounds: number
   active: boolean
 }
+export interface HistoryPage {
+  history: Session["history"]
+  messageIds: string[]
+  historyOffset: number
+}
 export interface SessionStore {
   readonly inbox?: Pick<SessionInbox, "read" | "append" | "acknowledge" | "finish" | "interrupt" | "removeSession">
   readonly ownership?: SessionOwnership
   load(id: string, origin?: EventOrigin): Promise<Result<Session | null>>
   save(id: string, session: Session): Promise<Result<void>>
   loadRecent?(id: string, origin?: EventOrigin): Promise<Result<Session | null>>
+  /** Read the page ending at beforeOffset from this loadRecent snapshot without growing or moving its history. */
+  readPreviousHistoryPage?(id: string, snapshot: Session, beforeOffset: number): Promise<Result<HistoryPage>>
   /** Prepend up to this many immutable pages. Infinity loads all earlier messages. */
   prependHistory?(id: string, state: Session, pages?: number): Promise<Result<void>>
   /** Checkpoint metadata and appended messages. Use full load/save to edit older messages. */
@@ -77,6 +84,9 @@ export class StoredSessions implements SessionStore {
     return result
   }
   loadRecent(id: string, origin?: EventOrigin) { return this.load(id, origin, true) }
+  readPreviousHistoryPage(id: string, snapshot: Session, beforeOffset: number) {
+    return this.access(id, () => this.pages.previous(id, snapshot, beforeOffset))
+  }
   prependHistory(id: string, state: Session, pages = 1) { return this.access(id, () => this.pages.prepend(id, state, pages)) }
   archivedCallIds(state: Session) { return this.pages.archivedCallIds(state) }
   async saveRecent(id: string, state: Session) {

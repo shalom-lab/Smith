@@ -133,9 +133,9 @@ export async function registerMcpTools(registry: ToolRegistry, namespace: string
           capabilities: client.capabilities?.(tool.name) ?? ["network"],
           guard: prepare && commit && {
             revision: hostGuard?.revision,
-            async prepare(input, signal) {
+            async prepare(input, signal, execution) {
               const args = parseArgs(input)
-              return args.ok ? prepare(args.data, signal) : args
+              return args.ok ? prepare(args.data, signal, execution) : args
             },
             async executeApproved(input, token, signal, progress, context) {
               const args = parseArgs(input)

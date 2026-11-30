@@ -2,11 +2,12 @@ import { z } from "zod"
 import { Catalog } from "../config/catalog.js"
 import type { PromptManager } from "../config/prompts.js"
 import type { ProviderSelection } from "../config/providers.js"
-import type { EventSink } from "../core/events.js"
+import { emitSafely, type EventSink } from "../core/events.js"
 import { failure, success, type Result } from "../core/result.js"
 import type { Message } from "../model/adapter.js"
 import { toJsonValue, type IStorage } from "../storage/storage.js"
 import { storedMessageSchema } from "./codec.js"
+import { loadIndexedHistory } from "./history-reader.js"
 import type { Session, SessionStore } from "./store.js"
 
 const metaSchema = z.object({
@@ -173,10 +174,7 @@ export class ChatSessionManager {
       changed = true
       return success(undefined)
     }, () => {
-      if (changed) {
-        try { this.events?.emit({ type: "session_model_changed", sessionId: id, detail: "会话模型已更新" }) }
-        catch { /* A host observer cannot undo a committed selection. */ }
-      }
+      if (changed) emitSafely(this.events, { type: "session_model_changed", sessionId: id, detail: "会话模型已更新" })
     })
   }
 
@@ -240,31 +238,10 @@ export class ChatSessionManager {
   }
 
   async getHistory(id: string): Promise<Result<StoredMessage[]>> {
-    const loaded = await this.sessions.load(id)
+    const loaded = await loadIndexedHistory(this.sessions, id, "full")
     if (!loaded.ok) return loaded
-    if (!loaded.data) return failure("会话不存在")
-    const indexed = (state: Session): Result<StoredMessage[]> => {
-      if (state.messageIds?.length !== state.history.length || new Set(state.messageIds).size !== state.history.length)
-        return failure("会话消息标识与历史不一致")
-      const ids = state.messageIds
-      return success(state.history.map((row, index) => ({ ...row, id: ids[index] })))
-    }
-    if (loaded.data.messageIds?.length === loaded.data.history.length) return indexed(loaded.data)
-    const owner = this.sessions.ownership
-    if (!owner) return failure("旧会话分配消息标识时需要共享锁")
-    return owner.runExclusive(id, async () => {
-      const latest = await this.sessions.load(id)
-      if (!latest.ok) return latest
-      if (!latest.data) return failure("会话不存在")
-      if (latest.data.messageIds?.length !== latest.data.history.length) {
-        const ids = [...(latest.data.messageIds ?? [])]
-        while (ids.length < latest.data.history.length) ids.push(crypto.randomUUID())
-        latest.data.messageIds = ids
-        const saved = await this.sessions.save(id, latest.data)
-        if (!saved.ok) return saved
-      }
-      return indexed(latest.data)
-    })
+    const { history, messageIds } = loaded.data
+    return success(history.map((row, index) => ({ ...row, id: messageIds[index] })))
   }
 
   addMessage(id: string, message: Message) { return this.addMessages(id, [message]) }
