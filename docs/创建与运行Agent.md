@@ -115,6 +115,8 @@ const grants = new Map<string, Grant>([
 const editor = smith.open({ sessionId: "chat-001", systemPrompt: "你是项目助手。", grants })
 ```
 
+需要刷新后继续审批的宿主，可在注册文件或笔记工具时传入第三个参数 `{ approvalScope }`。标识须绑定实际数据库及工作区，更换目标时随之更改。内核还会核对工具修订、会话、执行、内容和文件版本。省略时，重建注册表后将重新预览。
+
 | 宿主 | 注入给 `registerFileTools` 的实现 |
 | --- | --- |
 | CLI / Node | 从 `smith-agent-harness/workspace/node` 导入 `NodeWorkspaceFiles`，传入 `new NodeWorkspaceFiles(projectRoot)`。CLI 中对应 `npm run smith -- --workspace .` |

@@ -49,6 +49,16 @@ export interface ToolPreview {
   preview: string
   preconditionToken: string
 }
+/** The host attests that this resource binding survives restart. Change it when the destination changes. */
+export interface ApprovalBinding { readonly approvalScope: string }
+
+export function boundGuardRevision(release: string, binding?: ApprovalBinding): string | undefined {
+  if (!binding) return undefined
+  if (typeof binding.approvalScope !== "string" || !binding.approvalScope.trim())
+    throw new Error("持久审批需要稳定的目标标识")
+  return JSON.stringify([release, binding.approvalScope])
+}
+
 export interface GuardedTool<A, R> {
   /** Host-controlled release identifier. Change it whenever approval semantics or destination change. */
   readonly revision?: string

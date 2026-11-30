@@ -1,7 +1,7 @@
 import { failure, success, type Result } from "../core/result.js"
 import { noteInputSchema, noteLookupSchema, notePageSchema, type SessionNoteInput,
   type SessionNoteSummary, type SessionNotes } from "../session/notes.js"
-import { STALE_APPROVAL, type ExecutionScope, type GuardedTool, type OperationOutcome, type ToolRegistry } from "./registry.js"
+import { boundGuardRevision, STALE_APPROVAL, type ApprovalBinding, type ExecutionScope, type GuardedTool, type OperationOutcome, type ToolRegistry } from "./registry.js"
 
 const missingScope = () => failure("笔记工具需要当前会话和执行标识")
 const bound = (scope?: ExecutionScope): scope is ExecutionScope => Boolean(scope?.sessionId && scope.executionId)
@@ -47,11 +47,11 @@ export function createSaveNoteGuard(notes: SessionNotes): NoteGuard {
 }
 
 /** The host grants each tool independently, and the execution supplies the conversation boundary. */
-export function registerNoteTools(registry: ToolRegistry, notes: SessionNotes): Result<void> {
+export function registerNoteTools(registry: ToolRegistry, notes: SessionNotes, binding?: ApprovalBinding): Result<void> {
   return registry.registerBuiltinGroup(group => {
     const guard = createSaveNoteGuard(notes)
     const save = group.registerGuarded("save_note", "保存当前会话的笔记。Append a titled note and return its ID and sequence.",
-      noteInputSchema, guard)
+      noteInputSchema, { ...guard, revision: boundGuardRevision("smith.save_note/1", binding) })
     if (!save.ok) return save
     const receipt = group.registerOutcomeCheck("save_note", guard.checkOutcome)
     if (!receipt.ok) return receipt

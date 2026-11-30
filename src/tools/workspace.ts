@@ -3,7 +3,7 @@ import { waitWithSignal } from "../core/abort.js"
 import { failure, success, type Result } from "../core/result.js"
 import { splitsCharacter } from "../core/text.js"
 import { validateWorkspacePath, validateWorkspaceText, type WorkspaceFiles, type WorkspaceText } from "../workspace/files.js"
-import { STALE_APPROVAL, type ToolRegistry } from "./registry.js"
+import { boundGuardRevision, STALE_APPROVAL, type ApprovalBinding, type ToolRegistry } from "./registry.js"
 
 const pathSchema = z.string().min(1).describe("Path relative to the host workspace. Use / between components.")
   .transform((path, ctx) => {
@@ -67,7 +67,7 @@ async function targetToken(input: WriteInput, revision: string | null) {
 }
 
 /** The injected adapter owns the workspace root. File access is granted separately to each agent. */
-export function registerFileTools(registry: ToolRegistry, files: WorkspaceFiles): Result<void> {
+export function registerFileTools(registry: ToolRegistry, files: WorkspaceFiles, binding?: ApprovalBinding): Result<void> {
   return registry.registerBuiltinGroup(group => {
     const read = group.register("read_file", "分段读取工作区文本文件。Read text, then continue with nextOffset and revision.",
       readInput, async ({ path, offset, length, revision }, signal) => {
@@ -84,6 +84,7 @@ export function registerFileTools(registry: ToolRegistry, files: WorkspaceFiles)
     if (!read.ok) return read
     return group.registerGuarded("write_file", "新建或替换工作区文本文件。Write complete file text; use expectedRevision for edits.",
       writeInput, {
+        revision: boundGuardRevision("smith.write_file/1", binding),
         async prepare(input, signal) {
           const file = await waitWithSignal(signal, () => files.readText(input.path, signal))
           if (!file.ok && file.code !== 404) return file

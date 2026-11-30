@@ -76,6 +76,24 @@ test("a file approval covers the full payload, relative path, execution and prev
   assert.equal(value(await files.readText(path, signal)).text, "another writer")
 })
 
+test("reopening can approve the original preview only for the same host-attested workspace", async () => {
+  const files = openFiles()
+  const grants = new Map<string, Grant>([["write_file", ask]])
+  function reopen(approvalScope?: string) {
+    const registry = new ToolRegistry()
+    value(registerFileTools(registry, files, approvalScope === undefined ? undefined : { approvalScope }))
+    return registry.scope(grants)
+  }
+  const input = { path, text: "approved" }
+  const { preconditionToken } = value(await reopen("workspace-A").prepare("write_file", input, [], signal, undefined, execution))
+  const approve = (scope?: string) => reopen(scope).executeApproved("write_file", input, preconditionToken, [], signal,
+    undefined, undefined, execution)
+  assert.equal((await approve("workspace-B")).code, 409)
+  assert.equal((await approve()).code, 409)
+  value(await approve("workspace-A"))
+  assert.equal((await approve("workspace-A")).code, 409)
+})
+
 test("registration conflicts roll back and non-missing read failures never become create previews", async () => {
   const registry = new ToolRegistry()
   value(registry.register("write_file", "host tool", z.object({}), async () => success(null)))
