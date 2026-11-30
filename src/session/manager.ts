@@ -1,6 +1,8 @@
 import { z } from "zod"
 import { Catalog } from "../config/catalog.js"
 import type { PromptManager } from "../config/prompts.js"
+import type { ProviderSelection } from "../config/providers.js"
+import type { EventSink } from "../core/events.js"
 import { failure, success, type Result } from "../core/result.js"
 import type { Message } from "../model/adapter.js"
 import { toJsonValue, type IStorage } from "../storage/storage.js"
@@ -48,7 +50,7 @@ export class ChatSessionManager {
   private readonly directory: Catalog<SessionMeta[]>
   constructor(metadata: IStorage, private readonly sessions: ManagedStore,
     private readonly prompts?: Pick<PromptManager, "get" | "getDefault"> & Partial<Pick<PromptManager, "kind">>,
-    private readonly resources: readonly SessionResource[] = []) {
+    private readonly resources: readonly SessionResource[] = [], private readonly events?: EventSink) {
     this.directory = new Catalog(metadata, "smith:session-directory", z.array(metaSchema), () => [], sessions.ownership)
   }
 
@@ -127,6 +129,55 @@ export class ChatSessionManager {
     const state = await this.readRecent(id)
     if (!state.ok) return state
     return success(state.data ? { ...entry, updatedAt: Math.max(entry.updatedAt, state.data.updatedAt ?? 0) } : null)
+  }
+
+  /** Read the selection without loading conversation history. Older directories can contain partial pairs. */
+  async getModel(id: string): Promise<Result<ProviderSelection | null>> {
+    const entries = await this.directory.read()
+    if (!entries.ok) return entries
+    const item = entries.data.find(entry => entry.id === id)
+    const providerId = item?.providerId?.trim()
+    const modelName = item?.modelName?.trim()
+    return success(providerId && modelName ? { providerId, modelName } : null)
+  }
+
+  setModel(id: string, providerId: string, modelName: string): Promise<Result<void>>
+  setModel(id: string, selection: null): Promise<Result<void>>
+  async setModel(id: string, providerId: string | null, modelName?: string): Promise<Result<void>> {
+    if (typeof id !== "string" || !id.trim()) return failure("会话标识不能为空")
+    let selection: ProviderSelection | null = null
+    if (providerId === null && modelName !== undefined) return failure("清除模型时仅传入 null")
+    if (providerId !== null) {
+      if (typeof providerId !== "string" || !providerId.trim() || typeof modelName !== "string" || !modelName.trim())
+        return failure("请选择有效的 Provider 和模型")
+      selection = { providerId: providerId.trim(), modelName: modelName.trim() }
+    }
+
+    // A failed deletion may have left a directory entry for a missing snapshot.
+    const state = await this.readRecent(id)
+    if (!state.ok) return state
+    if (!state.data) return failure("会话不存在")
+    let changed = false
+    return this.directory.edit(items => {
+      const item = items.find(entry => entry.id === id)
+      if (!item) return failure("会话不存在")
+      if (item.providerId === selection?.providerId && item.modelName === selection?.modelName) return success(undefined)
+      if (selection) {
+        item.providerId = selection.providerId
+        item.modelName = selection.modelName
+      } else {
+        delete item.providerId
+        delete item.modelName
+      }
+      item.updatedAt = Date.now()
+      changed = true
+      return success(undefined)
+    }, () => {
+      if (changed) {
+        try { this.events?.emit({ type: "session_model_changed", sessionId: id, detail: "会话模型已更新" }) }
+        catch { /* A host observer cannot undo a committed selection. */ }
+      }
+    })
   }
 
   async rename(id: string, title: string): Promise<Result<void>> {

@@ -45,7 +45,8 @@ if (result.data.status === "done") console.log(result.data.text)
 
 | 参数 | 用途和默认行为 |
 | --- | --- |
-| **`currentModel`** | 每次请求模型前调用，返回 `ModelBinding`。`model` 指定 `providerId`、`modelName` 和可选的 `temperature`、`topP`、`maxTokens`；`adapter`、`supportsTools` 和 `budget` 分别提供调用实现、工具支持情况和上下文预算。 |
+| **`currentModel`** | 提供默认的 `ModelBinding`。`model` 指定 `providerId`、`modelName` 和可选采样参数，`adapter`、`supportsTools`、`budget` 指定调用实现、工具支持情况和上下文预算。 |
+| `sessionModels` | 可选。通过 `directory` 读取每段聊天保存的模型选择，通过 `resolve` 把该选择变成可调用的模型绑定。 |
 | `sessions` | 会话仓库，默认是 `MemorySessions`。要跨重启续聊，把 IndexedDB 或 SQLite 驱动交给 `StoredSessions`，再将这个仓库传给 Smith。 |
 | `registry` | 工具注册表。省略时 Smith 创建一个，可通过 `smith.registry` 注册工具。每个 Agent 的使用权限由下面的 `grants` 指定。 |
 | `events` | 共享事件总线。省略时 Smith 创建一个，CLI 和 Web UI 都可以通过 `smith.events` 订阅。 |
@@ -80,5 +81,37 @@ if (result.data.status === "done") console.log(result.data.text)
 | `waiting_approval` | 展示 `pending.preview`，按用户选择调用 `agent.approve(pending.approvalId)` 或 `agent.deny(pending.approvalId)`。 |
 
 表中的 `pending` 是相应分支的 `result.data.pending`。恢复执行后，继续按同样的状态处理下一次结果。[运行时接口](../src/runtime/agent.ts)
+
+刷新页面或重新打开应用时，先用 `chats.getHistory(id)` 还原消息，再用 `getSessionStatus(smith.sessions, id)` 读取当前检查点。这两次读取各自返回读取时的状态。若状态为 `waiting_user_reply` 或 `waiting_approval`，用返回的 ID 接着处理。`unfinished` 表示上次保存时执行尚未结束，另一个标签页可能仍在处理。`idle` 表示当前没有活跃任务，会话不存在时返回 `success(null)`。对中断后待核实的操作，可凭 `unresolvedOperations` 中的 `operationId` 调用 `agent.checkOperation(id)`。[状态接口](../src/session/status.ts)
+
+## 在同一段聊天里切模型
+
+让 `ChatSessionManager` 和 `Smith` 使用同一个会话仓库。下面假设宿主已有 `sessions`、`metadataStorage`、`events` 和可用的 `ModelBinding[]` 列表 `bindings`，其中包含所选模型。
+
+```ts
+const chats = new ChatSessionManager(metadataStorage, sessions, undefined, [], events)
+const smith = new Smith({
+  sessions,
+  events,
+  currentModel: () => bindings[0],
+  sessionModels: {
+    directory: chats,
+    resolve({ providerId, modelName }) {
+      const selected = bindings.find(b => b.model.providerId === providerId && b.model.modelName === modelName)
+      return selected ? success(selected) : failure("所选模型不可用")
+    },
+  },
+})
+
+// 用户在当前聊天选择了另一个模型。chatId 是 chats.create() 返回的会话 ID。
+const changed = await chats.setModel(chatId, providerId, modelName)
+if (!changed.ok) throw new Error(changed.msg)
+```
+
+每次模型请求开始前，内核会重新读取该聊天的选择。进行中的回复由原模型完成，下次请求使用所选模型、适配器、工具能力和上下文预算。显式选择的模型无法解析时会返回失败，宿主可提示用户重新选择。若宿主需要异步装配适配器，可以在 `resolve(selection, signal)` 中调用 `providers.connect(selection.providerId, createBinding, signal)`。
+
+`chats.getModel(chatId)` 用于还原选择器。`chats.setModel(chatId, null)` 清除该聊天的覆盖，下一次请求跟随宿主默认模型。持久化会话和目录后，重启仍保留各聊天的选择。需要固定绑定的角色可以在 `smith.open` 时显式传入 `currentModel`，它优先于目录选择。[会话管理](../src/session/manager.ts) · [跨标签页恢复与切换示例](../tests/fixtures/browser-storage.html)
+
+## 创建子 Agent
 
 子 Agent 也通过 `smith.open(...)` 创建。编排器会沿用宿主的会话仓库和事件总线，分配新的 `sessionId` 和 `subTraceId`，并传入该角色的提示词、工具授权与模型请求上限。[子 Agent 的实际创建代码](../src/orchestration/orchestrator.ts)

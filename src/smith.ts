@@ -4,9 +4,19 @@ import { AgentRuntime, type RuntimeOptions } from "./runtime/agent.js"
 import { MemorySessions, type SessionStore } from "./session/store.js"
 import { ToolRegistry, type Grant } from "./tools/registry.js"
 import { attachLogger, type Logger } from "./logging/logger.js"
+import { failure, success, type Result } from "./core/result.js"
+import type { ChatSessionManager } from "./session/manager.js"
+import type { ProviderSelection } from "./config/providers.js"
+
+/** Host-owned adapters for the model IDs kept by a session directory. */
+export interface SessionModels {
+  directory: Pick<ChatSessionManager, "getModel">
+  resolve(selection: ProviderSelection, signal: AbortSignal): Result<ModelBinding> | Promise<Result<ModelBinding>>
+}
 
 export interface SmithOptions {
   currentModel(): ModelBinding
+  sessionModels?: SessionModels
   sessions?: SessionStore
   events?: EventBus
   registry?: ToolRegistry
@@ -46,8 +56,22 @@ export class Smith {
   }
 
   open({ grants = new Map(), currentModel, maxModelRequests = 16, allowNetwork, allowDelete, ...session }: SmithSessionOptions) {
-    return new AgentRuntime({ ...session, maxModelRequests, sessions: this.sessions, events: this.events,
-      currentModel: currentModel ?? this.options.currentModel, tools: this.registry.scope(grants, { allowNetwork, allowDelete }) })
+    const runtime = { ...session, maxModelRequests, sessions: this.sessions, events: this.events,
+      tools: this.registry.scope(grants, { allowNetwork, allowDelete }) }
+    const models = this.options.sessionModels
+    if (!models || currentModel) return new AgentRuntime({ ...runtime, currentModel: currentModel ?? this.options.currentModel })
+    return new AgentRuntime({ ...runtime, resolveModel: async signal => {
+      const selected = await models.directory.getModel(session.sessionId)
+      signal.throwIfAborted()
+      if (!selected.ok) return selected
+      if (!selected.data) return success(this.model())
+      const { providerId, modelName } = selected.data
+      const binding = await models.resolve({ providerId, modelName }, signal)
+      if (!binding.ok) return binding
+      if (binding.data.model.providerId !== providerId || binding.data.model.modelName !== modelName)
+        return failure("模型绑定与当前会话选择不一致")
+      return binding
+    } })
   }
 
   model() { return this.options.currentModel() }

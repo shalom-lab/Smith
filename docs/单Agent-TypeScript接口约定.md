@@ -41,7 +41,7 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 - `new PromptManager(storage, owner?, events?, kind?)` 的 `kind` 默认为 `"system"`。另建 `"user"` 实例可管理快捷输入。两类目录共享 `create/update/delete/list/get/setDefault/getDefault` 接口，各有存储键和默认项。删除默认项后 `getDefault()` 返回空值，直到宿主再指定默认项。[预设目录](../src/config/prompts.ts)
 - `ProviderManager.test(config, signal)` 将同一个有效信号传给 `CredentialResolver(ref, providerId, signal?)` 和 `ConnectionProbe(info, apiKey, signal)`。配置 `timeoutMs` 后，读凭据和探测共用这段时间。旧的双参数凭据解析器仍可直接注入。取消或超时会立即结束等待，迟到的凭据无法触发探测。`saveAfterTest` 只在测连成功后提交。持久化记录可保存不透明的 `credentialRef`。UI 获取的 `ProviderInfo` 带 `hasCredential`。宿主通过 `connect` 组装 Adapter。默认 Provider、模型可通过 `setDefault/getDefault` 管理。
 - `LLMAdapter.generate(request, signal, onTextDelta?)` 返回 `Promise<Result<Reply>>`。Runtime 校验所有适配器返回的 Result 和 assistant 回复，再加入正式历史。assistant 的 `calls` 含 `id/name/args`，tool 用 `callId` 回填 Result。有截断标记的回复禁止发起工具。兼容服务适配器把同一取消信号传给 `getApiKey(signal)` 和请求，`timeoutMs` 包括等待凭据的时间。[回复校验](../src/model/reply.ts)
-- `currentModel()` 每次请求返回一份完整 `ModelBinding`，包括 `model`、`adapter`、`supportsTools` 和 `budget`。会话中切换模型从下一次请求生效。
+- `currentModel()` 提供完整 `ModelBinding`，包括 `model`、`adapter`、`supportsTools` 和 `budget`。配置 `SmithOptions.sessionModels` 后，每次请求从会话目录读取所选标识，再通过 `resolve(selection, signal)` 获取绑定。未指定会话模型时使用宿主默认值。已经选择的模型无法解析或返回的标识不匹配时，本次请求失败。`open({currentModel})` 可为角色显式固定绑定。[模型选择用法](创建与运行Agent.md#在同一段聊天里切模型)
 - `buildContext` 使用绑定的 `budget.count(request)` 计算系统指令、消息和当前工具定义占用的窗口。当前任务的原始输入、steer 补充和必要的最近工具交换超限时返回错误。可通过 `createSummarizingContextBuilder(summarize)` 总结已经裁去的完整旧轮次，摘要也须满足本次请求预算；两种策略都保留正式历史。[Provider](../src/config/providers.ts) · [模型接口](../src/model/adapter.ts) · [上下文](../src/model/context.ts) · [摘要策略](../src/model/summary.ts)
 
 ## 正式会话与消息
@@ -50,7 +50,9 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 
 当预算计数器保证插入消息后计数单调不减时，宿主可声明 `Budget.monotonic: true`。默认上下文构建器据此在确定窗口后结束读取。未声明该性质的计数器保留全量选取语义；宿主注入的 `ContextBuilder`（包括摘要器）获得完整历史的独立副本。[预算与分页选取](../src/model/context.ts)
 
-`ChatSessionManager(metadataStorage, sessions, prompts?, resources?)` 管理目录，`StoredSessions` 校验并保存运行快照。新建会话时将系统模板文本复制入 `Session.prompt`。修改模板只影响后续创建或显式 `applyPrompt(sessionId, templateId)` 的会话。编辑要求会话空闲。宿主可以把 `PlanStore` 等 `SessionResource` 加入 `resources`，会话删除时在共享锁内先清理关联数据。[会话管理](../src/session/manager.ts)
+`ChatSessionManager(metadataStorage, sessions, prompts?, resources?, events?)` 管理目录，`StoredSessions` 校验并保存运行快照。新建会话时将系统模板文本复制入 `Session.prompt`。修改模板只影响后续创建或显式 `applyPrompt(sessionId, templateId)` 的会话。修改提示词或编辑消息要求会话空闲。宿主可以把 `PlanStore` 等 `SessionResource` 加入 `resources`，会话删除时在共享锁内先清理关联数据。[会话管理](../src/session/manager.ts)
+
+`setModel(id, providerId, modelName)` 在目录中保存当前聊天的模型覆盖，`setModel(id, null)` 清除覆盖，两者均可在执行期间使用。`getModel(id)` 返回 `Result<ProviderSelection | null>`。目录中缺少完整选择时返回 `null`。实际变更成功后，经注入的事件总线发出带 `sessionId` 的 `session_model_changed`。`getSessionStatus(sessions, id)` 只读最新检查点并返回待办或执行状态，供宿主重建交互界面。[状态接口](../src/session/status.ts)
 
 `getHistory` 返回带稳定 ID 的正式消息，旧数据在共享锁内补齐 ID。`addMessage/addMessages/deleteMessage/clearMessages` 操作同一份正式历史。删除一条工具结果会同时删除对应的 assistant 调用批次和结果，保留其他回合的有效配对。应用可将相同方法接到界面、快捷指令或受限工具上。[会话管理](../src/session/manager.ts)
 

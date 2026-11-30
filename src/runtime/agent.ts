@@ -41,8 +41,9 @@ interface CommonOptions {
   events?: EventSink
 }
 export type RuntimeOptions = CommonOptions & (
-  | { currentModel(): ModelBinding; model?: never; budget?: never }
-  | { currentModel?: undefined; model: LLMAdapter; budget: Budget }
+  | { currentModel(): ModelBinding; resolveModel?: never; model?: never; budget?: never }
+  | { resolveModel(signal: AbortSignal): Promise<Result<ModelBinding>>; currentModel?: never; model?: never; budget?: never }
+  | { currentModel?: undefined; resolveModel?: never; model: LLMAdapter; budget: Budget }
 )
 export type Outcome = { status: "done"; text: string }
   | { status: "waiting_user_reply"; pending: Pending }
@@ -638,7 +639,15 @@ export class AgentRuntime {
       if (!saved.ok) return saved
       if (state.rounds >= maxModelRequests) return failure("达到配置的模型请求上限")
       const visible = [...this.builtins(), ...tools.visible(state.expanded)]
-      const selection = this.options.currentModel ? this.options.currentModel() : this.options.budget
+      const options = this.options
+      let selection: ModelBinding | Budget
+      if (options.resolveModel) {
+        const bound = await waitWithSignal(signal, () => options.resolveModel(signal))
+        if (!bound.ok) return bound
+        selection = bound.data
+      } else {
+        selection = options.currentModel ? options.currentModel() : options.budget
+      }
       const supportsTools = !("supportsTools" in selection) || selection.supportsTools
       if (!supportsTools) {
         this.event("model_capabilities", "当前模型支持对话，工具调用不可用")

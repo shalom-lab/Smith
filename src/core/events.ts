@@ -2,7 +2,7 @@ export type AgentEvent =
   | { type: "tool_registered" | "tool_unregistered"; detail: string }
   | { type: "config_changed" | "prompts_changed" | "providers_changed" | "default_model_changed"; detail: string }
   | { sessionId: string; type: "context_ready" | "waiting_user_reply" | "waiting_approval" | "done" | "model_capabilities" | "model_start" | "model_delta" | "model_end" | "error" | "stopped"; detail: string }
-  | { sessionId: string; type: "session_loaded" | "session_saved" | "session_error"; detail: string }
+  | { sessionId: string; type: "session_loaded" | "session_saved" | "session_error" | "session_model_changed"; detail: string }
   | { sessionId: string; type: "tool_call" | "tool_progress"; callId: string; detail: string }
   | { sessionId: string; type: "tool_result"; callId: string; detail: string; code: number }
 export interface EventOrigin { agentId: string; traceId: string; subTraceId?: string }
@@ -20,7 +20,7 @@ const categories = {
   config_changed: "status_change", prompts_changed: "status_change", providers_changed: "status_change",
   default_model_changed: "status_change",
   tool_registered: "status_change", tool_unregistered: "status_change", session_loaded: "status_change", session_saved: "status_change",
-  session_error: "error", error: "error", stopped: "status_change", waiting_user_reply: "status_change",
+  session_model_changed: "status_change", session_error: "error", error: "error", stopped: "status_change", waiting_user_reply: "status_change",
   waiting_approval: "status_change",
   model_capabilities: "status_change",
   context_ready: "think",

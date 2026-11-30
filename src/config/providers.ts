@@ -80,11 +80,16 @@ export class ProviderManager {
 
   /** Host-only adapter construction. UI code only needs get/list. */
   async connect<T>(id: string,
-    create: (config: ProviderInfo, apiKey?: string) => Promise<Result<T>>): Promise<Result<T>> {
-    const state = await this.catalog.read()
-    if (!state.ok) return state
-    const item = state.data.providers.find(row => row.id === id)
-    return item ? this.withCredentials(item, create) : failure("Provider 不存在")
+    create: (config: ProviderInfo, apiKey?: string) => Promise<Result<T>>,
+    signal = new AbortController().signal): Promise<Result<T>> {
+    try {
+      const state = await waitWithSignal(signal, () => this.catalog.read())
+      if (!state.ok) return state
+      const item = state.data.providers.find(row => row.id === id)
+      if (!item) return failure("Provider 不存在")
+      const result = await this.withCredentials(item, create, signal)
+      return signal.aborted ? failure("Provider 连接已取消") : result
+    } catch { return failure(signal.aborted ? "Provider 连接已取消" : "Provider 连接失败") }
   }
 
   async test(config: ProviderInput, signal: AbortSignal): Promise<Result<void>> {

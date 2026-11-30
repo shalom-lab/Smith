@@ -62,7 +62,7 @@ Provider 测连与持久化分两步进行。保存前会再次核对同一个 P
 
 以离线演示中输入 `Smith` 为例，一次任务会依次经历选择统计方式、执行统计、批准写笔记和返回结果。用户在中途回答问题时，仍在同一次任务中。[可运行的 CLI 场景](tests/cli-chat.ts)
 
-1. 宿主调用 `runtime.run(text)`。运行时读取会话，创建 `taskId`，保存用户输入。每次请求模型前，从 `currentModel()` 取得当前绑定，按模型预算组装历史、系统指令和本次可见的工具。默认每次任务最多请求模型 16 次，宿主可用 `maxModelRequests` 调整。[上下文构建](src/model/context.ts) · [模型接口](src/model/adapter.ts)
+1. 宿主调用 `runtime.run(text)`。运行时读取会话，创建 `taskId`，保存用户输入。每次请求模型前，Smith 解析本次模型绑定，按其预算组装历史、系统指令和可见工具。接入 `sessionModels` 的宿主通过 `ChatSessionManager.setModel` 保存单个聊天的模型选择，新建控制器或换标签页后仍可读取。默认每次任务最多请求模型 16 次，宿主可用 `maxModelRequests` 调整。[切换模型](docs/创建与运行Agent.md#在同一段聊天里切模型) · [上下文构建](src/model/context.ts)
 2. 模型可以给出最终文本，也可以返回工具调用。运行时按 `callId` 把工具结果写回对话，再请求模型。`ask_user` 能发起文本、单选、多选问题，选择题可以允许自填。等待问题或审批前先保存待办。[提问与答案校验](src/tools/questions.ts) · [问答恢复测试](tests/scenario.ts)
 3. 宿主先检查外层 `Result.ok`。失败时读取 `msg`，成功时按 `data.status` 处理下表。若用持久化驱动，重启后可以读取待办，用原 ID 恢复。[会话快照](src/session/store.ts) · [审批测试](tests/approval.ts)
 

@@ -3,7 +3,7 @@
 <title>Smith browser persistence test</title>
 <script type="importmap">{"imports":{"zod":"/node_modules/zod/index.js"}}</script>
 <script type="module">
-  import { BrowserOwnership, IndexedDBStorage, Smith, StoredSessions, success } from "/dist/src/index.js"
+  import { BrowserOwnership, ChatSessionManager, IndexedDBStorage, Smith, StoredSessions, getSessionStatus, success } from "/dist/src/index.js"
 
   const value = result => {
     if (!result.ok) throw Error(result.msg)
@@ -11,49 +11,57 @@
   }
 
   try {
-    const peer = location.search === "?peer"
+    const resumeId = new URLSearchParams(location.search).get("resume")
     const storage = value(await IndexedDBStorage.open({ name: "smith-browser-test" }))
     const owner = new BrowserOwnership("smith-browser-test")
     const sessions = new StoredSessions(storage, undefined, owner)
+    const chats = new ChatSessionManager(storage, sessions)
+    const id = resumeId ?? value(await chats.create({ systemPrompt: "test" })).id
     const channel = new BroadcastChannel("smith-browser-test")
-    const runtime = new Smith({ sessions, currentModel: () => ({
-      model: { providerId: "fixture", modelName: "test" }, supportsTools: true,
+    const binding = modelName => ({
+      model: { providerId: "fixture", modelName }, supportsTools: true,
       budget: { window: 16000, reserve: 128, monotonic: true, count: r => JSON.stringify(r).length },
       adapter: { async generate() {
-        return success(peer ? { role: "assistant", content: "finished" } : {
+        return success(modelName === "second" ? { role: "assistant", content: "finished" } : {
           role: "assistant", content: "", calls: [{ id: "q", name: "ask_user",
             args: { questions: [{ kind: "text", id: "message", prompt: "Continue?" }] } }]
         })
       } }
-    }) }).open({ sessionId: "conversation", systemPrompt: "test" })
+    })
+    const runtime = new Smith({ sessions, currentModel: () => binding("first"),
+      sessionModels: { directory: chats, resolve: selected => success(binding(selected.modelName)) }
+    }).open({ sessionId: id, systemPrompt: "test" })
 
-    if (!peer) {
+    if (!resumeId) {
       const history = Array.from({ length: 96 }, (_, i) => [
         { role: "user", content: "question " + i }, { role: "assistant", content: "x".repeat(160) }
       ]).flat()
-      value(await sessions.save("conversation", { prompt: "test", history, expanded: [],
+      value(await sessions.save(id, { prompt: "test", history, expanded: [],
         remaining: [], pending: null, active: false, rounds: 0 }))
       for (const key of ["p\uffff", "p\uffffx", "q", "\uffff"]) value(await storage.set(key, 1))
       if (value(await storage.keys("p\uffff")).join() !== "p\uffff,p\uffffx" ||
         value(await storage.keys("\uffff")).length !== 1) throw Error("IndexedDB prefix range is incorrect")
       const result = value(await runtime.run("ask"))
       if (result.status !== "waiting_user_reply") throw Error("Expected a durable pending question")
+      value(await chats.setModel(id, "fixture", "second"))
       storage.close()
-      value(await owner.runExclusive("conversation", async () => {
+      value(await owner.runExclusive(id, async () => {
         const checked = new Promise(resolve => channel.onmessage = resolve)
-        if (!window.open("/?peer")) throw Error("Could not open the second tab")
+        if (!window.open("/?resume=" + encodeURIComponent(id))) throw Error("Could not open the second tab")
         await checked
         return success(undefined)
       }))
     } else {
-      const claimed = await owner.tryRunExclusive("conversation", async () => success(true))
+      const claimed = await owner.tryRunExclusive(id, async () => success(true))
       if (claimed !== undefined) throw Error("Second tab acquired a lock still held in the first tab")
       channel.postMessage("lock observed")
-      const state = value(await sessions.load("conversation"))
-      if (state.history[0]?.content !== "question 0" || !value(await sessions.loadRecent("conversation")).historyOffset)
+      const state = value(await sessions.load(id))
+      if (state.history[0]?.content !== "question 0" || !value(await sessions.loadRecent(id)).historyOffset)
         throw Error("Second tab did not recover archived history")
-      const result = value(await runtime.resume(state.pending.callId, [{ questionId: "message", text: "yes" }]))
-      const end = value(await sessions.load("conversation"))
+      const checkpoint = value(await getSessionStatus(sessions, id))
+      if (checkpoint?.status !== "waiting_user_reply") throw Error("Second tab did not recover the pending question")
+      const result = value(await runtime.resume(checkpoint.pending.callId, [{ questionId: "message", text: "yes" }]))
+      const end = value(await sessions.load(id))
       if (result.status !== "done" || result.text !== "finished" || end.active || end.taskId !== state.taskId)
         throw Error("Second tab could not resume the original task")
       storage.close()

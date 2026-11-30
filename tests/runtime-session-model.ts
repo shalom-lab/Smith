@@ -1,0 +1,100 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import { z } from "zod"
+import { ChatSessionManager, MemorySessions, MemoryStorage, ProviderManager, Smith, failure, success,
+  type LLMAdapter, type ModelBinding, type Result } from "../src/index.js"
+
+function value<T>(result: Result<T>): T {
+  if (!result.ok) throw Error(result.msg)
+  return result.data
+}
+
+function binding(modelName: string, generate: LLMAdapter["generate"], supportsTools = true): ModelBinding {
+  return { model: { providerId: "fixture", modelName }, adapter: { generate }, supportsTools,
+    budget: { window: 16000, reserve: 1024, count: r => JSON.stringify(r).length } }
+}
+
+test("a switch during generation applies after the outstanding tool returns, in the same session", { timeout: 5000 }, async () => {
+  const sessions = new MemorySessions()
+  const chats = new ChatSessionManager(new MemoryStorage(), sessions)
+  const { id } = value(await chats.create())
+  const requests: string[] = []
+  let executions = 0
+  const first = binding("first", async () => {
+    requests.push("first")
+    value(await chats.setModel(id, "fixture", "second"))
+    return success({ role: "assistant", content: "", calls: [{ id: "one", name: "read", args: {} }] })
+  })
+  const second = binding("second", async req => {
+    requests.push(req.model!.modelName)
+    assert.equal(req.tools.length, 0)
+    assert.ok(req.messages.some(m => m.role === "user" && m.content === "begin"))
+    assert.match(JSON.stringify(req.messages), /tool-output/)
+    return success({ role: "assistant", content: "finished" })
+  }, false)
+  const smith = new Smith({ sessions, currentModel: () => first, sessionModels: {
+    directory: chats, resolve: async selected => {
+      assert.deepEqual(selected, second.model)
+      return success(second)
+    }
+  } })
+  value(smith.registry.register("read", "read", z.object({}), async () => { executions++; return success("tool-output") }))
+  const agent = smith.open({ sessionId: id, systemPrompt: "", grants: new Map([["read", "resident"]]) })
+  assert.deepEqual(value(await agent.run("begin")), { status: "done", text: "finished" })
+  assert.deepEqual(requests, ["first", "second"])
+  assert.equal(executions, 1)
+})
+
+test("failure to resolve the selected model does not send history to a fallback", async () => {
+  const sessions = new MemorySessions(), chats = new ChatSessionManager(new MemoryStorage(), sessions)
+  const { id } = value(await chats.create({ providerId: "fixture", modelName: "selected" }))
+  let generated = 0
+  const other = binding("other", async () => { generated++; return success({ role: "assistant", content: "ok" }) })
+  let missing = true
+  const smith = new Smith({ sessions, currentModel: () => other, sessionModels: { directory: chats,
+    resolve: () => missing ? failure("Model unavailable", 404) : success(other) } })
+  const agent = smith.open({ sessionId: id, systemPrompt: "" })
+  assert.equal((await agent.run("first")).code, 404)
+  missing = false
+  assert.match((await agent.run("second")).msg, /绑定/)
+  assert.equal(generated, 0)
+  value(await chats.setModel(id, null))
+  assert.equal(value(await agent.run("third")).status, "done")
+  value(await chats.setModel(id, "fixture", "selected"))
+  const fixed = smith.open({ sessionId: id, systemPrompt: "", currentModel: () => other })
+  assert.equal(value(await fixed.run("fourth")).status, "done")
+  assert.equal(generated, 2)
+})
+
+test("stopping during credential resolution prevents a late adapter from receiving the conversation", { timeout: 5000 }, async () => {
+  const storage = new MemoryStorage(), sessions = new MemorySessions()
+  const chats = new ChatSessionManager(storage, sessions)
+  let started!: () => void, release!: () => void
+  const waiting = new Promise<void>(resolve => { started = resolve })
+  const gate = new Promise<void>(resolve => { release = resolve })
+  let held = false, created = 0
+  let credentialSignal: AbortSignal | undefined
+  const providers = new ProviderManager(storage, async (_ref, _id, signal) => {
+    if (held) { credentialSignal = signal; started(); await gate }
+    return success("fixture-key")
+  }, async () => success(undefined))
+  value(await providers.saveAfterTest({ id: "fixture", name: "Fixture", baseUrl: "https://example.org/v1",
+    models: ["selected"], credentialRef: "test" }, new AbortController().signal))
+  const { id } = value(await chats.create({ providerId: "fixture", modelName: "selected" }))
+  const smith = new Smith({ sessions, currentModel() { throw Error("unexpected fallback") },
+    sessionModels: { directory: chats, resolve: (selected, signal) => providers.connect(selected.providerId, async () => {
+      created++
+      return success(binding(selected.modelName, async () => { throw Error("unexpected model request") }))
+    }, signal) } })
+  const agent = smith.open({ sessionId: id, systemPrompt: "" })
+  held = true
+  const running = agent.run("private")
+  try {
+    await waiting
+    value(await agent.stop())
+    assert.equal((await running).ok, false)
+    assert.ok(credentialSignal?.aborted)
+  } finally { release() }
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(created, 0)
+})
