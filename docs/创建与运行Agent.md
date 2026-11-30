@@ -104,6 +104,8 @@ import { IndexedDBStorage, StorageWorkspaceFiles, registerFileTools, type Grant 
 const opened = await IndexedDBStorage.open({ name: "smith-web" })
 if (!opened.ok) throw new Error(opened.msg)
 const files = new StorageWorkspaceFiles(opened.data, "project-42")
+// 文件浏览器通过此方法列出本工作区的相对路径，文件正文按需读取。
+const paths = await files.listPaths(new AbortController().signal)
 const installed = registerFileTools(smith.registry, files)
 if (!installed.ok) throw new Error(installed.msg)
 const grants = new Map<string, Grant>([

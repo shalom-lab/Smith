@@ -40,6 +40,19 @@ test("virtual file keys isolate workspaces and internal storage; stale writes pr
   assert.deepEqual(value(await peer.readText(path, signal)), committed)
 })
 
+test("listing uses the complete workspace identity and only reads keys", async () => {
+  const storage = new MemoryStorage()
+  const files = new StorageWorkspaceFiles(storage, 'team,"雪"')
+  const sibling = new StorageWorkspaceFiles(storage, 'team,"雪"2')
+  for (const name of ["z.md", "a/note.md"]) value(await files.writeText(name, name, null, signal))
+  value(await sibling.writeText("secret.md", "private", null, signal))
+  storage.get = async () => { throw new Error("unexpected file read") }
+  assert.deepEqual(value(await files.listPaths(signal)), ["a/note.md", "z.md"])
+  assert.equal((await files.listPaths(AbortSignal.abort())).code, 499)
+  const legacy = new StorageWorkspaceFiles({ get: storage.get, set: storage.set, remove: storage.remove }, "legacy")
+  assert.equal((await legacy.listPaths(signal)).code, 501)
+})
+
 test("virtual file changes persist across independent IndexedDB connections", async () => {
   const factory = new IDBFactory(), owner = new MemoryOwnership()
   const open = async () => value(await IndexedDBStorage.open({ name: "workspace-files", factory }))

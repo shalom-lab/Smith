@@ -8,6 +8,7 @@ import { validateWorkspacePath, validateWorkspaceText, type WorkspaceFiles, type
   type WorkspaceWrite } from "./files.js"
 
 const fileRecord = z.strictObject({ text: z.string(), revision: z.string().min(1) })
+const fileNamespace = "smith:workspace-file:v1"
 
 /** Use an origin-wide lock namespace in browser windows and workers, including independently opened tabs.
  * Other hosts sharing a database across processes must inject their own shared owner. */
@@ -22,7 +23,30 @@ export class StorageWorkspaceFiles implements WorkspaceFiles {
   private key(path: string): Result<string> {
     if (typeof this.workspaceId !== "string" || !this.workspaceId.trim()) return failure("工作区标识不能为空")
     const checked = validateWorkspacePath(path)
-    return checked.ok ? success(JSON.stringify(["smith:workspace-file:v1", this.workspaceId, checked.data])) : checked
+    return checked.ok ? success(JSON.stringify([fileNamespace, this.workspaceId, checked.data])) : checked
+  }
+
+  /** Enumerate this virtual workspace without loading file contents. */
+  async listPaths(signal: AbortSignal): Promise<Result<string[]>> {
+    try {
+      signal.throwIfAborted()
+      if (typeof this.workspaceId !== "string" || !this.workspaceId.trim()) return failure("工作区标识不能为空")
+      const keys = this.storage.keys?.bind(this.storage)
+      if (!keys) return failure("存储驱动不支持列出文件", 501)
+      const prefix = JSON.stringify([fileNamespace, this.workspaceId]).slice(0, -1) + ","
+      const found = await waitWithSignal(signal, () => keys(prefix))
+      if (!found.ok) return found
+      const paths: string[] = []
+      for (const key of found.data) {
+        if (!key.startsWith(prefix)) continue
+        const tuple: unknown = JSON.parse(key)
+        if (!Array.isArray(tuple) || tuple.length !== 3 || tuple[0] !== fileNamespace ||
+          tuple[1] !== this.workspaceId || !validateWorkspacePath(tuple[2]).ok)
+          return failure("工作区文件索引格式无效")
+        paths.push(tuple[2])
+      }
+      return success(paths.sort())
+    } catch (error) { return signal.aborted ? failure("工作区操作已取消", 499) : failure(describe(error)) }
   }
 
   private async load(key: string, signal: AbortSignal): Promise<Result<WorkspaceText | null>> {
