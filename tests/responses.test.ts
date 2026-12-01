@@ -128,4 +128,14 @@ test("Responses SSE handles fragmented UTF-8, final output and incomplete tool c
   assert.ok(short.ok)
   assert.equal(short.data.stopReason, "length")
   assert.equal(short.data.calls, undefined)
+  const partialStream = frame({ type: "response.output_text.delta", delta: "已经收到的半句" })
+    + frame({ type: "response.incomplete", response: { status: "incomplete", incomplete_details: { reason: "max_output_tokens" },
+      output: [message("已经"), { ...fn, arguments: "{" }] } })
+  const partial = createOpenAIAdapter({ baseUrl, fetch: async () => new Response(partialStream,
+    { headers: { "content-type": "text/event-stream" } }) })
+  const received: string[] = []
+  const final = await partial.generate(request, signal, text => received.push(text))
+  assert.ok(final.ok, final.msg)
+  assert.deepEqual([received.join(""), final.data.content, final.data.stopReason, final.data.calls],
+    ["已经收到的半句", "已经收到的半句", "length", undefined])
 })

@@ -60,6 +60,8 @@ if (result.data.status === "done") console.log(result.data.text)
 | --- | --- |
 | **`sessionId`**（必填） | 指定这段对话。重新打开相同的会话仓库和 ID，可继续已有对话。独立对话应使用不同的 ID。 |
 | **`systemPrompt`**（必填） | 初始化新会话的系统提示词。已有会话继续使用仓库里保存的提示词。 |
+| `requireExisting` | 打开已由宿主创建的会话。快照已删除时运行返回 404。使用 `ChatSessionManager` 作为模型目录会默认开启，自定义目录可以显式指定。 |
+| `expectedModel` | 发送时传入界面显示的 `providerId` 和 `modelName`。若还需核对服务地址，可提供与模型绑定一致的 `routeKey`，例如由端点和协议组成的公开标识。该约束可随会话和排队输入持久化，请勿包含凭据。首轮不匹配时返回 409，宿主可保留未交付的草稿。 |
 | `grants` | 按工具名授权，默认是空表。例如 `new Map([["text_stats", "resident"]] as const)` 会向这个 Agent 开放已注册的 `text_stats`。工具可设置为常驻、按需发现或仅内部调用。 |
 | `allowNetwork`、`allowDelete` | 设为 `false` 时，拒绝声明了对应网络或删除能力的工具。宿主注册工具时应标明这些能力。 |
 | `maxModelRequests` | 一次任务最多请求模型多少次，默认 `16`。可以为子 Agent 设置更小的上限。 |
@@ -138,12 +140,15 @@ Tauri 的 capability 需要 `fs:allow-open`、`fs:allow-read`、`fs:allow-write`
 | 状态 | 宿主下一步 |
 | --- | --- |
 | `done` | 显示 `result.data.text`。要继续对话，可在同一实例上再次调用 `run("下一条消息")`。 |
+| `truncated` | 显示已保存的部分正文和「达到输出上限」。用户可以复制正文，或在同一会话发送续写请求。 |
 | `waiting_user_reply` | 展示 `pending.questions`，收集答案后调用 `agent.resume(pending.callId, answers)`。 |
 | `waiting_approval` | 展示 `pending.preview`，按用户选择调用 `agent.approve(pending.approvalId)` 或 `agent.deny(pending.approvalId)`。 |
 
 表中的 `pending` 是相应分支的 `result.data.pending`。恢复执行后，继续按同样的状态处理下一次结果。[运行时接口](../src/runtime/agent.ts)
 
-刷新页面或重新打开应用时，先用 `chats.getHistory(id)` 还原消息，再用 `getSessionStatus(smith.sessions, id)` 读取当前检查点。这两次读取各自返回读取时的状态。若状态为 `waiting_user_reply` 或 `waiting_approval`，用返回的 ID 接着处理。`unfinished` 表示上次保存时执行尚未结束，另一个标签页可能仍在处理。`idle` 表示当前没有活跃任务，会话不存在时返回 `success(null)`。对中断后待核实的操作，可凭 `unresolvedOperations` 中的 `operationId` 调用 `agent.checkOperation(id)`。[状态接口](../src/session/status.ts)
+刷新页面或重新打开应用时，先用 `chats.getHistory(id)` 还原消息，再用 `getSessionStatus(smith.sessions, id)` 读取当前检查点。这两次读取各自返回读取时的状态。若状态为 `waiting_user_reply` 或 `waiting_approval`，用返回的 ID 接着处理。`unfinished` 表示上次保存时执行尚未结束，另一个标签页可能仍在处理。`idle` 表示当前没有活跃任务，会话不存在时返回 `success(null)`。[状态接口](../src/session/status.ts)
+
+若 `unresolvedOperations` 中有中断的工具写入，可用 `agent.checkOperation(operationId)` 核实结果。只有返回 `not_completed` 时才向用户展示重新执行按钮。用户确认后调用 `agent.retryOperation(operationId, { requireNotCompleted: true })`，内核会在持有会话锁时再核实一次，避免用户确认期间写入已经完成而被执行两次。
 
 ## 获取提供方的模型清单
 

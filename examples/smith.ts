@@ -119,6 +119,7 @@ async function runTurn(runtime: AgentRuntime, text: string, read: ReadLine): Pro
   while (result.ok) {
     const outcome = result.data
     if (outcome.status === "done") return success(outcome.text)
+    if (outcome.status === "truncated") return success(outcome.text + "\n〔达到输出上限，可发送“继续”续写〕")
     if (outcome.status === "waiting_user_reply") {
       const answers = await answerQuestions(outcome.pending, read)
       result = await runtime.resume(outcome.pending.callId, answers)

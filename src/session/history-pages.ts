@@ -1,12 +1,14 @@
 import { z } from "zod"
 import { failure, success, type Result } from "../core/result.js"
-import { toJsonValue, type IStorage } from "../storage/storage.js"
+import { toJsonValue, type IStorage, type JsonValue, type StorageChange } from "../storage/storage.js"
 import { decodeSession, storedMessageSchema } from "./codec.js"
 import type { HistoryPage, Session } from "./store.js"
 
-export type SessionStorage = Pick<IStorage, "get" | "set"> & Partial<Pick<IStorage, "remove" | "coordinationId">>
+export type SessionStorage = Pick<IStorage, "get" | "set"> & Partial<Pick<IStorage, "remove" | "coordinationId" | "applyBatch" | "keys">>
 const pageSize = 32
 const headKey = (id: string) => "smith:session:" + id
+const activityPrefix = "smith:session-activity:"
+const activityKey = (id: string, time: number) => activityPrefix + time + ":" + id
 const stagingKey = (id: string) => JSON.stringify(["smith:history-staging", id])
 const pageKey = (id: string, generation: string, page: number) => JSON.stringify(["smith:history", id, generation, page])
 const integer = z.number().int().nonnegative()
@@ -26,6 +28,40 @@ type Cursor = { id: string; manifest?: Manifest; legacyStamp?: string; offset: n
 export class SessionHistoryPages {
   private readonly cursors = new WeakMap<Session, Cursor>()
   constructor(private readonly storage: SessionStorage) {}
+
+  async activityIndex(): Promise<Result<Map<string, number>>> {
+    const found = await this.storage.keys!(activityPrefix)
+    if (!found.ok) return found
+    const times = new Map<string, number>()
+    for (const key of found.data) {
+      const split = key.indexOf(":", activityPrefix.length)
+      const time = Number(key.slice(activityPrefix.length, split))
+      if (split < 0 || !Number.isFinite(time)) continue
+      const id = key.slice(split + 1)
+      times.set(id, Math.max(time, times.get(id) ?? 0))
+    }
+    return success(times)
+  }
+
+  /** Called under the per-head lock to backfill a pre-index checkpoint on first discovery. */
+  async indexActivity(id: string): Promise<Result<number | null>> {
+    const head = await this.head(id)
+    if (!head.ok || !head.data) return head.ok ? success(null) : head
+    const time = head.data.state.updatedAt ?? 0
+    // A full disk may prevent migration. The checkpoint can still be listed and retried later.
+    await this.storage.set(activityKey(id, time), true)
+    return success(time)
+  }
+
+  private publish(id: string, value: JsonValue | null, old: Session | undefined, time?: number) {
+    if (!this.storage.applyBatch || !this.storage.keys) {
+      return value === null ? this.erase(headKey(id)) : this.storage.set(headKey(id), value)
+    }
+    const changes: StorageChange[] = [value === null ? { key: headKey(id), remove: true } : { key: headKey(id), value }]
+    if (old && (old.updatedAt ?? 0) !== time) changes.push({ key: activityKey(id, old.updatedAt ?? 0), remove: true })
+    if (time !== undefined) changes.push({ key: activityKey(id, time), value: true })
+    return this.storage.applyBatch(changes)
+  }
 
   private async head(id: string): Promise<Result<Head | null>> {
     const raw = await this.storage.get(headKey(id))
@@ -187,7 +223,7 @@ export class SessionHistoryPages {
     const snapshot = toJsonValue({ historyFormat: 1, manifest,
       state: { ...metadata, updatedAt, history: rows.slice(tail), messageIds: ids.slice(tail) } })
     if (!snapshot.ok) return snapshot
-    const committed = await this.storage.set(headKey(id), snapshot.data)
+    const committed = await this.publish(id, snapshot.data, old.data?.state, updatedAt)
     if (!committed.ok) return committed
     if (!existing || !start) state.messageIds = ids
     else for (let i = existing.length - start; i < ids.length; i++) existing.push(ids[i])
@@ -215,11 +251,11 @@ export class SessionHistoryPages {
       const staged = await this.storage.set(stagingKey(id), ranges)
       if (!staged.ok) return staged
       // After publication a reader sees a deleted session even if reclamation was interrupted.
-      const switched = await this.storage.set(headKey(id), { historyFormat: 1, deleted: true })
+      const switched = await this.publish(id, { historyFormat: 1, deleted: true }, head.data?.state)
       if (!switched.ok) return switched
       const cleaned = await this.cleanup(id, undefined, ranges)
       if (!cleaned.ok) return cleaned
     }
-    return this.erase(headKey(id))
+    return this.publish(id, null, head.data?.state)
   }
 }

@@ -1,5 +1,7 @@
 import { z } from "zod"
 import { waitWithSignal } from "../core/abort.js"
+import type { ProviderSelection } from "../config/providers.js"
+import { sameInputRoute, type InboxInput } from "../session/inbox.js"
 import { describe, failure, success, type Result } from "../core/result.js"
 import type { EventSink, EventOrigin } from "../core/events.js"
 import type { LLMAdapter, ToolCall, ModelBinding, ToolSpec } from "../model/adapter.js"
@@ -26,6 +28,7 @@ async function invokeDelegation<T>(source: string, parse: (raw: unknown, source:
   catch (error) { return failure(source + " 委派调用失败：" + describe(error)) }
 }
 
+export type ExpectedModel = ProviderSelection & { readonly routeKey?: string }
 interface CommonOptions {
   agentId?: string
   traceId?: string
@@ -35,6 +38,8 @@ interface CommonOptions {
   delegation?: Delegation
   buildContext?: ContextBuilder
   sessionId: string
+  requireExisting?: boolean
+  expectedModel?: ExpectedModel
   systemPrompt: string
   sessions: SessionStore
   tools: ScopedTools
@@ -47,12 +52,17 @@ export type RuntimeOptions = CommonOptions & (
   | { currentModel?: undefined; resolveModel?: never; model: LLMAdapter; budget: Budget }
 )
 export type Outcome = { status: "done"; text: string }
+  | { status: "truncated"; text: string }
   | { status: "waiting_user_reply"; pending: Pending }
   | { status: "waiting_approval"; pending: PendingApproval }
-type Action = { input: string; receipt?: string } | { callId: string; answers: Answer[] } | { approvalId: string; approved: boolean }
-  | { retryId: string } | { recoverSteering: true }
+type Action = { input: string; receipt?: string; expectedModel?: ExpectedModel } | { callId: string; answers: Answer[] } | { approvalId: string; approved: boolean }
+  | { retryId: string; requireNotCompleted: boolean } | { recoverSteering: true }
 // One host may re-open its UI while a request is in flight on another controller.
 const activeSessions = new WeakMap<SessionStore, Map<string, AbortController>>()
+
+function bindingRoute(selection: ModelBinding | Budget): ExpectedModel | undefined {
+  return "model" in selection ? { ...selection.model, routeKey: selection.routeKey } : undefined
+}
 
 type PagedStore = Required<Pick<SessionStore, "loadRecent" | "saveRecent" | "prependHistory" | "archivedCallIds">>
 function supportsPagedHistory(store: SessionStore): store is SessionStore & PagedStore {
@@ -72,12 +82,16 @@ export class AgentRuntime {
   private startedTask?: string
   private inputReady?: Promise<void>
   private markInputReady?: () => void
-  constructor(private options: RuntimeOptions) {}
+  constructor(private options: RuntimeOptions) {
+    if (options.expectedModel) this.options = { ...options, expectedModel: { ...options.expectedModel } }
+  }
   get sessionId() { return this.options.sessionId }
 
-  private readRecent(origin?: EventOrigin) {
+  private async readRecent(origin?: EventOrigin) {
     const { sessions, sessionId } = this.options
-    return supportsPagedHistory(sessions) ? sessions.loadRecent(sessionId, origin) : sessions.load(sessionId, origin)
+    if (this.options.requireExisting && !sessions.ownership) return failure("受管会话需要共享会话锁")
+    const loaded = await (supportsPagedHistory(sessions) ? sessions.loadRecent(sessionId, origin) : sessions.load(sessionId, origin))
+    return loaded.ok && !loaded.data && this.options.requireExisting ? failure("会话已删除或不存在", 404) : loaded
   }
 
   private async loadForUpdate(origin?: EventOrigin) {
@@ -117,12 +131,24 @@ export class AgentRuntime {
     if (!loaded.ok) return loaded
     if (!loaded.data?.active || !loaded.data.taskId) return failure("没有可补充的执行")
     const taskId = loaded.data.taskId
-    return sessions.inbox.append(sessionId, text, taskId, async () => {
+    return this.appendInput(text, taskId, async () => {
       const current = await this.readRecent()
       if (!current.ok) return current
       if (this.options.abortSignal?.aborted) return failure("执行已停止")
       return current.data?.active && current.data.taskId === taskId ? success(undefined) : failure("该执行已结束")
     })
+  }
+
+  private async appendInput(text: string, taskId: string | null, validate: () => Promise<Result<void>>) {
+    const { expectedModel, sessions, sessionId, abortSignal } = this.options
+    const inbox = sessions.inbox!
+    if (!expectedModel) return inbox.append(sessionId, text, taskId, validate)
+    if (!inbox.appendRouted || !inbox.defer) return failure("收件箱不支持绑定模型的输入")
+    try {
+      const route = await this.selectModel(abortSignal ?? new AbortController().signal, expectedModel)
+      if (!route.ok) return route
+      return await inbox.appendRouted(sessionId, text, taskId, expectedModel, validate)
+    } catch (error) { return failure(describe(error)) }
   }
 
   async queue(text: string): Promise<Result<void>> {
@@ -131,8 +157,15 @@ export class AgentRuntime {
     if (!sessions.inbox) return failure("会话仓库未配置输入收件箱")
     const { abortSignal } = this.options
     if (abortSignal?.aborted) return failure("执行已停止")
-    const queued = await sessions.inbox.append(sessionId, text, null, abortSignal
-      ? async () => abortSignal.aborted ? failure("执行已停止") : success(undefined) : undefined)
+    const queued = await this.appendInput(text, null, async () => {
+      if (abortSignal?.aborted) return failure("执行已停止")
+      if (this.options.requireExisting) {
+        // The inbox lock also protects deletion, so a stale handle cannot leave an orphaned receipt.
+        const existing = await this.readRecent()
+        if (!existing.ok) return existing
+      }
+      return success(undefined)
+    })
     if (queued.ok) {
       if (this.current) this.wakeQueue = true
       else {
@@ -170,17 +203,24 @@ export class AgentRuntime {
           if (state?.pending || state?.approval || (state?.active && firstFailure)) return firstFailure ?? success(undefined)
           const items = await sessions.inbox!.read(sessionId)
           if (!items.ok) return items
+          const stranded = items.data.filter(item => item.expectedModel && item.taskId !== null &&
+            (!state?.active || item.taskId !== state.taskId) && !state?.consumedInputIds?.includes(item.id))
+          if (stranded.length && sessions.inbox!.defer) {
+            const kept = await sessions.inbox!.defer(sessionId, stranded.map(item => item.id))
+            if (!kept.ok) return kept
+            continue
+          }
           // Holding the session lock proves no other writer is executing this snapshot.
           // Only a newly accepted user input can restart work after an interruption.
           if (state?.active) {
             if (!sessions.ownership) return failure("恢复中断的执行需要共享会话锁")
-            const steering = items.data.some(item => item.taskId === state.taskId && !state.consumedInputIds?.includes(item.id))
+            const steering = items.data.some(item => item.taskId === state.taskId && !item.expectedModel && !state.consumedInputIds?.includes(item.id))
             if (steering) {
               const resumed = await this.executeAction({ recoverSteering: true }, signal)
               if (!resumed.ok) {
                 this.event("error", resumed.msg)
                 firstFailure = resumed
-              } else if (resumed.data.status !== "done") return success(undefined)
+              } else if ("pending" in resumed.data) return success(undefined)
             } else {
               const closed = await this.persistInterruption(state)
               if (!closed.ok) return closed
@@ -191,12 +231,12 @@ export class AgentRuntime {
           const next = items.data.find(item => item.taskId === null && !state?.consumedInputIds?.includes(item.id))
           // If the receipt was never committed, leave it in place for explicit recovery.
           if (!next || next.id === failedReceipt) return firstFailure ?? success(undefined)
-          const result = await this.executeAction({ input: next.text, receipt: next.id }, signal)
+          const result = await this.executeAction({ input: next.text, receipt: next.id, expectedModel: next.expectedModel }, signal)
           if (!result.ok) {
             this.event(signal.aborted ? "stopped" : "error", result.msg)
             firstFailure ??= result
             failedReceipt = next.id
-          } else if (result.data.status !== "done") return firstFailure ?? success(undefined)
+          } else if ("pending" in result.data) return firstFailure ?? success(undefined)
         }
         return failure("执行已停止")
       })
@@ -250,7 +290,9 @@ export class AgentRuntime {
   approve(approvalId: string) { return this.start({ approvalId, approved: true }) }
   deny(approvalId: string) { return this.start({ approvalId, approved: false }) }
 
-  retryOperation(operationId: string) { return this.start({ retryId: operationId }) }
+  retryOperation(operationId: string, options?: { requireNotCompleted?: boolean }) {
+    return this.start({ retryId: operationId, requireNotCompleted: options?.requireNotCompleted === true })
+  }
 
   /** Called explicitly after restart. Reconciliation only calls the tool's read-only checker. */
   async checkOperation(operationId: string): Promise<Result<OperationOutcome>> {
@@ -444,12 +486,26 @@ export class AgentRuntime {
       prompt: systemPrompt, history: [], expanded: [], pending: null, remaining: [], rounds: 0, active: false,
       ...(supportsPagedHistory(sessions) && { historyOffset: 0 })
     }
+    // Resolve the displayed route before committing input or dispatching a retried/approved tool.
+    // The same binding is used for generation, even if settings change during request construction.
+    let initialModel: ModelBinding | Budget | undefined
+    const requested = "input" in action ? action.expectedModel : "retryId" in action ? undefined : state.expectedModel
+    const displayed = this.options.expectedModel
+    // Denial can close an approval even after a model change. Preserve the task's
+    // original route so that the subsequent generation still has to match both.
+    const expected = requested && (!displayed || !sameInputRoute(displayed, requested)) ? requested : displayed ?? requested
+    if (expected && !("approved" in action && !action.approved)) {
+      const checked = await this.selectModel(signal, requested)
+      if (!checked.ok) return checked
+      initialModel = checked.data
+    }
     if ("input" in action) {
       if (state.pending || state.approval) return failure("请处理当前待办或停止执行")
       if (typeof action.input !== "string" || !action.input.trim()) return failure("输入需要非空文本")
       const ready = await this.prepareNewInput(state, signal)
       if (!ready.ok) return ready
       state.taskId = crypto.randomUUID()
+      delete state.expectedModel
       if (action.receipt) state.consumedInputIds = [...(state.consumedInputIds ?? []), action.receipt]
       state.history.push({ role: "user", content: action.input })
       state.expanded = []
@@ -465,6 +521,13 @@ export class AgentRuntime {
       const op = state.pendingOperations?.find(item => item.operationId === action.retryId)
       if (!op) return failure("没有对应的待核实操作")
       if (op.retryOperationId) return failure("该操作已派发重试，请核实原操作及重试结果")
+      if (action.requireNotCompleted) {
+        const verified = await this.reconcile(state, op.operationId, signal)
+        if (!verified.ok) return verified
+        if (verified.data.status !== "not_completed") return failure("未确认原操作未完成，请重新核实", 409)
+        // The original attempt is accounted for. Track the new attempt independently from here.
+        state.pendingOperations = state.pendingOperations!.filter(item => item !== op)
+      }
       const call = { ...op.call, id: crypto.randomUUID() }
       state.history.push({ role: "user", content: "我确认重新执行该工具调用：" + call.name },
         { role: "assistant", content: "", calls: [call] })
@@ -501,11 +564,15 @@ export class AgentRuntime {
       if (!decided.ok) return decided
       if (state.approval) return success({ status: "waiting_approval", pending: state.approval })
     }
+    if (expected) {
+      const { providerId, modelName, routeKey } = expected
+      state.expectedModel = { providerId, modelName, ...(routeKey !== undefined && { routeKey }) }
+    } else if ("retryId" in action) delete state.expectedModel
     state.origin = this.origin
     state.active = true
     state.taskId ??= crypto.randomUUID()
     this.startedTask = state.taskId
-    return this.loop(state, signal)
+    return this.loop(state, signal, initialModel)
   }
 
   private async waitForApproval(state: Session, call: ToolCall, preview: ToolPreview): Promise<Result<PendingApproval>> {
@@ -579,7 +646,20 @@ export class AgentRuntime {
     return this.save(state)
   }
 
-  private async loop(state: Session, signal: AbortSignal): Promise<Result<Outcome>> {
+  private async selectModel(signal: AbortSignal, stored?: ExpectedModel): Promise<Result<ModelBinding | Budget>> {
+    const options = this.options
+    const selected = options.resolveModel ? await waitWithSignal(signal, () => options.resolveModel(signal))
+      : success(options.currentModel ? options.currentModel() : options.budget)
+    if (!selected.ok) return selected
+    const expected = options.expectedModel
+    const selection = selected.data
+    const route = bindingRoute(selection)
+    if (!sameInputRoute(route, expected) || !sameInputRoute(route, stored))
+      return failure("会话使用的模型或服务地址已变更，请核对后重新发送", 409)
+    return selected
+  }
+
+  private async loop(state: Session, signal: AbortSignal, initialModel?: ModelBinding | Budget): Promise<Result<Outcome>> {
     const { tools, maxModelRequests } = this.options
     while (true) {
       signal.throwIfAborted()
@@ -638,21 +718,18 @@ export class AgentRuntime {
         this.recordResult(state, call, result)
         signal.throwIfAborted()
       }
-      const incoming = await this.applySteering(state)
-      if (!incoming.ok) return incoming
       const saved = await this.save(state)
       if (!saved.ok) return saved
       if (state.rounds >= maxModelRequests) return failure("达到配置的模型请求上限")
       const visible = [...this.builtins(), ...tools.visible(state.expanded)]
       const options = this.options
-      let selection: ModelBinding | Budget
-      if (options.resolveModel) {
-        const bound = await waitWithSignal(signal, () => options.resolveModel(signal))
-        if (!bound.ok) return bound
-        selection = bound.data
-      } else {
-        selection = options.currentModel ? options.currentModel() : options.budget
-      }
+      const bound = initialModel ? success(initialModel) : await this.selectModel(signal, state.expectedModel)
+      initialModel = undefined
+      if (!bound.ok) return bound
+      const selection = bound.data
+      const route = bindingRoute(selection)
+      const incoming = await this.applySteering(state, route)
+      if (!incoming.ok) return incoming
       const supportsTools = !("supportsTools" in selection) || selection.supportsTools
       if (!supportsTools) {
         this.event("model_capabilities", "当前模型支持对话，工具调用不可用")
@@ -665,22 +742,33 @@ export class AgentRuntime {
       // Host callbacks receive a request to transform or serialize. Its mutable fields
       // cannot change the capability decision for a reply already in flight.
       const allowsToolReply = supportsTools && request.data.tools.length > 0
+      const expected = state.expectedModel ?? options.expectedModel
+      if (expected && (request.data.model?.providerId !== expected.providerId ||
+        request.data.model?.modelName !== expected.modelName))
+        return failure("请求模型与已确认的会话模型不一致", 409)
       const scope = supportsTools ? model.continuationScope?.(request.data.model) : undefined
       const modelRequest = { ...request.data, ...(request.data.model && { model: { ...request.data.model } }),
         messages: request.data.messages.map(message => forContinuationScope(message, scope)) }
       this.event("context_ready", `第 ${state.rounds + 1} 轮，发送 ${request.data.messages.length} 条消息和 ${request.data.tools.length} 个工具定义`)
       this.event("model_start", "")
       let streaming = true
+      let streamedText = ""
       const rawReply = await waitWithSignal(signal, () => model.generate(modelRequest, signal, text => {
-        if (streaming && !signal.aborted) this.event("model_delta", text)
+        if (streaming && !signal.aborted) {
+          streamedText += text
+          this.event("model_delta", text)
+        }
       })).finally(() => { streaming = false })
       signal.throwIfAborted()
       const reply = parseModelReply(rawReply, "LLMAdapter.generate")
       if (!reply.ok) return reply
       this.event("model_end", "")
-      if (reply.data.stopReason === "length") return failure("模型输出已截断，请缩短请求或增加输出预算")
+      const truncated = reply.data.stopReason === "length"
+      const content = truncated && !reply.data.content ? streamedText : reply.data.content
+      if (truncated && !content.trim()) return failure("模型达到输出上限，尚未返回可显示的正文")
       state.rounds++
-      let calls = reply.data.calls ?? []
+      let calls = truncated ? [] : reply.data.calls ?? []
+      if (!calls.length && !content.trim()) return failure("模型没有返回正文或工具调用")
       if (calls.length && !allowsToolReply) return failure("当前模型不支持工具调用")
       if (new Set(calls.map(call => call.id)).size !== calls.length) return failure("模型返回了重复调用 ID")
       if (calls.length) {
@@ -691,42 +779,57 @@ export class AgentRuntime {
         calls = calls.map(call => used.has(call.id) ? { ...call, id: crypto.randomUUID() } : call)
       }
       const continuation = reply.data.continuation
-      state.history.push({ role: "assistant", content: reply.data.content, ...(calls.length && { calls }),
+      state.history.push({ role: "assistant", content, ...(calls.length && { calls }),
+        ...(truncated && { stopReason: "length" as const }),
         ...(calls.length && continuation && continuation.scope === scope && { continuation }) })
       if (calls.length) {
         state.remaining = [...calls]
         continue
       }
-      const extra = await this.applySteering(state)
-      if (!extra.ok) return extra
-      if (extra.data) continue
       const finish = async () => {
         state.active = false
         state.expanded = []
         return this.save(state)
       }
       const inbox = this.options.sessions.inbox
-      const completed = inbox ? await inbox.finish(this.options.sessionId, state.taskId, finish) : await finish()
+      const completed = inbox ? await inbox.finish(this.options.sessionId, state.taskId, finish, route) : await finish()
       if (!completed.ok) return completed
       if (completed.data === false) continue
-      this.event("done", reply.data.content)
-      return success({ status: "done", text: reply.data.content })
+      this.event(truncated ? "output_truncated" : "done", content)
+      return success({ status: truncated ? "truncated" : "done", text: content })
     }
   }
 
-  private async applySteering(state: Session): Promise<Result<boolean>> {
+  private async applySteering(state: Session, route?: ExpectedModel): Promise<Result<void>> {
     const { sessions, sessionId } = this.options
-    if (!sessions.inbox) return success(false)
+    if (!sessions.inbox) return success(undefined)
     const inbox = await sessions.inbox.read(sessionId)
     if (!inbox.ok) return inbox
     const receipts = new Set(state.consumedInputIds ?? [])
-    const fresh = inbox.data.filter(item => item.taskId === state.taskId && !receipts.has(item.id))
+    const fresh: InboxInput[] = []
+    const deferred: string[] = []
+    for (const item of inbox.data) {
+      if (item.taskId === null || receipts.has(item.id)) continue
+      if (item.expectedModel && (item.taskId !== state.taskId || !sameInputRoute(route, item.expectedModel))) {
+        deferred.push(item.id)
+        continue
+      }
+      if (item.taskId !== state.taskId) continue
+      fresh.push(item)
+    }
+    if (deferred.length) {
+      if (!sessions.inbox.defer) return failure("收件箱无法保留等待原模型的输入")
+      const kept = await sessions.inbox.defer(sessionId, deferred)
+      if (!kept.ok) return kept
+    }
     for (const item of fresh) {
+      if (item.expectedModel && (!state.expectedModel || item.expectedModel.routeKey !== undefined))
+        state.expectedModel = item.expectedModel
       state.history.push({ role: "user", content: item.text, steer: true })
       receipts.add(item.id)
     }
     // Commit receipts alongside formal history before removing anything from the inbox.
-    const stale = inbox.data.filter(item => item.taskId !== null && item.taskId !== state.taskId)
+    const stale = inbox.data.filter(item => item.taskId !== null && item.taskId !== state.taskId && !item.expectedModel)
     if (receipts.size || stale.length) {
       state.consumedInputIds = [...receipts]
       const saved = await this.save(state)
@@ -735,7 +838,7 @@ export class AgentRuntime {
       if (!ack.ok) return ack
       state.consumedInputIds = []
     }
-    return success(fresh.length > 0)
+    return success(undefined)
   }
 
   private async execute(call: ToolCall, state: Session, signal: AbortSignal): Promise<Result<unknown>> {
@@ -815,7 +918,7 @@ export class AgentRuntime {
     this.options.events?.emit({ sessionId: this.options.sessionId, type, callId: call.id, detail }, this.origin)
   }
 
-  private event(type: "context_ready" | "waiting_user_reply" | "waiting_approval" | "done" | "model_capabilities" | "model_start" | "model_delta" | "model_end" | "error" | "stopped", detail: string) {
+  private event(type: "context_ready" | "waiting_user_reply" | "waiting_approval" | "done" | "output_truncated" | "model_capabilities" | "model_start" | "model_delta" | "model_end" | "error" | "stopped", detail: string) {
     this.options.events?.emit({ sessionId: this.options.sessionId, type, detail }, this.origin)
   }
 }

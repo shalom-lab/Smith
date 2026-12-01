@@ -155,6 +155,8 @@ async function streamReply(response: Response, signal: AbortSignal, scope: strin
     // The terminal snapshot contains complete output items, including all parallel call arguments.
     const reply = readReply(terminal.data, scope)
     if (!reply.ok) return reply
+    if (reply.data.stopReason === "length" && emitted.startsWith(reply.data.content))
+      return success({ ...reply.data, content: emitted })
     if (!reply.data.content.startsWith(emitted)) return failure("模型文本增量与最终回复不一致")
     const remaining = reply.data.content.slice(emitted.length)
     if (remaining) onText?.(remaining)

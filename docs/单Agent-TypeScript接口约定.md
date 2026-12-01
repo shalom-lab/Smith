@@ -103,7 +103,7 @@ export function submitAnswers(runtime: AgentRuntime, callId: string, answers: An
 
 - `run(input)` 启动一次执行。`send(input)` 是 UI 的普通发送入口，忙时返回 `{status: "steered"}`。旧快照标为运行中时，通过共享会话锁区分正在执行和已经中断的任务，保持待答、待批状态。`SessionOwnership.tryRunExclusive?` 可无等待地判断当前锁能否取得。`queue(input)` 将新任务持久化，`runQueued()` 取得执行权后处理遗留状态及队列。
 - `ask_user` 接受一组题目。文本答案为 `{questionId, text}`，选择答案为 `{questionId, optionIds, otherText?}`。人类回答和角色回答共用结构及选项校验，未填写的可选字段在保存前移除。单选自填可替代已有选项，多选自填可补充选项。问题用 callId 恢复，每题按 questionId 核对。
-- `Outcome` 区分 `done`、`waiting_user_reply` 和 `waiting_approval`。提交答案调用 `resume`，审批用 `approve/deny`。保存待办后才发布等待事件。
+- `Outcome` 区分 `done`、`truncated`、`waiting_user_reply` 和 `waiting_approval`。截断且已有正文时，历史消息带有 `stopReason: "length"`，工具调用会被丢弃。提交答案调用 `resume`，审批用 `approve/deny`。保存待办后才发布等待事件。
 - `stop()` 会结束对上下文构造器和模型回复的等待，保留正式历史和已接收的输入。排队任务使用新的运行信号。`runQueued()` 遇到已持久化并结束的失败任务时继续后续独立任务，并向调用方返回首个错误。存储拒绝记下输入时，原项留下待恢复。宿主传入的外部 `abortSignal` 取消该实例的后续工作，包括新的补充和排队输入。
 - Runtime 在向 handler 派发前保存 `operationId` 与调用快照。中断后通过 `checkOperation(id)` 只读核实。`completed` 回填历史，`not_completed` 与 `unknown` 保留记录供用户决定。`retryOperation(id)` 显式发起一次新调用，保留旧操作的核实入口，并关联重试调用和实际派发 ID。等待重试审批时若原操作已核实完成，旧预览失效。[恢复回归](../tests/interaction.ts)
 

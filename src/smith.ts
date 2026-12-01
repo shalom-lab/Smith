@@ -1,6 +1,6 @@
 import { EventBus } from "./core/events.js"
 import type { ModelBinding } from "./model/adapter.js"
-import { AgentRuntime, type RuntimeOptions } from "./runtime/agent.js"
+import { AgentRuntime, type ExpectedModel, type RuntimeOptions } from "./runtime/agent.js"
 import { MemorySessions, type SessionStore } from "./session/store.js"
 import { ToolRegistry, type Grant } from "./tools/registry.js"
 import { attachLogger, type Logger } from "./logging/logger.js"
@@ -10,7 +10,7 @@ import type { ProviderSelection } from "./config/providers.js"
 
 /** Host-owned adapters for the model IDs kept by a session directory. */
 export interface SessionModels {
-  directory: Pick<ChatSessionManager, "getModel">
+  directory: Pick<ChatSessionManager, "getModel"> & { readonly requireExisting?: boolean }
   resolve(selection: ProviderSelection, signal: AbortSignal): Result<ModelBinding> | Promise<Result<ModelBinding>>
 }
 
@@ -27,6 +27,10 @@ export interface SmithOptions {
 export interface SmithSessionOptions {
   sessionId: string
   systemPrompt: string
+  /** Open a previously created session. A deleted snapshot cannot be recreated by this handle. */
+  requireExisting?: boolean
+  /** The provider and model shown by the host when the user authorized this action. */
+  expectedModel?: ExpectedModel
   grants?: Pick<ReadonlyMap<string, Grant>, "get">
   allowNetwork?: boolean
   allowDelete?: boolean
@@ -56,9 +60,10 @@ export class Smith {
   }
 
   open({ grants = new Map(), currentModel, maxModelRequests = 16, allowNetwork, allowDelete, ...session }: SmithSessionOptions) {
-    const runtime = { ...session, maxModelRequests, sessions: this.sessions, events: this.events,
-      tools: this.registry.scope(grants, { allowNetwork, allowDelete }) }
     const models = this.options.sessionModels
+    const runtime = { ...session, requireExisting: session.requireExisting ?? models?.directory.requireExisting,
+      maxModelRequests, sessions: this.sessions, events: this.events,
+      tools: this.registry.scope(grants, { allowNetwork, allowDelete }) }
     if (!models || currentModel) return new AgentRuntime({ ...runtime, currentModel: currentModel ?? this.options.currentModel })
     return new AgentRuntime({ ...runtime, resolveModel: async signal => {
       const selected = await models.directory.getModel(session.sessionId)

@@ -6,6 +6,8 @@ export type JsonValue =
   | readonly JsonValue[]
   | { readonly [key: string]: JsonValue }
 
+export type StorageChange = { key: string; value: JsonValue } | { key: string; remove: true }
+
 export interface IStorage {
   /** Optional common identity for wrappers sharing a backend in this JS realm. */
   readonly coordinationId?: string
@@ -14,6 +16,8 @@ export interface IStorage {
   remove(key: string): Promise<Result<void>>
   /** Enumerate keys with a literal, case-sensitive prefix when supported by the backend. */
   keys?(prefix: string): Promise<Result<string[]>>
+  /** Atomically publish a value and its secondary indexes, or leave every key unchanged. */
+  applyBatch?(changes: readonly StorageChange[]): Promise<Result<void>>
 }
 
 /** Convert a business DTO to detached JSON data before it crosses the storage boundary. */
@@ -52,6 +56,27 @@ function copyProperty(object: object, key: string, parents: Set<object>): JsonVa
 export class MemoryStorage implements IStorage {
   readonly coordinationId = resourceId(this)
   private readonly values = new Map<string, JsonValue>()
+  readonly applyBatch?: IStorage["applyBatch"]
+  constructor() {
+    // A driver overriding individual writes may have its own failure or persistence semantics.
+    if (this.set !== MemoryStorage.prototype.set || this.remove !== MemoryStorage.prototype.remove) return
+    this.applyBatch = async changes => {
+      const next = new Map<string, { value: JsonValue } | null>()
+      for (const change of changes) {
+        if ("remove" in change) next.set(change.key, null)
+        else {
+          const value = toJsonValue(change.value)
+          if (!value.ok) return value
+          next.set(change.key, { value: value.data })
+        }
+      }
+      for (const [key, item] of next) {
+        if (item) this.values.set(key, item.value)
+        else this.values.delete(key)
+      }
+      return success(undefined)
+    }
+  }
   async keys(prefix: string) {
     return success([...this.values.keys()].filter(key => key.startsWith(prefix)).sort())
   }

@@ -7,10 +7,10 @@ export interface ToolCall { id: string; name: string; args: unknown }
 export type Message =
   | { role: "user"; content: string; steer?: true }
   | { role: "system"; content: string }
-  | { role: "assistant"; content: string; calls?: ToolCall[]; continuation?: { scope: string; data: JsonValue } }
+  | { role: "assistant"; content: string; stopReason?: "complete" | "length"; calls?: ToolCall[]; continuation?: { scope: string; data: JsonValue } }
   | { role: "tool"; callId: string; result: Result<unknown> }
 /** Older adapters omit stopReason for a complete generation. */
-export type Reply = Extract<Message, { role: "assistant" }> & { stopReason?: "complete" | "length" }
+export type Reply = Extract<Message, { role: "assistant" }>
 export interface ModelConfig {
   readonly providerId: string
   readonly modelName: string
@@ -38,6 +38,8 @@ export interface ModelCatalogAdapter {
 }
 export interface ModelBinding {
   readonly model: ModelConfig
+  /** Optional host identity of the destination (for example endpoint and protocol), excluding credentials. */
+  readonly routeKey?: string
   readonly adapter: LLMAdapter
   readonly supportsTools: boolean
   readonly budget: Budget

@@ -1,5 +1,5 @@
 import { describe, failure, success, type Result } from "../core/result.js"
-import { toJsonValue, type IStorage, type JsonValue } from "./storage.js"
+import { toJsonValue, type IStorage, type JsonValue, type StorageChange } from "./storage.js"
 import { resourceId } from "./coordination.js"
 
 const objectStore = "kv"
@@ -79,11 +79,32 @@ export class IndexedDBStorage implements IStorage {
     return removed.ok ? success(undefined) : removed
   }
 
+  async applyBatch(changes: readonly StorageChange[]): Promise<Result<void>> {
+    if (!changes.length) return success(undefined)
+    const prepared: StorageChange[] = []
+    for (const change of changes) {
+      if ("remove" in change) prepared.push(change)
+      else {
+        const value = toJsonValue(change.value)
+        if (!value.ok) return value
+        prepared.push({ key: change.key, value: value.data })
+      }
+    }
+    const result = await this.request("readwrite", store => {
+      let last!: IDBRequest
+      for (const change of prepared) last = "remove" in change ? store.delete(change.key) : store.put(change.value, change.key)
+      return last
+    })
+    return result.ok ? success(undefined) : result
+  }
+
   private async request<T>(mode: IDBTransactionMode,
     submit: (store: IDBObjectStore) => IDBRequest<T>): Promise<Result<T>> {
     try {
       const transaction = this.database.transaction(objectStore, mode)
-      const request = submit(transaction.objectStore(objectStore))
+      let request: IDBRequest<T>
+      try { request = submit(transaction.objectStore(objectStore)) }
+      catch (error) { transaction.abort(); throw error }
       return await new Promise<Result<T>>(resolve => {
         // A request may succeed before a commit fails (for example, on quota exhaustion).
         transaction.oncomplete = () => resolve(success(request.result))

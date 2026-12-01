@@ -5,6 +5,7 @@ import { askSchema } from "../tools/questions.js"
 import { failedResultSchema } from "../core/result-schema.js"
 import { assistantMessageSchema, toolCallSchema as toolCall } from "../model/reply.js"
 import type { Session } from "./store.js"
+import { expectedModelSchema } from "./inbox.js"
 
 const toolResult = z.discriminatedUnion("ok", [
   // Older Web Storage records omitted data when a tool succeeded without a payload.
@@ -24,6 +25,7 @@ export const pendingApprovalSchema = z.object({
 })
 const session = z.object({
   taskId: z.string().optional(),
+  expectedModel: expectedModelSchema.optional(),
   consumedInputIds: z.array(z.string()).optional(),
   operationId: z.string().optional(),
   pendingOperations: z.array(z.object({ operationId: z.string(), call: toolCall, historyIndex: z.number().int().nonnegative(),

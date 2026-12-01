@@ -58,6 +58,7 @@ class Completion {
     if (this.reason === "length") return success({ ...reply, stopReason: "length" })
     if (this.reason !== "stop" && this.reason !== "tool_calls") return failure("模型回复未正常结束")
     if ((this.reason === "tool_calls") !== (this.calls.size > 0)) return failure("模型工具调用与结束标记不一致")
+    if (!this.calls.size && !this.content.trim()) return failure("模型没有返回正文或工具调用")
     if (this.calls.size) {
       const calls: ToolCall[] = []
       const ids = new Set<string>()

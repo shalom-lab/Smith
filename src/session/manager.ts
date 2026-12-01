@@ -15,13 +15,17 @@ const metaSchema = z.object({
   id: z.string().min(1), title: z.string(), createdAt: z.number(), updatedAt: z.number(),
   providerId: z.string().optional(), modelName: z.string().optional()
 })
-export type SessionMeta = z.infer<typeof metaSchema>
+export type SessionMeta = z.infer<typeof metaSchema> & { unreadable?: true }
 export type StoredMessage = Message & { id: string }
 const newSessionSchema = metaSchema.pick({ title: true, providerId: true, modelName: true }).partial().extend({
   systemPrompt: z.string().optional(), promptTemplateId: z.string().optional()
 })
 export interface NewSession extends z.infer<typeof newSessionSchema> {}
-type ManagedStore = SessionStore & { remove(id: string): Promise<Result<void>> }
+type ManagedStore = SessionStore & {
+  remove(id: string): Promise<Result<void>>
+  activityIndex?(): Promise<Result<Map<string, number>>>
+  indexActivity?(id: string): Promise<Result<number | null>>
+}
 /** Optional data owned by a session, such as plans stored in another driver. Cleanup must be retryable. */
 export interface SessionResource {
   removeSession(sessionId: string, lastExecution?: string): Promise<Result<void>>
@@ -49,7 +53,10 @@ function checkExchanges(messages: readonly Message[]): Result<void> {
 
 /** The directory stores metadata. StoredSessions owns execution state and formal history. */
 export class ChatSessionManager {
+  /** Directory-owned sessions must be created explicitly before a runtime may write them. */
+  readonly requireExisting = true
   private readonly directory: Catalog<SessionMeta[]>
+  private readonly unreadable = new Set<string>()
   constructor(metadata: IStorage, private readonly sessions: ManagedStore,
     private readonly prompts?: Pick<PromptManager, "get" | "getDefault"> & Partial<Pick<PromptManager, "kind">>,
     private readonly resources: readonly SessionResource[] = [], private readonly events?: EventSink) {
@@ -95,6 +102,7 @@ export class ChatSessionManager {
         await this.forget(id)
         return saved
       }
+      emitSafely(this.events, { type: "session_created", sessionId: id, detail: "会话已创建" })
       return success(meta)
     })
   }
@@ -114,11 +122,24 @@ export class ChatSessionManager {
   async list(): Promise<Result<SessionMeta[]>> {
     const entries = await this.directory.read()
     if (!entries.ok) return entries
+    if (!entries.data.length) return success([])
+    const index = await this.sessions.activityIndex?.()
+    const knownTimes = index?.ok ? index.data : undefined
     const items: SessionMeta[] = []
     for (const entry of entries.data) {
-      const state = await this.readRecent(entry.id)
-      if (!state.ok) return state
-      if (state.data) items.push({ ...entry, updatedAt: Math.max(entry.updatedAt, state.data.updatedAt ?? 0) })
+      let updatedAt = knownTimes?.get(entry.id)
+      if (updatedAt === undefined) {
+        const activity = knownTimes && this.sessions.indexActivity ? await this.sessions.indexActivity(entry.id)
+          : await this.readRecent(entry.id)
+        if (!activity.ok) {
+          items.push({ ...entry, unreadable: true })
+          continue
+        }
+        if (activity.data === null) continue
+        updatedAt = typeof activity.data === "number" ? activity.data : activity.data.updatedAt ?? 0
+      }
+      items.push({ ...entry, updatedAt: Math.max(entry.updatedAt, updatedAt),
+        ...(this.unreadable.has(entry.id) && { unreadable: true }) })
     }
     return success(items.sort((a, b) => b.updatedAt - a.updatedAt))
   }
@@ -187,7 +208,7 @@ export class ChatSessionManager {
       item.title = title.trim()
       item.updatedAt = Date.now()
       return success(undefined)
-    })
+    }, () => emitSafely(this.events, { type: "session_renamed", sessionId: id, detail: "会话已重命名" }))
   }
 
   private async withIdle<T>(id: string, work: (state: Session | null) => Promise<Result<T>>): Promise<Result<T>> {
@@ -221,7 +242,13 @@ export class ChatSessionManager {
         ? this.sessions.inbox.removeSession(id, state?.consumedInputIds ?? [], remove) : remove()
     })
     // If directory cleanup fails after deletion, reads already hide the absent snapshot.
-    return removed.ok ? this.forget(id) : removed
+    if (!removed.ok) return removed
+    const forgotten = await this.forget(id)
+    if (forgotten.ok) {
+      this.unreadable.delete(id)
+      emitSafely(this.events, { type: "session_deleted", sessionId: id, detail: "会话已删除" })
+    }
+    return forgotten
   }
 
   private editState(id: string, change: (state: Session) => Result<void>): Promise<Result<void>> {
@@ -240,7 +267,11 @@ export class ChatSessionManager {
 
   async getHistory(id: string): Promise<Result<StoredMessage[]>> {
     const loaded = await loadIndexedHistory(this.sessions, id, "full")
-    if (!loaded.ok) return loaded
+    if (!loaded.ok) {
+      this.unreadable.add(id)
+      return loaded
+    }
+    this.unreadable.delete(id)
     const { history, messageIds } = loaded.data
     return success(history.map((row, index) => ({ ...forContinuationScope(row), id: messageIds[index] })))
   }
@@ -281,12 +312,14 @@ export class ChatSessionManager {
     })
   }
 
-  clearMessages(id: string): Promise<Result<void>> {
-    return this.editState(id, state => {
+  async clearMessages(id: string): Promise<Result<void>> {
+    const cleared = await this.editState(id, state => {
       if (state.pendingOperations?.length) return failure("请先核实历史中的待确认操作")
       state.history = []
       state.messageIds = []
       return success(undefined)
     })
+    if (cleared.ok) emitSafely(this.events, { type: "session_cleared", sessionId: id, detail: "聊天记录已清空" })
+    return cleared
   }
 }

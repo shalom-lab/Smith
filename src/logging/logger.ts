@@ -40,7 +40,7 @@ const retentionSchema = z.strictObject({ first: z.number().int().nonnegative(), 
 const archiveSchema = z.strictObject({ version: z.literal(1), entries: z.array(entrySchema) })
 
 function eventMessage(phase: unknown, message: string): string {
-  return phase === "model_delta" || phase === "done" || phase === "tool_progress" ? phase : message
+  return phase === "model_delta" || phase === "done" || phase === "output_truncated" || phase === "tool_progress" ? phase : message
 }
 
 function redactEntry(entry: LogEntry): LogEntry {

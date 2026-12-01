@@ -69,12 +69,15 @@ Provider 测连与持久化分两步进行。保存前会再次核对同一个 P
 | `data.status` | 宿主接下来做什么 |
 | --- | --- |
 | `done` | 显示 `data.text`，等待下一条输入 |
+| `truncated` | 显示已保存的部分正文和输出上限提示，允许用户在原会话继续 |
 | `waiting_user_reply` | 展示 `pending.questions`，收集各题答案后调用 `resume(pending.callId, answers)` |
 | `waiting_approval` | 展示 `pending.preview`，用 `approve(pending.approvalId)` 或 `deny(pending.approvalId)` 提交决定 |
 
 同一会话可以依次完成多个任务。运行中用 `steer(text)` 补充当前任务，`send(text)` 会按当前状态选择启动或补充，`queue(text)` 显式排入后续任务，`stop()` 取消执行。收件箱和消费记录支持恢复排队输入，宿主可用 `runQueued()` 唤醒空闲队列。[输入与恢复测试](tests/interaction.ts)
 
 ## 模型接入与替换
+
+多窗口宿主可将界面选中的连接传给 `open({ requireExisting: true, expectedModel })`。内核在会话锁内检查会话是否存在，在提交用户输入前解析第一轮模型绑定，并核对后续每次生成的目标。模型菜单更改时，宿主通过 EventBus 的会话事件通知其他窗口重新读取目录和视图。[模型与会话锁回归](tests/managed-turns.test.ts)
 
 `ModelBinding` 把模型、采样参数、`LLMAdapter`、工具能力和上下文预算绑定在一起。运行时统一调用 `adapter.generate(request, signal, onTextDelta)`。宿主通过 `createOpenAIAdapter(options, protocol?)` 选择协议。OpenAI 官方 API 根地址默认走 Responses，其他地址默认走 Chat Completions；两者都可以显式覆盖。已有连接在读取时使用相同规则。[适配器接口](src/model/adapter.ts) · [协议选择](src/model/openai-protocol.ts)
 

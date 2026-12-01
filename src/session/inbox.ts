@@ -3,7 +3,13 @@ import { describe, failure, success, type Result } from "../core/result.js"
 import type { IStorage } from "../storage/storage.js"
 import type { SessionOwnership } from "./ownership.js"
 
-const input = z.object({ id: z.string(), text: z.string(), taskId: z.string().nullable() })
+export const expectedModelSchema = z.object({ providerId: z.string(), modelName: z.string(), routeKey: z.string().optional() })
+export type InputRoute = z.infer<typeof expectedModelSchema>
+export function sameInputRoute(actual: InputRoute | undefined, expected: InputRoute | undefined): boolean {
+  return !expected || (!!actual && actual.providerId === expected.providerId && actual.modelName === expected.modelName &&
+    (expected.routeKey === undefined || expected.routeKey === actual.routeKey))
+}
+const input = z.object({ id: z.string(), text: z.string(), taskId: z.string().nullable(), expectedModel: expectedModelSchema.optional() })
 export type InboxInput = z.infer<typeof input>
 
 /** A separate lock lets a host submit input while a model request holds the session lock. */
@@ -43,11 +49,28 @@ export class SessionInbox {
     return this.update(id, items => [...items, { id: crypto.randomUUID(), text, taskId }], validate)
   }
 
-  finish(id: string, taskId: string | undefined, commit: () => Promise<Result<void>>): Promise<Result<boolean>> {
+  appendRouted(id: string, text: string, taskId: string | null, expectedModel: InputRoute, validate?: () => Promise<Result<void>>) {
+    const { providerId, modelName, routeKey } = expectedModel
+    const route = { providerId, modelName, ...(routeKey !== undefined && { routeKey }) }
+    return this.update(id, items => [...items, { id: crypto.randomUUID(), text, taskId, expectedModel: route }], validate)
+  }
+
+  defer(id: string, receipts: readonly string[]) {
+    const deferred = new Set(receipts)
+    return this.update(id, items => items.map(item => deferred.has(item.id) ? { ...item, taskId: null } : item))
+  }
+
+  finish(id: string, taskId: string | undefined, commit: () => Promise<Result<void>>, route?: InputRoute): Promise<Result<boolean>> {
     return this.owner.runExclusive<boolean>(this.key(id), async () => {
       const read = await this.read(id)
       if (!read.ok) return read
-      if (read.data.some(item => item.taskId === taskId)) return success(false)
+      const queued = read.data.map(item => item.taskId === taskId && !sameInputRoute(route, item.expectedModel)
+        ? { ...item, taskId: null } : item)
+      if (queued.some((item, index) => item !== read.data[index])) {
+        const deferred = await this.storage.set(this.key(id), queued)
+        if (!deferred.ok) return deferred
+      }
+      if (queued.some(item => item.taskId === taskId)) return success(false)
       const saved = await commit()
       return saved.ok ? success(true) : saved
     })
@@ -63,9 +86,11 @@ export class SessionInbox {
       const items = await this.read(id)
       if (!items.ok) return items
       const accepted = items.data.filter(item => item.taskId === taskId)
-      const saved = await commit(accepted)
+      // Only an actual matching model request may accept routed text into history.
+      const saved = await commit(accepted.filter(item => !item.expectedModel))
       if (!saved.ok || !accepted.length) return saved
-      return this.storage.set(this.key(id), items.data.filter(item => item.taskId !== taskId))
+      return this.storage.set(this.key(id), items.data.flatMap(item => item.taskId !== taskId ? [item]
+        : item.expectedModel ? [{ ...item, taskId: null }] : []))
     })
   }
 

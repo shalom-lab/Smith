@@ -4,6 +4,7 @@ import type { Pending, PendingApproval, SessionStore } from "./store.js"
 
 export type SessionStatus = {
   taskId?: string
+  messageCount?: number
   unresolvedOperations?: { operationId: string; toolName: string }[]
 } & (
   | { status: "idle" }
@@ -14,13 +15,14 @@ export type SessionStatus = {
 
 /** Read the latest durable checkpoint. An unfinished execution may still have a live owner. */
 export async function getSessionStatus(sessions: Pick<SessionStore, "load" | "loadRecent">,
-  sessionId: string): Promise<Result<SessionStatus | null>> {
+  sessionId: string, options?: { includeMessageCount?: boolean }): Promise<Result<SessionStatus | null>> {
   try {
     const result = await (sessions.loadRecent?.(sessionId) ?? sessions.load(sessionId))
     if (!result.ok) return result
     const state = result.data
     if (!state) return success(null)
-    const task: Pick<SessionStatus, "taskId" | "unresolvedOperations"> = {}
+    const task: Pick<SessionStatus, "taskId" | "unresolvedOperations" | "messageCount"> = {}
+    if (options?.includeMessageCount) task.messageCount = (state.historyOffset ?? 0) + state.history.length
     if (state.taskId !== undefined) task.taskId = state.taskId
     if (state.pendingOperations?.length) {
       task.unresolvedOperations = state.pendingOperations.map(({ operationId, call }) => ({ operationId, toolName: call.name }))

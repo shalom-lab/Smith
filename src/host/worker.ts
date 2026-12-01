@@ -24,6 +24,7 @@ const command = z.discriminatedUnion("action", [
 type Command = z.infer<typeof command>
 const parseOutcome = createResultParser(z.discriminatedUnion("status", [
   z.object({ status: z.literal("done"), text: z.string() }),
+  z.object({ status: z.literal("truncated"), text: z.string() }),
   z.object({ status: z.literal("waiting_user_reply"), pending: pendingQuestionSchema }),
   z.object({ status: z.literal("waiting_approval"), pending: pendingApprovalSchema })
 ]) satisfies z.ZodType<Outcome>)

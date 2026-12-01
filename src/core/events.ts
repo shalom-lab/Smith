@@ -1,8 +1,9 @@
 export type AgentEvent =
   | { type: "tool_registered" | "tool_unregistered"; detail: string }
   | { type: "config_changed" | "prompts_changed" | "providers_changed" | "default_model_changed"; detail: string }
-  | { sessionId: string; type: "context_ready" | "waiting_user_reply" | "waiting_approval" | "done" | "model_capabilities" | "model_start" | "model_delta" | "model_end" | "error" | "stopped"; detail: string }
-  | { sessionId: string; type: "session_loaded" | "session_saved" | "session_error" | "session_model_changed"; detail: string }
+  | { sessionId: string; type: "context_ready" | "waiting_user_reply" | "waiting_approval" | "done" | "output_truncated" | "model_capabilities" | "model_start" | "model_delta" | "model_end" | "error" | "stopped"; detail: string }
+  | { sessionId: string; type: "session_loaded" | "session_saved" | "session_error" | "session_model_changed"
+      | "session_created" | "session_renamed" | "session_cleared" | "session_deleted"; detail: string }
   | { sessionId: string; type: "notes_changed"; detail: "saved" | "cleared" }
   | { sessionId: string; type: "tool_call" | "tool_progress"; callId: string; detail: string }
   | { sessionId: string; type: "tool_result"; callId: string; detail: string; code: number }
@@ -31,10 +32,11 @@ const categories = {
   default_model_changed: "status_change",
   tool_registered: "status_change", tool_unregistered: "status_change", session_loaded: "status_change", session_saved: "status_change",
   session_model_changed: "status_change", notes_changed: "status_change", session_error: "error", error: "error", stopped: "status_change", waiting_user_reply: "status_change",
+  session_created: "status_change", session_renamed: "status_change", session_cleared: "status_change", session_deleted: "status_change",
   waiting_approval: "status_change",
   model_capabilities: "status_change",
   context_ready: "think",
-  model_start: "status_change", model_end: "status_change", model_delta: "message", done: "message",
+  model_start: "status_change", model_end: "status_change", model_delta: "message", done: "message", output_truncated: "message",
   tool_call: "tool_call", tool_progress: "tool_call", tool_result: "tool_call"
 } as const satisfies Record<AgentEvent["type"], AgentStandardEvent["type"]>
 export class EventBus implements EventSink {

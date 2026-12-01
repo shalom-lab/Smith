@@ -20,7 +20,7 @@ export interface AgentRole {
   allowDelete?: boolean
 }
 
-type Waiting = Exclude<Outcome, { status: "done" }>
+type Waiting = Extract<Outcome, { pending: unknown }>
 export interface OrchestratorOptions {
   roles: ReadonlyMap<string, AgentRole>
   concurrency: number
@@ -121,7 +121,7 @@ export class Orchestrator {
       const grants = narrow(parent, profile.grants, request.tools, caller)
       const sessionId = crypto.randomUUID(), subTraceId = crypto.randomUUID()
       const child = this.smith.open({
-        sessionId, agentId: request.role, subTraceId, traceId: origin.traceId, grants, abortSignal: signal,
+        sessionId, requireExisting: false, agentId: request.role, subTraceId, traceId: origin.traceId, grants, abortSignal: signal,
         systemPrompt: [profile.systemPrompt, request.systemPrompt].filter(Boolean).join("\n\n"),
         maxModelRequests: Math.min(profile.maxModelRequests, request.maxModelRequests ?? profile.maxModelRequests),
         allowAskUser: profile.allowAskUser ?? false,
@@ -134,7 +134,7 @@ export class Orchestrator {
           ? this.delegation(grants, profile.delegates, [...lineage, request.role]) : undefined
       })
       let result = await child.run(request.task)
-      if (result.ok && result.data.status !== "done") {
+      if (result.ok && "pending" in result.data) {
         // A waiting child has already released its runtime controller. Close its
         // durable pending call even when the host abandons the interaction.
         let cancel!: () => void
@@ -143,7 +143,7 @@ export class Orchestrator {
         })
         signal.addEventListener("abort", cancel, { once: true })
         try {
-          while (result.ok && result.data.status !== "done") {
+          while (result.ok && "pending" in result.data) {
             signal.throwIfAborted()
             if (!this.options.handleWaiting) return failure("子 Agent 等待宿主处理：" + result.data.status)
             result = await Promise.race([this.options.handleWaiting(child, result.data, signal), aborted])
@@ -154,6 +154,7 @@ export class Orchestrator {
         }
       }
       if (!result.ok) return result
+      if (result.data.status === "truncated") return failure("子 Agent 达到输出上限，部分回复：" + result.data.text)
       if (result.data.status !== "done") return failure("子 Agent 尚未完成")
       return success({ agentId: request.role, sessionId, subTraceId, text: result.data.text })
     })
