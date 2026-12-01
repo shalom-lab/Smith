@@ -1,8 +1,12 @@
 import { describe, failure, success, type Result } from "../core/result.js"
 import type { Message, ModelBinding, ModelRequest, ToolSpec } from "./adapter.js"
 import { forContinuationScope } from "./continuation.js"
+import { prepareSections, type ContextSection } from "./context-sections.js"
+import { countRequest, outputReserve, type BudgetUnit } from "./context-budget.js"
 
 export interface Budget {
+  /** Unit shared by window, reserve and count(). Unspecified counters report generic units. */
+  unit?: BudgetUnit
   window: number
   reserve: number
   /** When inserting messages cannot reduce count(), selection can stop before reading older turns. */
@@ -75,23 +79,18 @@ function compactToolTurn(turn: readonly Message[]): Message[] | undefined {
 }
 
 function selectContext(prompt: string, history: readonly Message[], tools: readonly ToolSpec[],
-  selection: Budget | ModelBinding, hasOlder: boolean): Result<ModelRequest> | undefined {
+  selection: Budget | ModelBinding, hasOlder: boolean, sections: ReturnType<typeof prepareSections>): Result<ModelRequest> | undefined {
   const binding = "adapter" in selection ? selection : undefined
   const budget = "adapter" in selection ? selection.budget : selection
   const model = binding?.model
-  const reserve = Math.max(budget.reserve, model?.maxTokens ?? 0)
-  if (!Number.isSafeInteger(budget.window) || budget.window <= 0 || !Number.isSafeInteger(budget.reserve) ||
-      budget.reserve < 0 || !Number.isSafeInteger(reserve) || reserve >= budget.window) {
-    return failure("模型上下文预算无效")
-  }
+  const reserve = outputReserve(budget, model)
+  if (!reserve.ok) return reserve
   const requestTools = binding?.supportsTools === false ? [] : tools
   const request = (messages: Message[]): ModelRequest => ({
     ...(model && { model }), messages, tools: requestTools
   })
   const fits = (messages: Message[]) => {
-    const tokens = budget.count(request(messages))
-    if (!Number.isSafeInteger(tokens) || tokens < 0) throw new RangeError("模型 token 计数无效")
-    return tokens <= budget.window - reserve
+    return countRequest(budget, request(messages)) <= budget.window - reserve.data
   }
   try {
     const turns: Message[][] = []
@@ -103,7 +102,8 @@ function selectContext(prompt: string, history: readonly Message[], tools: reado
       turns[turns.length - 1].push(message)
     }
     const system: Message = { role: "system", content: prompt }
-    const full = [system, ...project(scoped)]
+    const prefix = [system, ...sections.pinned]
+    const full = [...prefix, ...sections.references, ...project(scoped)]
     if (fits(full)) return hasOlder ? undefined : success(request(full))
 
     const current = project(turns.pop() ?? [])
@@ -113,26 +113,42 @@ function selectContext(prompt: string, history: readonly Message[], tools: reado
     if (lastExchange) required.add(lastExchange)
     const selected = () => groups.filter(group => required.has(group)).flat()
     let recent = selected()
-    if (!fits([system, ...recent])) return failure("当前输入、工具和输出预留超出模型窗口")
+    if (!fits([...prefix, ...recent])) return failure("当前输入、工具和输出预留超出模型窗口")
+    // Try whole reference sections in host order. A large optional file cannot evict the active exchange.
+    const addReferences = () => {
+      for (const reference of sections.references) {
+        if (fits([...prefix, reference, ...recent])) prefix.push(reference)
+      }
+    }
     for (let index = groups.length - 1; index >= 0; index--) {
       if (required.has(groups[index])) continue
       required.add(groups[index])
       const candidate = selected()
-      if (!fits([system, ...candidate])) return success(request([system, ...recent]))
+      if (!fits([...prefix, ...candidate])) {
+        addReferences()
+        return success(request([...prefix, ...recent]))
+      }
       recent = candidate
     }
+    const priorCount = turns.length
     while (turns.length) {
       const turn = turns.pop()!
       const candidate = [...project(turn), ...recent]
-      if (fits([system, ...candidate])) {
+      if (fits([...prefix, ...candidate])) {
         recent = candidate
-        continue
+      } else {
+        const compact = compactToolTurn(turn)
+        if (!compact || !fits([...prefix, ...compact, ...recent])) {
+          if (turns.length === priorCount - 1) addReferences()
+          return success(request([...prefix, ...recent]))
+        }
+        recent = [...compact, ...recent]
       }
-      const compact = compactToolTurn(turn)
-      if (!compact || !fits([system, ...compact, ...recent])) return success(request([system, ...recent]))
-      recent = [...compact, ...recent]
+      // Keep the immediately preceding conversation before admitting material or still older turns.
+      if (turns.length === priorCount - 1) addReferences()
     }
-    return hasOlder ? undefined : success(request([system, ...recent]))
+    if (!priorCount) addReferences()
+    return hasOlder ? undefined : success(request([...prefix, ...recent]))
   } catch (error) { return failure(describe(error)) }
 }
 
@@ -151,7 +167,7 @@ function initialWindow(selection: Budget | ModelBinding): number {
 // An undefined result asks for an earlier turn. The leading partial turn may contain
 // steering or one end of a tool exchange, so only evaluate from a known turn boundary.
 function probeWindow(prompt: string, source: HistoryWindow, tools: readonly ToolSpec[], selection: Budget | ModelBinding,
-  size: number, isolate: boolean): Result<ModelRequest> | undefined {
+  size: number, isolate: boolean, sections: ReturnType<typeof prepareSections>): Result<ModelRequest> | undefined {
   let start = Math.max(0, source.history.length - size)
   const hasOlder = start > 0 || (source.historyOffset ?? 0) > 0
   if (hasOlder) {
@@ -159,26 +175,32 @@ function probeWindow(prompt: string, source: HistoryWindow, tools: readonly Tool
     if (start === source.history.length) return undefined
   }
   const recent = start ? source.history.slice(start) : source.history
-  return selectContext(prompt, isolate ? structuredClone(recent) : recent, tools, selection, hasOlder)
+  return selectContext(prompt, isolate ? structuredClone(recent) : recent, tools, selection, hasOlder, sections)
 }
 
 export function buildContext(prompt: string, history: readonly Message[], tools: readonly ToolSpec[],
-  selection: Budget | ModelBinding): Result<ModelRequest> {
-  for (let size = initialWindow(selection); ; size *= 2) {
-    const result = probeWindow(prompt, { history }, tools, selection, size, false)
-    if (result) return result
-  }
+  selection: Budget | ModelBinding, options?: AbortSignal | { sections: readonly ContextSection[] }): Result<ModelRequest> {
+  try {
+    if (options && "aborted" in options && options.aborted) return failure("上下文构建已取消", 499)
+    const sections = prepareSections(options && "sections" in options ? options.sections : [])
+    for (let size = initialWindow(selection); ; size *= 2) {
+      const result = probeWindow(prompt, { history }, tools, selection, size, false, sections)
+      if (result) return result
+    }
+  } catch (error) { return failure(describe(error)) }
 }
 
 /** prepend() reads one older page. prepend(Infinity) requests the full prefix when the counter requires it. */
 export async function buildPagedContext(prompt: string, source: HistoryWindow, tools: readonly ToolSpec[],
-  selection: Budget | ModelBinding, signal: AbortSignal, prepend: (pages?: number) => Promise<Result<void>>): Promise<Result<ModelRequest>> {
+  selection: Budget | ModelBinding, signal: AbortSignal, prepend: (pages?: number) => Promise<Result<void>>,
+  materials: readonly ContextSection[] = []): Promise<Result<ModelRequest>> {
   try {
+    const sections = prepareSections(materials)
     let size = initialWindow(selection)
     for (;;) {
       signal.throwIfAborted()
       if (size !== Infinity || !source.historyOffset) {
-        const result = probeWindow(prompt, source, tools, selection, size, true)
+        const result = probeWindow(prompt, source, tools, selection, size, true, sections)
         if (result) return result
       }
       if (size < source.history.length) {

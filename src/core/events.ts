@@ -1,7 +1,10 @@
+import type { ContextUsageSnapshot } from "../session/context-usage.js"
+
 export type AgentEvent =
   | { type: "tool_registered" | "tool_unregistered"; detail: string }
   | { type: "config_changed" | "prompts_changed" | "providers_changed" | "default_model_changed"; detail: string }
-  | { sessionId: string; type: "context_ready" | "waiting_user_reply" | "waiting_approval" | "done" | "output_truncated" | "model_capabilities" | "model_start" | "model_delta" | "model_end" | "error" | "stopped"; detail: string }
+  | { sessionId: string; type: "context_ready"; detail: string; contextUsage?: ContextUsageSnapshot | null }
+  | { sessionId: string; type: "waiting_user_reply" | "waiting_approval" | "done" | "output_truncated" | "model_capabilities" | "model_start" | "model_delta" | "model_end" | "error" | "stopped"; detail: string }
   | { sessionId: string; type: "session_loaded" | "session_saved" | "session_error" | "session_model_changed"
       | "session_created" | "session_renamed" | "session_cleared" | "session_deleted"; detail: string }
   | { sessionId: string; type: "notes_changed"; detail: "saved" | "cleared" }
@@ -9,6 +12,7 @@ export type AgentEvent =
   | { sessionId: string; type: "tool_result"; callId: string; detail: string; code: number }
 export interface EventOrigin { agentId: string; traceId: string; subTraceId?: string }
 export interface AgentStandardEvent extends EventOrigin {
+  contextUsage?: ContextUsageSnapshot | null
   sessionId?: string
   callId?: string
   type: "think" | "message" | "tool_call" | "error" | "status_change"
@@ -63,7 +67,10 @@ export class EventBus implements EventSink {
     for (const [listener, registration] of [...this.listeners]) {
       if (this.listeners.get(listener) !== registration) continue
       try {
-        const pending = listener({ ...detail }, { ...standard })
+        const pending = detail.type === "context_ready" && detail.contextUsage !== undefined
+          ? listener({ ...detail, contextUsage: structuredClone(detail.contextUsage) },
+            { ...standard, contextUsage: structuredClone(detail.contextUsage) })
+          : listener({ ...detail }, { ...standard })
         if (pending != null && (typeof pending === "object" || typeof pending === "function")) {
           void Promise.resolve(pending).catch(() => {})
         }

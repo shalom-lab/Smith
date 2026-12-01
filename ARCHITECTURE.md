@@ -87,6 +87,24 @@ Responses 适配器使用 `store: false`，从 Smith 会话历史构造每次请
 
 一次对话可以产生远大于模型窗口的文件。下一轮追问时，默认上下文构建器先尝试带上完整历史。已完成的旧工具轮超出预算时，会尝试保留用户要求、最终回复和小型工具回执，例如成功写入的文件路径与版本。完整参数和正文仍留在会话与工作区里。宿主可授权 `search_history` 浏览近期发言，并用 `read_file` 分段回读文件。[长文件追问回归](tests/artifact-followup.ts)
 
+### 上下文构建与用量
+
+`src/model/context.ts` 提供可独立使用的构建策略；Runtime 为每次模型请求选定绑定、权限内的工具和本会话的历史，构建完毕再交给 `LLMAdapter.generate`。会话中保存的全部消息、笔记和文件，与此次实际入模的材料各有自己的生命周期。模型适配器负责供应商协议和私有续接数据。[上下文构建](src/model/context.ts) · [运行时](src/runtime/agent.ts)
+
+| 输入 | 默认选择与预算 |
+| --- | --- |
+| 系统提示、宿主任务指导 | 始终纳入。指导必须来自宿主信任的配置。 |
+| 当前输入、补充指令与工具交换 | 保住当前输入和最近必须配对的调用及结果；放不下时报告超限。 |
+| 近期对话 | 优先保留紧邻的上一轮，必要时使用带文件路径和版本的工具回执。 |
+| 记忆、任务计划和工作区材料 | 宿主通过 `contextSections` 显式提供。使用参考资料消息，按宿主顺序整段试放，超过剩余预算时跳过该段。更早的历史继续使用剩余空间。 |
+| 工具定义 | 计入实际发给模型的工具 schema，包括本轮按需展开的工具；纯文本绑定使用空工具表。 |
+
+`measureContextUsage(request, budget)` 通过宿主计数器度量最终请求。分项按顺序计算增量，消息结构与模型字段产生的开销单列。无法可靠分摊时保留总数并标为未细分。工具调用消息里的正文和供应商续接信息计入工具调用组。预算单位可以是 tokens、UTF-8 字节或宿主计量单位。字节预算中的回复预留也采用字节；供应商的输出 token 限制通过适配器独立发送。
+
+预估跟随草稿和模型选择变化，在内存中使用。实际请求的统计按 `sessionId` 隔离，只随原有会话检查点保存最近一份，包含计数、模型标识和时间。进程在请求中途硬退出时，重开会话可读到最近一次成功保存的快照。[宿主用法](docs/创建与运行Agent.md#查看发给模型的上下文占用)
+
+OpenAI 的会话指南说明了输入、输出和推理对模型窗口的占用。Anthropic 的工程实践展示了保留文件路径、按需回读正文的做法。Vercel AI SDK 的逐步准备接口允许每次请求分别调整消息与工具。Smith 采用这些边界，宿主可以替换模型、存储和材料来源。[OpenAI 会话窗口](https://developers.openai.com/api/docs/guides/conversation-state) · [Anthropic 上下文工程](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents) · [AI SDK 逐步控制](https://ai-sdk.dev/docs/agents/loop-control)
+
 Windows 上如果浏览器走手动代理，而 CLI 报 `fetch failed`，可在本机 `.env` 让 Node 使用同一个代理。以下配置适用于已验证的 Node.js 22.23.2，请把端口替换为系统代理的实际值。终端已有 `NODE_OPTIONS` 时，将参数追加到原值。[Node.js 代理启动参数](https://nodejs.org/download/release/v22.21.0/docs/api/cli.html#--use-env-proxy)
 
 ```dotenv

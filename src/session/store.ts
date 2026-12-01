@@ -6,6 +6,7 @@ import type { Message, ToolCall } from "../model/adapter.js"
 import type { Ask } from "../tools/questions.js"
 import { BrowserOwnership, MemoryOwnership, type SessionOwnership } from "./ownership.js"
 import { SessionInbox, type InputRoute } from "./inbox.js"
+import type { ContextUsageSnapshot } from "./context-usage.js"
 export interface Pending extends Ask { callId: string }
 export interface PendingApproval {
   approvalId: string
@@ -14,6 +15,7 @@ export interface PendingApproval {
   preconditionToken: string
 }
 export interface Session {
+  contextUsage?: ContextUsageSnapshot
   taskId?: string
   expectedModel?: InputRoute
   consumedInputIds?: string[]
@@ -50,6 +52,8 @@ export interface SessionStore {
   load(id: string, origin?: EventOrigin): Promise<Result<Session | null>>
   save(id: string, session: Session): Promise<Result<void>>
   loadRecent?(id: string, origin?: EventOrigin): Promise<Result<Session | null>>
+  /** Read a detached recent snapshot for UI estimates without publishing a runtime load event. */
+  inspectRecent?(id: string): Promise<Result<Session | null>>
   /** Read the page ending at beforeOffset from this loadRecent snapshot without growing or moving its history. */
   readPreviousHistoryPage?(id: string, snapshot: Session, beforeOffset: number): Promise<Result<HistoryPage>>
   /** Prepend up to this many immutable pages. Infinity loads all earlier messages. */
@@ -92,6 +96,7 @@ export class StoredSessions implements SessionStore {
     return result
   }
   loadRecent(id: string, origin?: EventOrigin) { return this.load(id, origin, true) }
+  inspectRecent(id: string) { return this.access(id, () => this.pages.load(id, true)) }
   readPreviousHistoryPage(id: string, snapshot: Session, beforeOffset: number) {
     return this.access(id, () => this.pages.previous(id, snapshot, beforeOffset))
   }

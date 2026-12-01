@@ -317,6 +317,7 @@ export class ChatSessionManager {
       if (state.pendingOperations?.length) return failure("请先核实历史中的待确认操作")
       state.history = []
       state.messageIds = []
+      delete state.contextUsage
       return success(undefined)
     })
     if (cleared.ok) emitSafely(this.events, { type: "session_cleared", sessionId: id, detail: "聊天记录已清空" })

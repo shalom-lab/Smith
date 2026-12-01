@@ -50,6 +50,8 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 
 ## 正式会话与消息
 
+`Budget.unit` 可为 `tokens`、`bytes` 或 `units`。现有未声明单位的计数器显示为宿主计量单位。`ContextUsage` 给出 `used/window/usedPercent/reserved/remaining/breakdown`，`estimated` 标记本地估算。运行中订阅 `context_ready` 即可接收快照，重开实例后用 `getContextUsage()` 查询同一会话。宿主可用 `contextSections` 提供可信任务指导或带来源分类的参考材料。[用量接口与草稿预估](创建与运行Agent.md#查看发给模型的上下文占用)
+
 `SessionStore.load/save` 是完整会话的读写接口。宿主可以另外实现一组分页方法。`loadRecent` 读取带 `historyOffset` 的消息后缀，`prependHistory` 在同一对象上补入上一页，`saveRecent` 提交运行状态和追加消息，`archivedCallIds` 提供跨页去重所需的工具调用标识。Runtime 在这四个方法都可用时启用增量路径。历史检索还可使用 `readPreviousHistoryPage(id, snapshot, beforeOffset)` 逐页读取同一快照，释放已经扫描的正文。修改旧消息使用完整读写接口。[会话契约](../src/session/store.ts)
 
 当预算计数器保证插入消息后计数单调不减时，宿主可声明 `Budget.monotonic: true`。默认上下文构建器据此在确定窗口后结束读取。未声明该性质的计数器保留全量选取语义；宿主注入的 `ContextBuilder`（包括摘要器）获得完整历史的独立副本。[预算与分页选取](../src/model/context.ts)

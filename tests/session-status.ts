@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { z } from "zod"
-import { AgentRuntime, MemoryOwnership, MemoryStorage, StoredSessions, ToolRegistry, failure, getSessionStatus, success,
+import { AgentRuntime, MemoryOwnership, MemoryStorage, StoredSessions, ToolRegistry, failure, getSessionContextUsage, getSessionStatus, success,
   type LLMAdapter, type Session } from "../src/index.js"
 
 test("a host can recover questions and approval previews and act on their persisted IDs", async () => {
@@ -45,7 +45,10 @@ test("a host can recover questions and approval previews and act on their persis
   const done = await open().approve(approval.pending.approvalId)
   assert.equal(done.data?.status, "done")
   assert.equal(writes, 1)
-  assert.deepEqual((await getSessionStatus(openStore(), "s")).data, { status: "idle", taskId: question.taskId })
+  const latest = await getSessionContextUsage(openStore(), "s")
+  assert.ok(latest.ok && latest.data)
+  assert.deepEqual((await getSessionStatus(openStore(), "s")).data,
+    { status: "idle", taskId: question.taskId, contextUsage: latest.data })
 })
 
 test("reading an unfinished checkpoint uses a recent snapshot without recovering or editing it", async () => {

@@ -3,9 +3,14 @@ import { waitWithSignal } from "../core/abort.js"
 import type { ProviderSelection } from "../config/providers.js"
 import { sameInputRoute, type InboxInput } from "../session/inbox.js"
 import { describe, failure, success, type Result } from "../core/result.js"
-import type { EventSink, EventOrigin } from "../core/events.js"
-import type { LLMAdapter, ToolCall, ModelBinding, ToolSpec } from "../model/adapter.js"
-import { buildPagedContext, type Budget, type ContextBuilder } from "../model/context.js"
+import { emitSafely, type EventSink, type EventOrigin } from "../core/events.js"
+import type { LLMAdapter, ToolCall, ModelBinding, ModelRequest, ToolSpec, Message } from "../model/adapter.js"
+import { buildContext as defaultBuildContext, buildPagedContext, type Budget, type ContextBuilder } from "../model/context.js"
+import { insertSections, prepareSections, type ContextSections } from "../model/context-sections.js"
+import { countRequest, outputReserve } from "../model/context-budget.js"
+import { measureContextUsage, type ContextUsage } from "../model/context-usage.js"
+import { liveContextUsage, publishContextUsage, releaseContextUsage } from "../session/context-usage.js"
+import { getSessionContextUsage } from "../session/status.js"
 import { forContinuationScope } from "../model/continuation.js"
 import type { Session, SessionStore, Pending, PendingApproval } from "../session/store.js"
 import type { SessionOwnership } from "../session/ownership.js"
@@ -37,6 +42,7 @@ interface CommonOptions {
   allowAskUser?: boolean
   delegation?: Delegation
   buildContext?: ContextBuilder
+  contextSections?: ContextSections
   sessionId: string
   requireExisting?: boolean
   expectedModel?: ExpectedModel
@@ -85,7 +91,36 @@ export class AgentRuntime {
   constructor(private options: RuntimeOptions) {
     if (options.expectedModel) this.options = { ...options, expectedModel: { ...options.expectedModel } }
   }
+  /** Estimate a new user turn locally. Does not commit the draft or run a model, tool or summarizer. */
+  async previewContextUsage(draft = "", abort?: AbortSignal): Promise<Result<ContextUsage>> {
+    const { sessions, sessionId, requireExisting, abortSignal, buildContext, tools, systemPrompt } = this.options
+    const signal = abort && abortSignal ? AbortSignal.any([abort, abortSignal]) : abort ?? abortSignal ?? new AbortController().signal
+    try {
+      signal.throwIfAborted()
+      if (typeof draft !== "string") return failure("草稿须为文本", 400)
+      if (requireExisting && !sessions.ownership) return failure("受管会话需要共享会话锁")
+      if (buildContext && buildContext !== defaultBuildContext) return failure("自定义上下文构建器在运行时执行，请查看最近一次请求", 501)
+      const loaded = await waitWithSignal(signal, () => supportsPagedHistory(sessions) && sessions.inspectRecent
+        ? sessions.inspectRecent(sessionId) : this.readRecent())
+      if (!loaded.ok) return loaded
+      if (!loaded.data && requireExisting) return failure("会话已删除或不存在", 404)
+      if (loaded.data?.active || loaded.data?.pending || loaded.data?.approval) return failure("当前会话有执行中的任务，请查看最近一次请求", 409)
+      const selected = await this.selectModel(signal)
+      if (!selected.ok) return selected
+      const state: Session = loaded.data ?? { prompt: systemPrompt, history: [], expanded: [], remaining: [], pending: null, rounds: 0, active: false }
+      const visible = [...this.builtins(), ...tools.visible([])]
+      const projection = await waitWithSignal(signal, () => this.modelContext(state, visible, selected.data, signal, { draft }))
+      if (!projection.ok) return projection
+      const binding = selected.data
+      const adapter = "adapter" in binding ? binding.supportsTools && binding.adapter : this.options.model
+      const scope = adapter ? adapter.continuationScope?.(projection.data.model) : undefined
+      const request = this.finalModelRequest(projection.data, scope)
+      const budget = "adapter" in selected.data ? selected.data.budget : selected.data
+      return measureContextUsage(request, budget)
+    } catch (error) { return failure(describe(error), signal.aborted ? 499 : 1) }
+  }
   get sessionId() { return this.options.sessionId }
+  getContextUsage() { return getSessionContextUsage(this.options.sessions, this.sessionId) }
 
   private async readRecent(origin?: EventOrigin) {
     const { sessions, sessionId } = this.options
@@ -382,7 +417,10 @@ export class AgentRuntime {
       if (active.has(sessionId)) return failure("当前会话正在运行")
       active.set(sessionId, controller)
       try { return await work() }
-      finally { active.delete(sessionId) }
+      finally {
+        active.delete(sessionId)
+        releaseContextUsage(sessions, sessionId)
+      }
     })
   }
 
@@ -747,18 +785,28 @@ export class AgentRuntime {
         request.data.model?.modelName !== expected.modelName))
         return failure("请求模型与已确认的会话模型不一致", 409)
       const scope = supportsTools ? model.continuationScope?.(request.data.model) : undefined
-      const modelRequest = { ...request.data, ...(request.data.model && { model: { ...request.data.model } }),
-        messages: request.data.messages.map(message => forContinuationScope(message, scope)) }
-      this.event("context_ready", `第 ${state.rounds + 1} 轮，发送 ${request.data.messages.length} 条消息和 ${request.data.tools.length} 个工具定义`)
-      this.event("model_start", "")
+      const modelRequest = this.finalModelRequest(request.data, scope)
       let streaming = true
       let streamedText = ""
-      const rawReply = await waitWithSignal(signal, () => model.generate(modelRequest, signal, text => {
-        if (streaming && !signal.aborted) {
-          streamedText += text
-          this.event("model_delta", text)
-        }
-      })).finally(() => { streaming = false })
+      const rawReply = await waitWithSignal(signal, () => {
+        const measured = measureContextUsage(modelRequest, "budget" in selection ? selection.budget : selection)
+        const identity = modelRequest.model
+        const snapshot = measured.ok ? { usage: measured.data, measuredAt: Date.now(),
+          ...(identity && { providerId: identity.providerId, modelName: identity.modelName }) } : null
+        emitSafely(options.events, { type: "context_ready", sessionId: this.sessionId, contextUsage: structuredClone(snapshot),
+          detail: `第 ${state.rounds + 1} 轮，发送 ${modelRequest.messages.length} 条消息和 ${modelRequest.tools.length} 个工具定义` }, this.origin)
+        this.event("model_start", "")
+        signal.throwIfAborted()
+        // A synchronous event listener may cancel before dispatch. In that case the
+        // interrupted checkpoint must retain the preceding request's measurement.
+        publishContextUsage(options.sessions, this.sessionId, snapshot)
+        return model.generate(modelRequest, signal, text => {
+          if (streaming && !signal.aborted) {
+            streamedText += text
+            this.event("model_delta", text)
+          }
+        })
+      }).finally(() => { streaming = false })
       signal.throwIfAborted()
       const reply = parseModelReply(rawReply, "LLMAdapter.generate")
       if (!reply.ok) return reply
@@ -887,11 +935,28 @@ export class AgentRuntime {
     } finally { running = false }
   }
 
-  private async modelContext(state: Session, tools: ToolSpec[], selection: Budget | ModelBinding, signal: AbortSignal) {
-    const { sessions, sessionId, buildContext } = this.options
-    const prepend = (pages?: number) => sessions.prependHistory?.(sessionId, state, pages)
-      ?? Promise.resolve(failure("会话仓库未提供历史分页"))
-    if (!buildContext) return buildPagedContext(state.prompt, state, tools, selection, signal, prepend)
+  private finalModelRequest(request: ModelRequest, scope?: string): ModelRequest {
+    return { ...request, ...(request.model && { model: { ...request.model } }),
+      messages: request.messages.map(message => forContinuationScope(message, scope)) }
+  }
+
+  private async modelContext(state: Session, tools: ToolSpec[], selection: Budget | ModelBinding, signal: AbortSignal, preview?: { draft: string }) {
+    const { sessions, sessionId, buildContext, contextSections } = this.options
+    const materials = typeof contextSections === "function"
+      ? await contextSections({ sessionId, taskId: preview ? undefined : state.taskId, signal, mode: preview ? "preview" : "request" })
+      : contextSections ?? []
+    signal.throwIfAborted()
+    const draft: Message[] = preview?.draft ? [{ role: "user", content: preview.draft }] : []
+    const view = preview ? { history: [...state.history, ...draft], historyOffset: state.historyOffset } : state
+    const prepend = async (pages?: number) => {
+      const page = await sessions.prependHistory?.(sessionId, state, pages) ?? failure("会话仓库未提供历史分页")
+      if (page.ok && preview) {
+        view.history = [...state.history, ...draft]
+        view.historyOffset = state.historyOffset
+      }
+      return page
+    }
+    if (!buildContext || buildContext === defaultBuildContext) return buildPagedContext(state.prompt, view, tools, selection, signal, prepend, materials)
     // Host builders (including summarizers) are entitled to a detached, complete history.
     while (state.historyOffset) {
       signal.throwIfAborted()
@@ -903,11 +968,31 @@ export class AgentRuntime {
     const scope = "adapter" in selection ? selection.supportsTools && selection.adapter.continuationScope?.(selection.model)
       : this.options.model?.continuationScope?.()
     const history = state.history.map(row => forContinuationScope(row, scope || undefined))
-    return buildContext(state.prompt, structuredClone(history), tools, selection, signal)
+    if (!materials.length) return buildContext(state.prompt, structuredClone(history), tools, selection, signal)
+    const { pinned, references } = prepareSections(materials)
+    const budget = "adapter" in selection ? selection.budget : selection
+    const wrapped = { ...budget, count: (request: ModelRequest) => budget.count(insertSections(request, pinned)) }
+    const composed = await buildContext(state.prompt, structuredClone(history), tools,
+      "adapter" in selection ? { ...selection, budget: wrapped } : wrapped, signal)
+    if (!composed.ok) return composed
+    const reserve = outputReserve(budget, composed.data.model)
+    if (!reserve.ok) return reserve
+    const fits = (request: ModelRequest) => countRequest(budget, request) <= budget.window - reserve.data
+    let result = insertSections(composed.data, pinned)
+    if (!fits(result)) return failure("自定义上下文与任务指导超出模型窗口")
+    const admitted = [...pinned]
+    for (const reference of references) {
+      const candidate = insertSections(composed.data, [...admitted, reference])
+      if (fits(candidate)) { admitted.push(reference); result = candidate }
+    }
+    return success(result)
   }
 
   private async save(state: Session) {
     const { sessions, sessionId } = this.options
+    const usage = liveContextUsage(sessions, sessionId)
+    if (usage === null) delete state.contextUsage
+    else if (usage !== undefined) state.contextUsage = usage
     const result = state.historyOffset !== undefined && supportsPagedHistory(sessions)
       ? await sessions.saveRecent(sessionId, state) : await sessions.save(sessionId, state)
     if (result.ok && state.active && this.startedTask && state.taskId === this.startedTask) this.markInputReady?.()

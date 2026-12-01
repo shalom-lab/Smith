@@ -6,6 +6,7 @@ import { failedResultSchema } from "../core/result-schema.js"
 import { assistantMessageSchema, toolCallSchema as toolCall } from "../model/reply.js"
 import type { Session } from "./store.js"
 import { expectedModelSchema } from "./inbox.js"
+import { contextUsageSnapshotSchema } from "./context-usage.js"
 
 const toolResult = z.discriminatedUnion("ok", [
   // Older Web Storage records omitted data when a tool succeeded without a payload.
@@ -24,6 +25,7 @@ export const pendingApprovalSchema = z.object({
   approvalId: z.string(), call: toolCall, preview: z.string(), preconditionToken: z.string()
 })
 const session = z.object({
+  contextUsage: contextUsageSnapshotSchema.optional().catch(undefined),
   taskId: z.string().optional(),
   expectedModel: expectedModelSchema.optional(),
   consumedInputIds: z.array(z.string()).optional(),
@@ -49,5 +51,6 @@ export function decodeSession(value: JsonValue): Result<Session | null> {
   if (value === null) return success(null)
   const parsed = session.safeParse(value)
   if (!parsed.success) return failure("无法读取会话，存储数据与会话格式不符：" + parsed.error.message)
+  if (parsed.data.contextUsage === undefined) delete parsed.data.contextUsage
   return success(parsed.data)
 }

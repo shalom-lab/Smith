@@ -2,6 +2,7 @@ import { failure, success, type Result } from "../core/result.js"
 import type { Message, ModelBinding, ModelRequest, ToolSpec } from "./adapter.js"
 import { buildContext, type Budget } from "./context.js"
 import { forContinuationScope } from "./continuation.js"
+import { countRequest, outputReserve } from "./context-budget.js"
 
 export type HistorySummarizer = (omitted: readonly Message[], signal: AbortSignal) => Promise<Result<string>>
 
@@ -55,10 +56,11 @@ export function createSummarizingContextBuilder(summarize: HistorySummarizer) {
       const [system, ...recent] = baseline.data.messages
       const candidate: ModelRequest = { ...baseline.data, messages: [system, note, ...recent] }
       const budget = "adapter" in selection ? selection.budget : selection
-      const reserve = Math.max(budget.reserve, candidate.model?.maxTokens ?? 0)
-      const count = budget.count(candidate)
+      const reserve = outputReserve(budget, candidate.model)
+      if (!reserve.ok) return baseline
+      const count = countRequest(budget, candidate)
       if (signal.aborted) return cancelled()
-      return Number.isSafeInteger(count) && count >= 0 && count <= budget.window - reserve
+      return count <= budget.window - reserve.data
         ? success(candidate) : baseline
     } catch { return signal.aborted ? cancelled() : baseline }
     finally { signal.removeEventListener("abort", abort) }

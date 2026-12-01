@@ -64,7 +64,7 @@ const offlineAdapter: LLMAdapter = {
 function chooseModel(): ModelBinding {
   const mode = process.env.SMITH_MODEL_MODE ?? "offline"
   // This demo budgets one unit per serialized UTF-8 byte. Hosts can inject the model's tokenizer.
-  const budget: ModelBinding["budget"] = { window: 16000, reserve: 1024, monotonic: true,
+  const budget: ModelBinding["budget"] = { window: 16000, reserve: 1024, unit: "bytes", monotonic: true,
     count: request => new TextEncoder().encode(JSON.stringify(request)).length }
   if (mode === "offline") return { model: { providerId: "local", modelName: "offline-text-stats" },
     adapter: offlineAdapter, supportsTools: true, budget }

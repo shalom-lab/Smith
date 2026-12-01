@@ -66,9 +66,37 @@ if (result.data.status === "done") console.log(result.data.text)
 | `allowNetwork`、`allowDelete` | 设为 `false` 时，拒绝声明了对应网络或删除能力的工具。宿主注册工具时应标明这些能力。 |
 | `maxModelRequests` | 一次任务最多请求模型多少次，默认 `16`。可以为子 Agent 设置更小的上限。 |
 | `currentModel`、`buildContext` | 可为本实例单独选择模型绑定，或定制每次发给模型的上下文。省略时使用宿主的模型绑定和默认上下文构建器。 |
+| `contextSections` | 按需补充任务指导、记忆、计划或工作区资料。可传数组，也可传按会话和本轮任务读取资料的函数。 |
 | `abortSignal`、`allowAskUser` | 宿主可通过 `AbortSignal` 取消执行。`allowAskUser` 默认开启，设为 `false` 后关闭内建的 `ask_user`。 |
 | `agentId`、`traceId`、`subTraceId` | 分别标识 Agent、根链路和子链路，用于关联事件与日志。普通单 Agent 可以省略。 |
 | `delegation` | 注入委派能力。当 `roles` 含有可用角色且提供 `spawn` 时，本实例开放内建的 `spawn_agent`。 |
+
+## 查看发给模型的上下文占用
+
+```ts
+const agent = smith.open({
+  sessionId: "chat-001",
+  systemPrompt: "你是中文写作助手。",
+  contextSections: [
+    { kind: "instructions", content: "核对引用时，先读取作者指定的文件。" },
+    { kind: "workspace", content: "当前工作区保存 UTF-8 文本，路径相对于项目根目录。" },
+  ],
+})
+
+const preview = await agent.previewContextUsage("请核对刚才那篇文章的引用")
+if (preview.ok) {
+  const { used, window, unit, usedPercent, reserved, remaining, breakdown } = preview.data
+  console.log({ used, window, unit, usedPercent, reserved, remaining, breakdown })
+}
+
+await agent.run("请核对刚才那篇文章的引用")
+const last = await agent.getContextUsage()
+if (last.ok && last.data) console.log(last.data.modelName, last.data.usage)
+```
+
+草稿预估适用于空闲会话和内置构建器。它从当前模型绑定、可见工具及会话历史重新选取材料，只在内存中计算。带外部摘要等副作用的自定义构建器可在实际运行后读取快照。动态材料函数会收到 `{ sessionId, taskId, mode, signal }`，请让预览分支只读取本地材料，并响应取消。
+
+每次实际模型请求的 `context_ready` 事件提供同一份统计。宿主重新打开会话时，可用 `getSessionContextUsage(smith.sessions, id)` 或 `agent.getContextUsage()` 读取最近快照。空会话或升级前从未记录用量的会话返回 `success(null)`。快照按会话保存；清空对话会清除它。回复预留与已用量分别计算，各分项百分比的分母均为该次请求的配置窗口。
 
 ## 给 Agent 开放会话历史与笔记
 
