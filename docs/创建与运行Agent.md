@@ -151,24 +151,27 @@ const editorRole: AgentRole = {
 只需使用一个目录时，宿主将工具注册表绑定到一个工作区，再按 Agent 授予读写权限。下面的例子沿用已创建的 `smith`，让 Web 宿主把虚拟文件保存在 IndexedDB。
 
 ```ts
-import { IndexedDBStorage, StorageWorkspaceFiles, registerFileTools, type Grant } from "smith-agent-harness"
+import { IndexedDBStorage, StorageWorkspaceFiles, registerFileTools, withWorkspaceEvents, type Grant } from "smith-agent-harness"
 
 const opened = await IndexedDBStorage.open({ name: "smith-web" })
 if (!opened.ok) throw new Error(opened.msg)
-const files = new StorageWorkspaceFiles(opened.data, "project-42")
-// 文件浏览器通过此方法列出本工作区的相对路径，文件正文按需读取。
-const paths = await files.listPaths(new AbortController().signal)
+const workspaceId = "project-42"
+const driver = new StorageWorkspaceFiles(opened.data, workspaceId)
+const files = withWorkspaceEvents(driver, workspaceId, smith.events)
 const installed = registerFileTools(smith.registry, files)
 if (!installed.ok) throw new Error(installed.msg)
 const grants = new Map<string, Grant>([
   ["list_files", "discoverable"],
   ["read_file", "discoverable"],
-  ["write_file", { visibility: "discoverable", permission: "ask" }]
+  ["write_file", { visibility: "discoverable", permission: "ask" }],
+  ["edit_file", { visibility: "discoverable", permission: "ask" }]
 ])
 const editor = smith.open({ sessionId: "chat-001", systemPrompt: "你是项目助手。", grants })
 ```
 
 需要刷新后继续审批的宿主，可在注册文件或笔记工具时传入第三个参数 `{ approvalScope }`。标识须绑定实际数据库及工作区，更换目标时随之更改。内核还会核对工具修订、会话、执行、内容和文件版本。省略时，重建注册表后将重新预览。
+
+文件编辑器也应通过上例中的 `files.writeText` 保存。每次成功写入后，订阅 `smith.events.subscribe(...)` 的宿主可按 `event.type === "workspace_files_changed" && event.workspaceId === workspaceId` 刷新当前目录。事件只提示重新读取，文件内容和文件名留在工作区。在项目中，这里的 ID 取挂载记录的 `workspaceId`，模型选择目录时传挂载记录的 `id` 作为 `rootId`。
 
 | 宿主 | 注入给 `registerFileTools` 的实现 |
 | --- | --- |
@@ -180,6 +183,8 @@ const editor = smith.open({ sessionId: "chat-001", systemPrompt: "你是项目�
 Tauri 的 capability 需要 `fs:allow-open`、`fs:allow-read`、`fs:allow-write`、`fs:allow-lstat`、`fs:allow-fstat`、`fs:allow-exists`、`fs:allow-rename`、`fs:allow-remove` 和 `core:resources:allow-close`。路径作用域包括授权根本身及其允许访问的文件。在启用 `requireLiteralLeadingDot` 的平台上，还需显式允许授权目录中的 `.smith-workspace.lock` 和 `.smith-workspace-*.tmp`，用于协调写入、暂存与清理。[Tauri 文件系统作用域](https://v2.tauri.app/plugin/file-system/)
 
 文件工具接受以 `/` 分隔的相对路径和不超过 1 MiB 的 UTF-8 文本。`read_file({ path, offset?, length?, revision? })` 返回文本片段、版本和 `nextOffset`。翻页时原样传回版本和偏移量，偏移量按 UTF-16 码元计数。`write_file({ path, text, expectedRevision? })` 会替换整份文本。编辑已有内容时，传刚读到的 `revision`；仅新建时传 `null`。省略时，审批绑定到预览那一刻的版本。如果指定的版本已过期，工具返回 `409` 供模型重新读取。[工具定义](../src/tools/workspace.ts)
+
+只改一处文字时，先用 `read_file` 获取原文和版本，再调用 `edit_file({ path, expectedRevision, oldText, newText })`。例如将一条任务标为完成，可以传 `oldText: "- [ ] 核对引用"` 和 `newText: "- [x] 核对引用"`。原文须逐字匹配一次，包括空格和换行。找不到原文或存在多处匹配时返回 `422`，可以补上相邻文字缩小范围。传空字符串作为 `newText` 会删除匹配的片段。版本过期返回 `409`，成功写入返回新的 `revision`。项目中的文件还可传 `rootId`。
 
 本机适配器在已有父目录内创建文件，会拒绝遍历、符号链接以及 `.git`、`.env` 等受保护路径。CLI 和 Tauri 用同目录写锁协调 Smith 写入，并在发布前复核目标。对于同时使用其他编辑器的项目，复核与操作系统替换之间仍有一个竞争窗口。Tauri 对硬链接的检测取决于原生插件提供的元数据，Windows 插件没有硬链接计数。应把本机适配器绑定到用户信任的项目，并在 Tauri 原生端限制目录权限。[本机路径策略](../src/workspace/native-policy.ts) · [Tauri 文件元数据](https://v2.tauri.app/reference/javascript/fs/#fileinfo)
 
@@ -218,7 +223,10 @@ export async function openWritingProject(currentModel: () => ModelBinding) {
   value(registerProjectFileTools(smith.registry, projects, project.id, resolveWorkspace))
   const grants = createToolGrants(smith.registry, {
     categories: { file: "discoverable" },
-    tools: { write_file: { visibility: "discoverable", permission: "ask" } },
+    tools: {
+      write_file: { visibility: "discoverable", permission: "ask" },
+      edit_file: { visibility: "discoverable", permission: "ask" },
+    },
   })
 
   async function newChat(title: string) {

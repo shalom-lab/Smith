@@ -15,6 +15,7 @@ import { MemoryStorage } from "../src/storage/storage.js"
 import { SessionNotes } from "../src/session/notes.js"
 import { PlanStore } from "../src/tools/plan.js"
 import { NodeWorkspaceFiles } from "../src/workspace/node.js"
+import { withWorkspaceEvents } from "../src/workspace/files.js"
 import { installTools, metric, noteSchema } from "./cli-tools.js"
 import { cliCommands } from "./cli-commands.js"
 import { openCliPresets } from "./cli-presets.js"
@@ -144,9 +145,9 @@ async function main() {
     workspaceRoot = resolve(directory)
   }
   if (args[0] === "--") args.shift()
-  const workspace = workspaceRoot ? new NodeWorkspaceFiles(workspaceRoot) : undefined
   const binding = chooseModel()
   const events = new EventBus()
+  const workspace = workspaceRoot ? withWorkspaceEvents(new NodeWorkspaceFiles(workspaceRoot), "cli-workspace", events) : undefined
   const sessions = new MemorySessions(events)
   const smith = new Smith({ currentModel: () => binding, events, sessions })
   const presets = openCliPresets(events)

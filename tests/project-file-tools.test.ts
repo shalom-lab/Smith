@@ -10,7 +10,8 @@ import { StorageWorkspaceFiles } from "../src/workspace/storage.js"
 const signal = new AbortController().signal
 const args = { path: "docs/outline.md", text: "draft" }
 const grants = new Map<string, Grant>([["list_roots", "resident"], ["list_files", "resident"],
-  ["read_file", "resident"], ["write_file", { visibility: "resident", permission: "ask" }]])
+  ["read_file", "resident"], ["write_file", { visibility: "resident", permission: "ask" }],
+  ["edit_file", { visibility: "resident", permission: "ask" }]])
 
 function value<T>(result: Result<T>) {
   assert.ok(result.ok, result.msg)
@@ -89,4 +90,23 @@ test("saved project file approvals survive a rename and cannot cross roots, revo
   assert.notEqual(newId, otherId)
   for (const rootId of [newId, otherId]) assert.equal((await commit({ ...edit, rootId }, pending.preconditionToken)).ok, false)
   assert.equal(value(await files("reviews").readText(args.path, signal)).text, "draft")
+})
+
+test("edit_file rejects another root's approval and a downgraded root after restart", async () => {
+  const { projects, project, files, open, task } = await setup()
+  const attached = value(await projects.attach(project.id, { workspaceId: "notes", label: "Notes", mode: "read-write" }))
+  const rootId = attached.roots[1].id
+  for (const id of ["desk", "notes"]) value(await files(id).writeText(args.path, "one two three", null, signal))
+  const { revision } = value(await files("notes").readText(args.path, signal))
+  const execution = await task("edit")
+  const input = { path: args.path, rootId, oldText: "two", newText: "changed", expectedRevision: revision }
+  const preview = value(await open().prepare("edit_file", input, [], signal, undefined, execution))
+  assert.ok(preview.preview.includes(rootId))
+  const commit = (change: object) => open().executeApproved("edit_file", change, preview.preconditionToken, [], signal,
+    undefined, undefined, execution)
+  assert.equal((await commit({ ...input, rootId: project.primaryRootId })).code, 409)
+  value(await projects.updateRoot(project.id, rootId, { mode: "read-only" }))
+  assert.equal((await commit(input)).code, 403)
+  assert.equal(value(await files("notes").readText(args.path, signal)).text, "one two three")
+  assert.equal(value(await files("desk").readText(args.path, signal)).text, "one two three")
 })

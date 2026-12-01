@@ -25,6 +25,8 @@
 
 `smith.open({ captureToolScope })` 可为新任务提供 `Promise<Result<ToolScope>>`。项目宿主传入 `() => projects.snapshot(projectId)`，运行时将返回的 `{ id, version }` 存入任务快照，并通过 `ExecutionScope.toolScope` 传给工具。授权在每次实际访问时复核。宿主自己的文件编辑器也可调用 `projects.withRoot(scope, rootId, "write", callback)`，让界面保存和模型写入使用同一条授权规则。跨标签页或跨进程写同一个项目的宿主需使用同一套 `SessionOwnership`。[项目管理接口](../src/workspace/projects.ts) · [接入示例](创建与运行Agent.md#让多个对话共用一个项目)
 
+`WorkspaceFiles.writeText(path, text, expectedRevision, signal)` 是文件修改的统一提交入口。宿主可共享 `withWorkspaceEvents(files, workspaceId, events): WorkspaceFiles`，订阅成功提交后的 `workspace_files_changed` 事件。`edit_file` 在工具层要求已有版本和唯一的字面匹配，再通过同一个端口按版本写入。已有存储、浏览器目录、Node 或 Tauri 驱动都能复用这项能力。[端口定义](../src/workspace/files.ts) · [工具定义](../src/tools/workspace.ts)
+
 ## Result、异步与存储
 
 ```ts

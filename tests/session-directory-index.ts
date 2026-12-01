@@ -1,10 +1,18 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { IDBFactory } from "fake-indexeddb"
-import { ChatSessionManager, EventBus, IndexedDBStorage, MemoryOwnership, MemoryStorage, StoredSessions,
+import { ChatSessionManager, EventBus, IndexedDBStorage, MemoryOwnership, MemoryStorage, PromptManager, StoredSessions,
   type AgentEvent, type IStorage, type Result } from "../src/index.js"
 
 function value<T>(r: Result<T>): T { assert.ok(r.ok, r.msg); return r.data }
+
+class CountPageReads extends MemoryStorage {
+  pageReads = 0
+  override async get(key: string) {
+    if (key.startsWith('["smith:history",')) this.pageReads++
+    return super.get(key)
+  }
+}
 
 test("checkpoint and index mutations commit together; rejected data leaves all keys unchanged", async () => {
   const indexed = value(await IndexedDBStorage.open({ factory: new IDBFactory(), name: "atomic" }))
@@ -75,6 +83,64 @@ test("existing IndexedDB directories backfill activity once and remove the index
     assert.deepEqual(value(await db.keys("smith:session-activity:")), [])
     assert.deepEqual(value(await open().list()), [{ ...rows[1], unreadable: true }])
   } finally { db.close() }
+})
+
+test("appending and changing the prompt preserve sealed pages and existing message IDs", async () => {
+  const store = new CountPageReads(), sessions = new StoredSessions(store, undefined, new MemoryOwnership())
+  const prompts = new PromptManager(store)
+  const chats = new ChatSessionManager(store, sessions, prompts)
+  const { id } = value(await chats.create())
+  const template = value(await prompts.create({ name: "Review", content: "Review this." }))
+  value(await chats.addMessages(id, Array.from({ length: 96 }, (_, i) => ({ role: "user", content: String(i) }))))
+  const initial = value(await chats.getHistory(id))
+  const prefix = '["smith:history","' + id + '",'
+  const pages = value(await store.keys(prefix))
+  store.pageReads = 0
+  value(await chats.applyPrompt(id, template.id))
+  value(await chats.addMessage(id, { role: "assistant", content: "reviewed" }))
+  assert.equal(store.pageReads, 0)
+  const currentPages = value(await store.keys(prefix))
+  assert.equal(currentPages.length, pages.length + 1)
+  assert.ok(pages.every(key => currentPages.includes(key)))
+  assert.equal(value(await sessions.loadRecent(id))?.prompt, "Review this.")
+  const all = value(await chats.getHistory(id))
+  assert.deepEqual(all.slice(0, -1), initial)
+  assert.equal(all.length, 97)
+})
+
+test("clearing or deleting a paged chat needs only a healthy idle checkpoint, even when an older page is unreadable", async () => {
+  const store = new CountPageReads()
+  const sessions = new StoredSessions(store, undefined, new MemoryOwnership())
+  const chats = new ChatSessionManager(store, sessions)
+  for (const action of ["clear", "delete"]) {
+    const { id } = value(await chats.create({ title: "研究记录", providerId: "p", modelName: "m", systemPrompt: "记录出处" }))
+    value(await chats.addMessages(id, Array.from({ length: 80 }, (_, i) => ({ role: "user", content: String(i) }))))
+    const prefix = '["smith:history","' + id + '",'
+    const pages = value(await store.keys(prefix))
+    assert.equal(pages.length, 2)
+    value(await store.set(pages[0], { unreadable: true }))
+    assert.equal((await chats.getHistory(id)).ok, false)
+    assert.ok(value(await chats.list())[0].unreadable)
+    store.pageReads = 0
+    value(await chats.addMessage(id, { role: "user", content: "最新消息" }))
+    assert.ok(value(await chats.list())[0].unreadable)
+    if (action === "clear") {
+      value(await chats.clearMessages(id))
+      const [entry] = value(await chats.list())
+      assert.equal(entry.unreadable, undefined)
+      assert.equal(entry.title, "研究记录")
+      assert.deepEqual(value(await chats.getModel(id)), { providerId: "p", modelName: "m" })
+      assert.deepEqual(value(await chats.getHistory(id)), [])
+      assert.equal(value(await sessions.load(id))?.prompt, "记录出处")
+      value(await chats.delete(id))
+    } else {
+      value(await chats.delete(id))
+      assert.equal(value(await sessions.load(id)), null)
+    }
+    assert.equal(store.pageReads, 0)
+    assert.deepEqual(value(await store.keys(prefix)), [])
+    assert.deepEqual(value(await chats.list()), [])
+  }
 })
 
 test("a throwing persistence observer cannot change a committed Result; lifecycle events identify their session", async () => {

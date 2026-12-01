@@ -70,7 +70,7 @@ export function installTools(smith: Smith, notes: SessionNotes, plans: PlanStore
     if (!registered.ok) return registered
     if (files.listDirectory) grants.set("list_files", "discoverable")
     grants.set("read_file", "discoverable")
-    grants.set("write_file", { visibility: "discoverable", permission: "ask" })
+    for (const name of ["write_file", "edit_file"]) grants.set(name, { visibility: "discoverable", permission: "ask" })
   }
   return success(grants)
 }

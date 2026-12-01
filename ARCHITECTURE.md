@@ -119,7 +119,9 @@ NO_PROXY=localhost,127.0.0.1,::1
 
 `IStorage` 提供异步的 `get`、`set`、`remove`，存储值限于可无损表示的 JSON。驱动可实现 `keys(prefix)`，按字面前缀枚举数据。`StoredSessions` 保存提示词快照、消息、剩余工具调用和待办。宿主可以给设置、会话、日志分别传入驱动，也可用 `openHostStorage()` 选择配置和记录后端。[存储契约](src/storage/storage.ts) · [宿主选择逻辑](src/storage/host.ts)
 
-会话历史按每页 32 条消息存放。运行时追加消息时，先写满页，再用一次写入同时提交页索引、尾页和运行状态。重启后从已提交的位置恢复。旧版单键会话可直接读取，下次保存时转为分页格式。`load()` 和 `getHistory()` 仍可读取完整历史；核实旧工具结果时也会读取完整历史，按原消息位置回填。[分页存储](src/session/history-pages.ts) · [恢复测试](tests/runtime-history.ts)
+会话历史按每页 32 条消息存放。运行时追加消息时，先写满页，再用一次写入同时提交页索引、尾页和运行状态。重启后从已提交的位置恢复。旧版单键会话可直接读取，下次保存时转为分页格式。`load()` 和 `getHistory()` 可读取完整历史。核实旧工具结果时也会读取完整历史，按原消息位置回填。[分页存储](src/session/history-pages.ts) · [恢复测试](tests/runtime-history.ts)
+
+对于分页存储，`ChatSessionManager` 追加消息或应用系统提示词时只更新尾页。清空历史和删除会话时，管理器在会话锁内核对最近的执行状态，再按页索引回收数据。旧页损坏时，宿主仍可对状态明确为空闲的会话提供清理操作。清空历史前须先处理尚待核实的工具操作。[会话管理回归](tests/session-directory-index.ts)
 
 CLI 按最近轮次向前取页，并为模型输出预留空间。当前轮的用户输入和补充要求、工具调用及对应结果都参与上下文选取。一次执行跨很多页时可能需要一直回读到该轮开头。工具调用 ID 的去重索引也会随调用数增长。要复测会话读写量与完整回合的耗时，先执行 `npm run build`，再执行 `node scripts/bench-history.mjs`。[上下文实现](src/model/context.ts) · [长会话基准](scripts/bench-history.mjs)
 
@@ -144,13 +146,15 @@ CLI 按最近轮次向前取页，并为模型输出预留空间。当前轮的�
 | --- | --- | --- |
 | 会话 · `registerHistoryTools(registry, reader)` | `search_history` 按字面检索，`read_message` 按稳定 ID 分段读正文 | 当前会话中用户和助手的文本，含已裁出模型上下文的消息 |
 | 笔记 · `registerNoteTools(registry, notes)` | `save_note` 追加笔记，`list_notes` 翻页看标题，`read_note` 读取正文 | 当前会话，跨任务可读。保存支持逐次审批及按操作 ID 核实回执 |
-| 工作区 · `registerFileTools(registry, files)` | `list_files` 按层浏览支持列举的驱动，`read_file` 分段读取文本，`write_file` 新建或按预览版本替换文本 | 宿主绑定一个根目录并分别授权。Web 支持 IndexedDB 虚拟文件及浏览器授权的本地目录；CLI 通过 `--workspace` 开启，桌面可注入 Tauri 驱动。会话元数据可保存创建时的 `workspaceId`。 |
+| 工作区 · `registerFileTools(registry, files)` | `list_files` 按层列目录，`read_file` 分段读文本，`edit_file` 在指定版本上替换唯一匹配的原文，`write_file` 新建或替换全文 | 宿主绑定一个根目录并分别授权。CLI 与 Smith Web 默认对两种修改请求审批。列目录取决于驱动是否提供 `listDirectory`。 |
 | 项目 · `registerProjectFileTools(registry, projects, projectId, resolveWorkspace, binding?)` | 上述文件工具可选传 `rootId`，`list_roots` 分页列出本任务可用的目录和权限 | 项目会话保存 `projectId`，宿主将获准根目录的 `workspaceId` 解析为 `WorkspaceFiles`。省略 `rootId` 时使用该项目的主目录。 |
 | 进度 · `registerStatusTool(registry)` | `report_status` 把一句进度说明交给本次调用的进度回调 | 运行时发布 `tool_progress` 并携带真实链路和调用 ID |
 | 日志 · `registerDiagnosticsTool(registry, logs)` | `read_diagnostics` 按级别分页，默认查错误 | 当前会话的时间、级别、已知阶段及工具结果码。原始日志由宿主管理 |
 | 模型 · `registerModelCatalogTool(registry, providers)` | `list_models` 分页查看已配置的 Provider 和模型名称 | 宿主提供的目录。凭据解析和切换模型走宿主 API |
 | 用户快捷提示词 · `registerPromptPresetTools(registry, prompts)` | `list_prompt_presets` 搜索名称与说明，`read_prompt_preset` 分段读取指定或默认预设 | 宿主显式授权的用户目录；系统预设另由宿主管理。返回的正文作为普通工具结果 |
 | 计划 · `registerPlanTool(registry, plans)` | `plan` 读取步骤并按版本更新 | 当前会话中的本次执行 |
+
+文件工具与宿主编辑器可以共享 `withWorkspaceEvents(files, workspaceId, events)` 返回的端口。底层驱动成功提交后，端口发布 `workspace_files_changed`，其中的 `workspaceId` 标识实际文件空间。浏览器宿主把这个 ID 通知到同站点的其他标签页，各页面按当前授权重新读文件列表或正文。新建、局部编辑和整文替换都走同一个 `writeText` 提交点。[文件端口](src/workspace/files.ts) · [宿主示例](docs/创建与运行Agent.md#给-agent-一个工作区)
 
 CLI 默认装配了会话、笔记、进度、用户快捷提示词和计划。用户快捷提示词使用当前用户跨会话共享的目录，子 Agent 只有获得相应工具授权后才能读取。其他宿主可把笔记接到自己的 `IStorage`，把同一 `SessionNotes` 实例加入 `ChatSessionManager` 的资源列表，删除会话时一起清理。[宿主接入示例](docs/创建与运行Agent.md#给-agent-开放会话历史与笔记)
 

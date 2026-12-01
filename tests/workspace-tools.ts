@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import test from "node:test"
 import { z } from "zod"
 import { failure, success, type Result } from "../src/core/result.js"
@@ -7,6 +8,7 @@ import { MemorySessions } from "../src/session/store.js"
 import { MemoryStorage } from "../src/storage/storage.js"
 import { ToolRegistry, type Grant } from "../src/tools/registry.js"
 import { registerFileTools } from "../src/tools/workspace.js"
+import { MAX_WORKSPACE_BYTES } from "../src/workspace/files.js"
 import { StorageWorkspaceFiles } from "../src/workspace/storage.js"
 
 const signal = new AbortController().signal
@@ -100,12 +102,58 @@ test("reopening can approve the original preview only for the same host-attested
   }
   const input = { path, text: "approved" }
   const { preconditionToken } = value(await reopen("workspace-A").prepare("write_file", input, [], signal, undefined, execution))
+  const v1Digest = createHash("sha256").update(JSON.stringify({ path, text: "approved", revision: null })).digest("hex")
+  assert.deepEqual(JSON.parse(JSON.parse(preconditionToken).target), [null, v1Digest])
   const approve = (scope?: string) => reopen(scope).executeApproved("write_file", input, preconditionToken, [], signal,
     undefined, undefined, execution)
   assert.equal((await approve("workspace-B")).code, 409)
   assert.equal((await approve()).code, 409)
   value(await approve("workspace-A"))
   assert.equal((await approve("workspace-A")).code, 409)
+})
+
+test("edit_file replaces one exact match at a pinned revision and reopens the same approval", async () => {
+  const files = openFiles()
+  const open = () => {
+    const registry = new ToolRegistry()
+    value(registerFileTools(registry, files, { approvalScope: "edit-fixture" }))
+    return registry.scope(new Map([["edit_file", ask]]))
+  }
+  const { revision } = value(await files.writeText(path, "开头\r\n🚀  draft\r\n结尾", null, signal))
+  const input = { path, expectedRevision: revision, oldText: "🚀  draft", newText: "$&\n新文" }
+  const preview = value(await open().prepare("edit_file", input, [], signal, undefined, execution))
+  assert.match(preview.preview, /原文 "🚀  draft"/)
+  assert.equal((await open().execute("edit_file", input, [], signal, undefined, undefined, execution)).ok, false)
+  const commit = (args: object) => open().executeApproved("edit_file", args, preview.preconditionToken, [], signal,
+    undefined, undefined, execution)
+  assert.equal((await commit({ ...input, newText: "different" })).code, 409)
+  const written = value(await commit(input)) as { path: string; revision: string }
+  assert.equal(written.path, path)
+  assert.equal(value(await files.readText(path, signal)).text, "开头\r\n$&\n新文\r\n结尾")
+  assert.equal((await commit(input)).code, 409)
+  const remove = { ...input, expectedRevision: written.revision, oldText: "$&\n新文", newText: "" }
+  const pending = value(await open().prepare("edit_file", remove, [], signal, undefined, execution))
+  value(await files.writeText(path, "他人保存的内容", written.revision, signal))
+  assert.equal((await open().executeApproved("edit_file", remove, pending.preconditionToken, [], signal,
+    undefined, undefined, execution)).code, 409)
+  assert.equal(value(await files.readText(path, signal)).text, "他人保存的内容")
+})
+
+test("edit_file validates a unique literal including overlaps, combined byte limit and empty replacements", async () => {
+  const files = openFiles(), registry = new ToolRegistry()
+  value(registerFileTools(registry, files))
+  const tools = registry.scope(new Map([["edit_file", "resident"]]))
+  const { revision } = value(await files.writeText(path, "aaa!", null, signal))
+  const edit = (args: object) => tools.execute("edit_file", { path, expectedRevision: revision, ...args }, [], signal)
+  for (const oldText of ["aa", "absent"]) assert.equal((await edit({ oldText, newText: "new" })).code, 422)
+  assert.equal((await edit({ oldText: "aaa", newText: "aaa" })).ok, false)
+  assert.equal((await edit({ oldText: "", newText: "insert" })).ok, false)
+  assert.equal((await edit({ oldText: "!", newText: "y", expectedRevision: null })).ok, false)
+  assert.equal((await edit({ path: "missing.md", oldText: "!", newText: "y" })).code, 404)
+  assert.equal((await edit({ oldText: "!", newText: "y".repeat(MAX_WORKSPACE_BYTES) })).code, 413)
+  assert.equal(value(await files.readText(path, signal)).text, "aaa!")
+  value(await edit({ oldText: "!", newText: "" }))
+  assert.equal(value(await files.readText(path, signal)).text, "aaa")
 })
 
 test("registration conflicts roll back and non-missing read failures never become create previews", async () => {

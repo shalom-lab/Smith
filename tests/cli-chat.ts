@@ -180,7 +180,7 @@ test("CLI workspace files require an explicit root, can be discovered, and edit 
       const call = (name: string, args: object) => ({ name, arguments: JSON.stringify(args) })
       const calls = [
         [call("search_tools", { query: "_file", limit: 8 })],
-        [call("expand_tool", { name: "read_file" }), call("expand_tool", { name: "write_file" })],
+        ["read_file", "write_file", "edit_file"].map(name => call("expand_tool", { name })),
         [call("read_file", { path: "README.md" })],
         [call("write_file", { path: "README.md", text: "updated by Smith", expectedRevision: result?.data?.revision })]
       ][turn++]
@@ -194,7 +194,7 @@ test("CLI workspace files require an explicit root, can be discovered, and edit 
     }
   }
   const unbound = await runChat([], "/tools\n/exit\n", true)
-  assert.doesNotMatch(unbound, /^(read_file|write_file) \[/m)
+  assert.doesNotMatch(unbound, /^(read_file|write_file|edit_file) \[/m)
   const folder = await mkdtemp(join(tmpdir(), "smith-cli-workspace-"))
   const file = join(folder, "README.md")
   try {
@@ -205,7 +205,7 @@ test("CLI workspace files require an explicit root, can be discovered, and edit 
       const steps = lines.filter(line => line.startsWith("WORKSPACE ")).map(line => JSON.parse(line.slice(10)))
       assert.equal(steps.length, 5, output)
       const [first, search, expanded, read, write] = steps
-      for (const name of ["read_file", "write_file"]) {
+      for (const name of ["read_file", "write_file", "edit_file"]) {
         assert.ok(lines.some(line => line.startsWith(name + " [builtin]")), name)
         assert.ok(!first.visible.includes(name) && expanded.visible.includes(name))
         assert.ok(search.result.data.items.some((item: { name: string }) => item.name === name))

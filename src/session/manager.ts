@@ -241,7 +241,8 @@ export class ChatSessionManager {
     }, () => emitSafely(this.events, { type: "session_renamed", sessionId: id, detail: "会话已重命名" }))
   }
 
-  private async withIdle<T>(id: string, work: (state: Session | null) => Promise<Result<T>>): Promise<Result<T>> {
+  private async withIdle<T>(id: string, history: "recent" | "full",
+    work: (state: Session | null) => Promise<Result<T>>): Promise<Result<T>> {
     const owner = this.sessions.ownership
     if (!owner) return failure("会话管理需要与运行时共享会话锁")
     const read = async (recentOnly: boolean) => {
@@ -253,13 +254,13 @@ export class ChatSessionManager {
     const observed = await read(true)
     if (!observed.ok) return observed
     return owner.runExclusive(id, async () => {
-      const current = await read(false)
+      const current = await read(history === "recent")
       return current.ok ? work(current.data) : current
     })
   }
 
   async delete(id: string): Promise<Result<void>> {
-    const removed = await this.withIdle(id, async state => {
+    const removed = await this.withIdle(id, "recent", async state => {
       const remove = async () => {
         for (const resource of this.resources) {
           const cleaned = await resource.removeSession(id, state?.taskId)
@@ -281,18 +282,20 @@ export class ChatSessionManager {
     return forgotten
   }
 
-  private editState(id: string, change: (state: Session) => Result<void>): Promise<Result<void>> {
-    return this.withIdle(id, async state => {
+  private editState(id: string, history: "recent" | "full", change: (state: Session) => Result<void>): Promise<Result<void>> {
+    const incremental = history === "recent" && this.sessions.loadRecent && this.sessions.saveRecent
+    return this.withIdle(id, incremental ? "recent" : "full", async state => {
       if (!state) return failure("会话不存在")
       const result = change(state)
-      return result.ok ? this.sessions.save(id, state) : result
+      if (!result.ok) return result
+      return incremental ? incremental.call(this.sessions, id, state) : this.sessions.save(id, state)
     })
   }
 
   async applyPrompt(id: string, templateId: string): Promise<Result<void>> {
     const prompt = await this.promptFor({ promptTemplateId: templateId })
     if (!prompt.ok) return prompt
-    return this.editState(id, state => { state.prompt = prompt.data; return success(undefined) })
+    return this.editState(id, "recent", state => { state.prompt = prompt.data; return success(undefined) })
   }
 
   async getHistory(id: string): Promise<Result<StoredMessage[]>> {
@@ -315,11 +318,11 @@ export class ChatSessionManager {
     if (!parsed.success) return failure("消息格式无效")
     const exchange = checkExchanges(parsed.data)
     if (!exchange.ok) return exchange
-    return this.editState(id, state => { state.history.push(...parsed.data); return success(undefined) })
+    return this.editState(id, "recent", state => { state.history.push(...parsed.data); return success(undefined) })
   }
 
   deleteMessage(id: string, messageId: string): Promise<Result<void>> {
-    return this.editState(id, state => {
+    return this.editState(id, "full", state => {
       const index = state.messageIds?.indexOf(messageId) ?? -1
       if (index < 0) return failure("消息不存在")
       let first = index
@@ -343,14 +346,17 @@ export class ChatSessionManager {
   }
 
   async clearMessages(id: string): Promise<Result<void>> {
-    const cleared = await this.editState(id, state => {
+    const cleared = await this.withIdle(id, "recent", async state => {
+      if (!state) return failure("会话不存在")
       if (state.pendingOperations?.length) return failure("请先核实历史中的待确认操作")
-      state.history = []
-      state.messageIds = []
-      delete state.contextUsage
-      return success(undefined)
+      // The new transcript is complete and empty. The store reclaims old pages from its manifest.
+      const { historyOffset, contextUsage, ...metadata } = state
+      return this.sessions.save(id, { ...metadata, history: [], messageIds: [] })
     })
-    if (cleared.ok) emitSafely(this.events, { type: "session_cleared", sessionId: id, detail: "聊天记录已清空" })
+    if (cleared.ok) {
+      this.unreadable.delete(id)
+      emitSafely(this.events, { type: "session_cleared", sessionId: id, detail: "聊天记录已清空" })
+    }
     return cleared
   }
 }

@@ -79,3 +79,21 @@ test("project changes serialize with authorized IO per project; archive preserve
   assert.equal((await projects.get("missing")).code, 404)
   assert.equal(changes, 3)
 })
+
+test("overlapping calls retain the project and version selected at invocation", async () => {
+  const projects = new ProjectManager(new MemoryStorage())
+  const first = value(await projects.create("First", { label: "Primary", workspaceId: "first" }))
+  const second = value(await projects.create("Second", { label: "Primary", workspaceId: "second" }))
+  const selection = { ...value(await projects.snapshot(first.id)) }
+  value(await projects.attach(first.id, { label: "Reference", workspaceId: "ref", mode: "read-only" }))
+  const listed = projects.listRoots(selection)
+  selection.version++
+  assert.deepEqual(value(await listed), first.roots)
+  const next = value(await projects.snapshot(second.id))
+  const read = () => projects.withRoot(selection, undefined, "read", async root => success(root.workspaceId))
+  const firstRead = read()
+  Object.assign(selection, next)
+  const secondRead = read()
+  assert.equal(value(await firstRead), "first")
+  assert.equal(value(await secondRead), "second")
+})

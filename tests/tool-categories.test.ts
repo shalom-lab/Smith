@@ -20,7 +20,7 @@ test("catalog entries keep their functional category independently of their inst
     source: { kind: "mcp", namespace: "editor", remoteName: "lookup" }, category: "file",
     inputSchema: { type: "object" }, handler }]).ok)
   for (const [name, category, source] of [
-    ["read_file", "file", "builtin"], ["write_file", "file", "builtin"],
+    ["read_file", "file", "builtin"], ["write_file", "file", "builtin"], ["edit_file", "file", "builtin"],
     ["search_tools", "discovery", "builtin"], ["expand_tool", "discovery", "builtin"],
     ["ask_user", "interaction", "builtin"], ["spawn_agent", "delegation", "builtin"],
     ["read_file_alias", "other", "local"], ["legacy_builtin", "other", "builtin"],

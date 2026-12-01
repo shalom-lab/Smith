@@ -33,7 +33,7 @@ export type ProjectRootMode = z.infer<typeof mode>
 export type ProjectRoot = Omit<StoredRoot, "attachedAt" | "writeGrantedAt">
 export type Project = Omit<StoredProject, "roots"> & { roots: ProjectRoot[] }
 /** Persist this watermark with the task. Grants made after it are invisible to this task. */
-export interface ProjectAccessSnapshot { id: string; version: number }
+export interface ProjectAccessSnapshot { readonly id: string; readonly version: number }
 
 function visibleRoot(root: StoredRoot, at: number): ProjectRoot {
   return {
@@ -172,25 +172,32 @@ export class ProjectManager {
     })
   }
 
-  /** The primary root is first. Revocations apply immediately, including to running or restored tasks. */
-  async listRoots(scope: ProjectAccessSnapshot): Promise<Result<ProjectRoot[]>> {
-    const record = await this.record(scope.id)
+  private async authorizedProject(id: string, version: number): Promise<Result<StoredProject>> {
+    const record = await this.record(id)
     if (!record.ok) return record
     const project = record.data
     if (project.archived) return archived()
-    if (!Number.isSafeInteger(scope.version) || scope.version < 1 || scope.version > project.version)
+    if (!Number.isSafeInteger(version) || version < 1 || version > project.version)
       return failure("任务的项目授权版本无效", 403)
-    return success(project.roots.filter(root => root.attachedAt <= scope.version).map(root => visibleRoot(root, scope.version)))
+    return record
+  }
+
+  /** The primary root is first. Revocations apply immediately, including to running or restored tasks. */
+  async listRoots({ id, version }: ProjectAccessSnapshot): Promise<Result<ProjectRoot[]>> {
+    const project = await this.authorizedProject(id, version)
+    return project.ok ? success(project.data.roots.filter(root => root.attachedAt <= version).map(root => visibleRoot(root, version))) : project
   }
 
   /** Serializes a bounded file operation with policy changes to this project, including across tabs with a shared owner. */
-  withRoot<T>(scope: ProjectAccessSnapshot, rootId: string | undefined, access: "read" | "write",
+  withRoot<T>({ id, version }: ProjectAccessSnapshot, rootId: string | undefined, access: "read" | "write",
     operation: (root: ProjectRoot) => Promise<Result<T>>): Promise<Result<T>> {
-    return this.owner.runExclusive(policyLock(scope.id), async () => {
-      const roots = await this.listRoots(scope)
-      if (!roots.ok) return roots
-      const root = rootId === undefined ? roots.data[0] : roots.data.find(r => r.id === rootId)
-      if (!root) return failure("当前任务未获授权访问这个目录", 403)
+    return this.owner.runExclusive(policyLock(id), async () => {
+      const project = await this.authorizedProject(id, version)
+      if (!project.ok) return project
+      const { roots } = project.data
+      const stored = rootId === undefined ? roots[0] : roots.find(root => root.id === rootId)
+      if (!stored || stored.attachedAt > version) return failure("当前任务未获授权访问这个目录", 403)
+      const root = visibleRoot(stored, version)
       if (access === "write" && root.mode !== "read-write") return failure("当前任务对这个目录只有只读权限", 403)
       return operation(root)
     })

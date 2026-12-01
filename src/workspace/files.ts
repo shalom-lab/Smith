@@ -1,4 +1,5 @@
 import { failure, success, type Result } from "../core/result.js"
+import { emitSafely, type EventSink } from "../core/events.js"
 
 export interface WorkspaceText { text: string; revision: string }
 export interface WorkspaceWrite { revision: string }
@@ -14,6 +15,19 @@ export interface WorkspaceFiles extends Partial<WorkspaceDirectoryListing> {
   readText(path: string, signal: AbortSignal): Promise<Result<WorkspaceText>>
   /** null means create-only. A changed target returns 409 without applying the requested text. */
   writeText(path: string, text: string, expectedRevision: string | null, signal: AbortSignal): Promise<Result<WorkspaceWrite>>
+}
+
+/** Share this port with tools and editors to publish one invalidation after each committed write. */
+export function withWorkspaceEvents(files: WorkspaceFiles, workspaceId: string, events: EventSink): WorkspaceFiles {
+  return {
+    ...(files.listDirectory && { listDirectory: files.listDirectory.bind(files) }),
+    readText: files.readText.bind(files),
+    async writeText(path, text, expectedRevision, signal) {
+      const result = await files.writeText(path, text, expectedRevision, signal)
+      if (result.ok) emitSafely(events, { type: "workspace_files_changed", workspaceId, detail: "工作区文件已更新" })
+      return result
+    }
+  }
 }
 
 export const MAX_WORKSPACE_BYTES = 1024 * 1024
