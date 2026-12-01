@@ -5,6 +5,7 @@
 <script type="module">
   import { BrowserOwnership, ChatSessionManager, IndexedDBStorage, Smith, StoredSessions, getSessionStatus, success } from "/dist/src/index.js"
   import { StorageWorkspaceFiles } from "/dist/src/workspace/storage.js"
+  import { BrowserDirectoryWorkspaceFiles } from "/dist/src/workspace/browser-directory.js"
 
   const value = result => {
     if (!result.ok) throw Error(result.msg)
@@ -37,6 +38,19 @@
     }).open({ sessionId: id, systemPrompt: "test" })
 
     if (!resumeId) {
+      const root = await navigator.storage.getDirectory()
+      const mount = new BrowserDirectoryWorkspaceFiles(root, "browser-directory-test")
+      const directory = await root.getDirectoryHandle("docs", { create: true })
+      const first = value(await mount.writeText("docs/草稿.md", "初稿 🎄", null, signal))
+      if (!value(await mount.listDirectory("docs", signal)).some(entry => entry.path === "docs/草稿.md") ||
+          value(await mount.readText("docs/草稿.md", signal)).revision !== first.revision)
+        throw Error("Mounted directory did not return its saved file")
+      const independent = await (await directory.getFileHandle("草稿.md")).createWritable()
+      await independent.write("用户自行保存的正文")
+      await independent.close()
+      if ((await mount.writeText("docs/草稿.md", "stale", first.revision, signal)).code !== 409 ||
+          value(await mount.readText("docs/草稿.md", signal)).text !== "用户自行保存的正文")
+        throw Error("Directory adapter did not preserve an intervening edit")
       const history = Array.from({ length: 96 }, (_, i) => [
         { role: "user", content: "question " + i }, { role: "assistant", content: "x".repeat(160) }
       ]).flat()

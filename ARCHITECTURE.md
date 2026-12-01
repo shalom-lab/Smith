@@ -144,7 +144,7 @@ CLI 按最近轮次向前取页，并为模型输出预留空间。当前轮的�
 | --- | --- | --- |
 | 会话 · `registerHistoryTools(registry, reader)` | `search_history` 按字面检索，`read_message` 按稳定 ID 分段读正文 | 当前会话中用户和助手的文本，含已裁出模型上下文的消息 |
 | 笔记 · `registerNoteTools(registry, notes)` | `save_note` 追加笔记，`list_notes` 翻页看标题，`read_note` 读取正文 | 当前会话，跨任务可读。保存支持逐次审批及按操作 ID 核实回执 |
-| 工作区 · `registerFileTools(registry, files)` | `read_file` 分段读取文本，`write_file` 新建或按预览版本替换文本 | 宿主绑定的工作区，共用此目录和相应授权的会话可以协作。CLI 通过 `--workspace` 开启 |
+| 工作区 · `registerFileTools(registry, files)` | `list_files` 按层浏览支持列举的驱动，`read_file` 分段读取文本，`write_file` 新建或按预览版本替换文本 | 宿主绑定一个根目录并分别授权。Web 支持 IndexedDB 虚拟文件及浏览器授权的本地目录；CLI 通过 `--workspace` 开启，桌面可注入 Tauri 驱动。会话元数据可保存创建时的 `workspaceId`。 |
 | 进度 · `registerStatusTool(registry)` | `report_status` 把一句进度说明交给本次调用的进度回调 | 运行时发布 `tool_progress` 并携带真实链路和调用 ID |
 | 日志 · `registerDiagnosticsTool(registry, logs)` | `read_diagnostics` 按级别分页，默认查错误 | 当前会话的时间、级别、已知阶段及工具结果码。原始日志由宿主管理 |
 | 模型 · `registerModelCatalogTool(registry, providers)` | `list_models` 分页查看已配置的 Provider 和模型名称 | 宿主提供的目录。凭据解析和切换模型走宿主 API |

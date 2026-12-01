@@ -15,6 +15,20 @@ const ask = { visibility: "resident", permission: "ask" } as const
 const path = "docs/方案.md"
 const openFiles = () => new StorageWorkspaceFiles(new MemoryStorage(), "project")
 
+test("list_files pages direct children and preserves an old virtual file sharing a directory name", async () => {
+  const files = openFiles(), registry = new ToolRegistry()
+  for (const name of ["docs", "docs/a.txt", "docs/sub/b.txt"]) value(await files.writeText(name, "private body", null, signal))
+  value(registerFileTools(registry, files))
+  const scope = registry.scope(new Map([["list_files", "resident"]]))
+  const list = (args: object) => scope.execute("list_files", args, [], signal)
+  assert.deepEqual(value(await list({ limit: 1 })), { items: [{ path: "docs", kind: "file" }], hasMore: true, nextCursor: "docs" })
+  assert.deepEqual(value(await list({ cursor: "docs" })), { items: [{ path: "docs", kind: "directory" }], hasMore: false })
+  assert.deepEqual(value(await list({ directory: "docs" })), { items: [
+    { path: "docs/a.txt", kind: "file" }, { path: "docs/sub", kind: "directory" }], hasMore: false })
+  assert.equal((await list({ directory: "missing" })).code, 404)
+  assert.equal((await list({ directory: "../outside" })).ok, false)
+})
+
 function value<T>(result: Result<T>) {
   assert.ok(result.ok, result.msg)
   return result.data

@@ -13,11 +13,12 @@ import type { Session, SessionStore } from "./store.js"
 
 const metaSchema = z.object({
   id: z.string().min(1), title: z.string(), createdAt: z.number(), updatedAt: z.number(),
-  providerId: z.string().optional(), modelName: z.string().optional()
+  providerId: z.string().optional(), modelName: z.string().optional(),
+  workspaceId: z.string().min(1).max(256).regex(/\S/).optional()
 })
 export type SessionMeta = z.infer<typeof metaSchema> & { unreadable?: true }
 export type StoredMessage = Message & { id: string }
-const newSessionSchema = metaSchema.pick({ title: true, providerId: true, modelName: true }).partial().extend({
+const newSessionSchema = metaSchema.pick({ title: true, providerId: true, modelName: true, workspaceId: true }).partial().extend({
   systemPrompt: z.string().optional(), promptTemplateId: z.string().optional()
 })
 export interface NewSession extends z.infer<typeof newSessionSchema> {}
@@ -88,6 +89,7 @@ export class ChatSessionManager {
     const meta: SessionMeta = { id, title: spec.title?.trim() || "新会话", createdAt: now, updatedAt: now }
     if (spec.providerId !== undefined) meta.providerId = spec.providerId
     if (spec.modelName !== undefined) meta.modelName = spec.modelName
+    if (spec.workspaceId !== undefined) meta.workspaceId = spec.workspaceId
     return this.sessions.ownership.runExclusive(id, async () => {
       const prior = await this.sessions.load(id)
       if (!prior.ok) return prior

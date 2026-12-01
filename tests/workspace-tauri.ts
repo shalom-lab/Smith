@@ -25,6 +25,10 @@ function plugin(hooks: Hooks) {
   let handles = 0
   const fs: TauriWorkspaceFS = {
     async lstat(path) { return info(await lstat(path)) },
+    async readDir(path) {
+      const entries = await readdir(path, { withFileTypes: true })
+      return entries.map(entry => ({ name: entry.name, isFile: entry.isFile(), isDirectory: entry.isDirectory(), isSymlink: entry.isSymbolicLink() }))
+    },
     async exists(path) { try { await access(path); return true } catch { return false } },
     async open(path, options: { read?: boolean; write?: boolean; createNew?: boolean; mode?: number }) {
       assert.ok((options.read && !options.write) || (options.createNew && options.write))
@@ -56,8 +60,33 @@ async function fixture(t: TestContext, hooks: Hooks = {}) {
   await mkdir(root)
   const { fs, handles } = plugin(hooks)
   t.after(() => assert.equal(handles(), 0, "plugin resource remained open"))
-  return { dir, root, files: new TauriWorkspaceFiles(root, fs) }
+  return { dir, root, fs, files: new TauriWorkspaceFiles(root, fs) }
 }
+
+test("Tauri lists the authorized directory level and supports hosts without a readDir capability", async t => {
+  const { files, fs, root, dir } = await fixture(t, { unixMetadata: true })
+  const docs = join(root, "docs"), external = join(dir, "external")
+  await mkdir(docs)
+  await mkdir(external)
+  await writeFile(join(external, "outside"), "private")
+  await symlink(external, join(root, "linked"), process.platform === "win32" ? "junction" : "dir")
+  await link(join(external, "outside"), join(docs, "hard"))
+  await writeFile(join(docs, ".env"), "private")
+  await writeFile(join(docs, "a.txt"), "a")
+  assert.ok(files.listDirectory)
+  assert.deepEqual((await files.listDirectory("", signal)).data, [{ kind: "directory", path: "docs" }])
+  assert.deepEqual((await files.listDirectory("docs", signal)).data, [{ kind: "file", path: "docs/a.txt" }])
+  assert.equal((await files.listDirectory("linked", signal)).code, 403)
+  assert.equal((await files.listDirectory("../external", signal)).code, 400)
+  assert.equal((await files.listDirectory("", AbortSignal.abort())).code, 499)
+  const large = new TauriWorkspaceFiles(root, { ...fs, async readDir() {
+    return Array(4097).fill({ name: "unused", isFile: true, isDirectory: false, isSymlink: false })
+  } })
+  assert.equal((await large.listDirectory!("", signal)).code, 413)
+  const legacy = new TauriWorkspaceFiles(root, { ...fs, readDir: undefined })
+  assert.equal(legacy.listDirectory, undefined)
+  assert.equal((await legacy.readText("docs/a.txt", signal)).data?.text, "a")
+})
 
 test("Tauri plugin contract writes exact UTF-8 bytes and reads across partial chunks", async t => {
   const { files, root } = await fixture(t)

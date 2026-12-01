@@ -4,7 +4,7 @@ import { describe, failure, success, type Result } from "../core/result.js"
 import { BrowserOwnership, type SessionOwnership } from "../session/ownership.js"
 import { storageOwner } from "../storage/coordination.js"
 import type { IStorage } from "../storage/storage.js"
-import { validateWorkspacePath, validateWorkspaceText, type WorkspaceFiles, type WorkspaceText,
+import { validateWorkspacePath, validateWorkspaceText, type WorkspaceEntry, type WorkspaceFiles, type WorkspaceText,
   type WorkspaceWrite } from "./files.js"
 
 const fileRecord = z.strictObject({ text: z.string(), revision: z.string().min(1) })
@@ -27,13 +27,34 @@ export class StorageWorkspaceFiles implements WorkspaceFiles {
   }
 
   /** Enumerate this virtual workspace without loading file contents. */
-  async listPaths(signal: AbortSignal): Promise<Result<string[]>> {
+  listPaths(signal: AbortSignal): Promise<Result<string[]>> { return this.pathsBelow("", signal) }
+
+  async listDirectory(directory: string, signal: AbortSignal): Promise<Result<WorkspaceEntry[]>> {
+    if (directory) {
+      const checked = validateWorkspacePath(directory)
+      if (!checked.ok) return checked
+    }
+    const prefix = directory ? directory + "/" : ""
+    const paths = await this.pathsBelow(prefix, signal)
+    if (!paths.ok) return paths
+    if (directory && !paths.data.length) return failure("工作区目录不存在", 404)
+    const children = new Map<string, WorkspaceEntry>()
+    for (const path of paths.data) {
+      const slash = path.indexOf("/", prefix.length)
+      if (slash < 0) children.set(path, { path, kind: "file" })
+      else children.set(path.slice(0, slash + 1), { path: path.slice(0, slash), kind: "directory" })
+    }
+    return success([...children.values()])
+  }
+
+  private async pathsBelow(pathPrefix: string, signal: AbortSignal): Promise<Result<string[]>> {
     try {
       signal.throwIfAborted()
       if (typeof this.workspaceId !== "string" || !this.workspaceId.trim()) return failure("工作区标识不能为空")
       const keys = this.storage.keys?.bind(this.storage)
       if (!keys) return failure("存储驱动不支持列出文件", 501)
-      const prefix = JSON.stringify([fileNamespace, this.workspaceId]).slice(0, -1) + ","
+      let prefix = JSON.stringify([fileNamespace, this.workspaceId]).slice(0, -1) + ","
+      if (pathPrefix) prefix += JSON.stringify(pathPrefix).slice(0, -1)
       const found = await waitWithSignal(signal, () => keys(prefix))
       if (!found.ok) return found
       const paths: string[] = []
@@ -43,7 +64,7 @@ export class StorageWorkspaceFiles implements WorkspaceFiles {
         if (!Array.isArray(tuple) || tuple.length !== 3 || tuple[0] !== fileNamespace ||
           tuple[1] !== this.workspaceId || !validateWorkspacePath(tuple[2]).ok)
           return failure("工作区文件索引格式无效")
-        paths.push(tuple[2])
+        if (tuple[2].startsWith(pathPrefix)) paths.push(tuple[2])
       }
       return success(paths.sort())
     } catch (error) { return signal.aborted ? failure("工作区操作已取消", 499) : failure(describe(error)) }

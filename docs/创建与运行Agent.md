@@ -172,6 +172,7 @@ const editor = smith.open({ sessionId: "chat-001", systemPrompt: "你是项目�
 | --- | --- |
 | CLI / Node | 从 `smith-agent-harness/workspace/node` 导入 `NodeWorkspaceFiles`，传入 `new NodeWorkspaceFiles(projectRoot)`。CLI 中对应 `npm run smith -- --workspace .` |
 | Web 虚拟工作区 | `new StorageWorkspaceFiles(storage, workspaceId)`。每个完整路径对应一条独立记录，例如 `docs` 与 `docs/guide.md` 可以同时存在。浏览器跨标签页写入使用 Web Locks，其他多进程宿主可通过第三个参数提供共享锁 |
+| Web 本地文件夹 | 在用户点击时调用 `showDirectoryPicker({ mode: "readwrite" })`，把返回的目录句柄传入 `new BrowserDirectoryWorkspaceFiles(handle, workspaceId)`。宿主用原生 IndexedDB 单独保存句柄，恢复访问时检查浏览器授权。文件正文直接在授权目录内读写。|
 | Tauri 桌面目录 | 从 `smith-agent-harness` 导入 `TauriWorkspaceFiles`，从 `@tauri-apps/plugin-fs` 导入 `* as fs`，传入 `new TauriWorkspaceFiles(selectedDirectory, fs)`。应用为已选目录配置插件作用域以及打开、读取、写入、查询状态、重命名和清理临时文件的权限。[Tauri 文件插件](https://v2.tauri.app/reference/javascript/fs/) |
 
 Tauri 的 capability 需要 `fs:allow-open`、`fs:allow-read`、`fs:allow-write`、`fs:allow-lstat`、`fs:allow-fstat`、`fs:allow-exists`、`fs:allow-rename`、`fs:allow-remove` 和 `core:resources:allow-close`。路径作用域包括授权根本身及其允许访问的文件。在启用 `requireLiteralLeadingDot` 的平台上，还需显式允许授权目录中的 `.smith-workspace.lock` 和 `.smith-workspace-*.tmp`，用于协调写入、暂存与清理。[Tauri 文件系统作用域](https://v2.tauri.app/plugin/file-system/)
@@ -180,7 +181,11 @@ Tauri 的 capability 需要 `fs:allow-open`、`fs:allow-read`、`fs:allow-write`
 
 本机适配器在已有父目录内创建文件，会拒绝遍历、符号链接以及 `.git`、`.env` 等受保护路径。CLI 和 Tauri 用同目录写锁协调 Smith 写入，并在发布前复核目标。对于同时使用其他编辑器的项目，复核与操作系统替换之间仍有一个竞争窗口。Tauri 对硬链接的检测取决于原生插件提供的元数据，Windows 插件没有硬链接计数。应把本机适配器绑定到用户信任的项目，并在 Tauri 原生端限制目录权限。[本机路径策略](../src/workspace/native-policy.ts) · [Tauri 文件元数据](https://v2.tauri.app/reference/javascript/fs/#fileinfo)
 
-如果写入进程被强制终止，可能留下 `.smith-workspace.lock` 或同目录的 `.smith-workspace-*.tmp`。Tauri 在新建文件发布前还会短暂独占目标名，中断时可能留下空文件。确认相关写入进程都已退出后，先核对目标正文，再清理遗留文件、重试。
+`WorkspaceFiles.listDirectory` 是可选能力。具备它的驱动注册 `list_files({ directory?, cursor?, limit? })`，可用根目录的空路径或子目录的相对路径来分页浏览直接子项。它返回路径、类型和续页游标。Tauri 宿主还需提供 `readDir` 并授予 `fs:allow-read-dir` 才能使用目录浏览。
+
+Web 宿主在 `chats.create({ workspaceId, ... })` 时固定对话的根目录，重开时从 `SessionMeta.workspaceId` 恢复。既有未设置此字段的 Web 对话沿用原来的 IndexedDB 虚拟工作区。本地目录的 ID 由宿主按句柄身份分配，两个同名文件夹可以分别拥有各自的对话及待审批操作。直接挂载的文件由浏览器授权；会话笔记、历史和日志仍使用各自的存储。
+
+浏览器目录驱动提交前复查内容版本和目标句柄；外部编辑器与最终提交之间仍可能存在竞争。浏览器创建文件时可能先建立空条目，中断或失败时可留下空文件。如果 CLI 或 Tauri 的写入进程被强制终止，可能留下 `.smith-workspace.lock` 或同目录的 `.smith-workspace-*.tmp`。Tauri 在新建文件发布前还会短暂独占目标名，中断时可能留下空文件。确认相关写入进程都已退出后，先核对目标正文，再清理遗留文件、重试。
 
 ## 收到结果后怎样继续
 

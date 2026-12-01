@@ -2,9 +2,14 @@ import { failure, success, type Result } from "../core/result.js"
 
 export interface WorkspaceText { text: string; revision: string }
 export interface WorkspaceWrite { revision: string }
+export interface WorkspaceEntry { path: string; kind: "file" | "directory" }
+export interface WorkspaceDirectoryListing {
+  /** Direct children only. An empty path is the root. Returned paths are relative to the workspace. */
+  listDirectory(directory: string, signal: AbortSignal): Promise<Result<WorkspaceEntry[]>>
+}
 
 /** A host binds this capability to one workspace before installing its tools. */
-export interface WorkspaceFiles {
+export interface WorkspaceFiles extends Partial<WorkspaceDirectoryListing> {
   /** A missing file returns 404. Revisions are opaque and scoped to the bound workspace and path. */
   readText(path: string, signal: AbortSignal): Promise<Result<WorkspaceText>>
   /** null means create-only. A changed target returns 409 without applying the requested text. */

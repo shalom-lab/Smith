@@ -23,11 +23,13 @@ const sessions = new StoredSessions(storage, undefined, new MemoryOwnership())
 const prompts = new PromptManager(directory)
 const manager = new ChatSessionManager(directory, sessions, prompts)
 const prompt = data(await prompts.create({ name: "P", content: "initial", isDefault: true }))
-const meta = data(await manager.create({ title: "session", providerId: "test", modelName: "m" }))
+const meta = data(await manager.create({ title: "session", providerId: "test", modelName: "m", workspaceId: "project-A" }))
 const id = meta.id
+assert(data(await new ChatSessionManager(directory, sessions).get(id))?.workspaceId === "project-A", "lost the workspace after reopening")
 // A JavaScript host can supply valid JSON that violates the directory contract.
 const originalDirectory = JSON.stringify(data(await directory.get("smith:session-directory")))
 assert(!(await manager.create({ providerId: 3 as unknown as string })).ok, "malformed metadata entered the directory")
+assert(!(await manager.create({ workspaceId: "   " })).ok, "invalid workspace entered the directory")
 assert(!(await manager.create({ title: 3 as unknown as string })).ok && !(await manager.rename(id, null as unknown as string)).ok,
   "malformed host input must return a failed Result")
 assert(JSON.stringify(data(await directory.get("smith:session-directory"))) === originalDirectory &&

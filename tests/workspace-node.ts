@@ -17,6 +17,16 @@ async function fixture(t: TestContext) {
   return { root, folder, files: new NodeWorkspaceFiles(root) }
 }
 
+test("list only direct children of the bound project, filtering private paths", async t => {
+  const { root, files } = await fixture(t)
+  await mkdir(join(root, "docs"))
+  await writeFile(join(root, "docs", "draft.md"), "draft")
+  await writeFile(join(root, ".env"), "fixture")
+  assert.deepEqual((await files.listDirectory("", signal)).data, [{ path: "docs", kind: "directory" }])
+  assert.deepEqual((await files.listDirectory("docs", signal)).data, [{ path: "docs/draft.md", kind: "file" }])
+  assert.equal((await files.listDirectory("../", signal)).ok, false)
+})
+
 test("native workspace creates and updates actual text; revisions and unicode survive reopening", async t => {
   const { root, files } = await fixture(t)
   await mkdir(join(root, "docs"))

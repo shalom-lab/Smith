@@ -68,6 +68,7 @@ export function installTools(smith: Smith, notes: SessionNotes, plans: PlanStore
   if (files) {
     const registered = registerFileTools(registry, files)
     if (!registered.ok) return registered
+    if (files.listDirectory) grants.set("list_files", "discoverable")
     grants.set("read_file", "discoverable")
     grants.set("write_file", { visibility: "discoverable", permission: "ask" })
   }

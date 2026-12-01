@@ -1,5 +1,6 @@
 import { failure, success, type Result } from "../core/result.js"
-import { MAX_WORKSPACE_BYTES, validateWorkspaceText, type WorkspaceFiles, type WorkspaceText, type WorkspaceWrite } from "./files.js"
+import { MAX_WORKSPACE_BYTES, validateWorkspaceText, type WorkspaceDirectoryListing, type WorkspaceEntry,
+  type WorkspaceFiles, type WorkspaceText, type WorkspaceWrite } from "./files.js"
 import { validateNativeWorkspacePath, withWorkspaceCleanup } from "./native-policy.js"
 
 interface FileInfo {
@@ -21,6 +22,7 @@ interface FileInfo {
 export interface TauriWorkspaceFS {
   exists(path: string): Promise<boolean>
   lstat(path: string): Promise<FileInfo>
+  readDir?(path: string): Promise<readonly { name: string; isFile: boolean; isDirectory: boolean; isSymlink: boolean }[]>
   open(path: string, options: { read?: boolean; write?: boolean; createNew?: boolean; mode?: number }): Promise<{
     stat(): Promise<FileInfo>
     read(buffer: Uint8Array): Promise<number | null>
@@ -43,6 +45,8 @@ const isTextCandidate = (info: FileInfo) => info.isFile && !isLink(info) && (inf
 function identity(info: FileInfo) {
   return [info.dev, info.ino, info.size, info.mtime?.getTime(), info.birthtime?.getTime(), info.mode, info.fileAttributes].join("/")
 }
+// A trailing slash on a child path makes some lstat implementations follow the final link.
+function directoryName(path: string) { return /^(?:[a-z]:)?\/$/i.test(path) ? path : path.slice(0, -1) }
 async function contentRevision(path: string, bytes: Uint8Array<ArrayBuffer>) {
   const prefix = encoder.encode(path + "\0")
   const content = new Uint8Array(prefix.length + bytes.length)
@@ -55,27 +59,62 @@ async function contentRevision(path: string, bytes: Uint8Array<ArrayBuffer>) {
 /** The native Tauri capability scope must also restrict access to the authorized project. */
 export class TauriWorkspaceFiles implements WorkspaceFiles {
   private readonly root: string
+  readonly listDirectory?: WorkspaceDirectoryListing["listDirectory"]
   constructor(root: string, private readonly fs: TauriWorkspaceFS) {
     const normalized = root.replaceAll("\\", "/")
     if (!/^(?:[a-z]:\/|\/)/i.test(normalized) || /(?:^|\/)\.{1,2}(?:\/|$)/.test(normalized))
       throw new Error("Tauri 工作区需要宿主选择的绝对目录")
     this.root = normalized.replace(/\/+$/, "") + "/"
+    const readDir = fs.readDir?.bind(fs)
+    if (readDir) this.listDirectory = (path, signal) => this.list(path, signal, readDir)
   }
 
-  private async directory(path: string) {
-    const valid = validateNativeWorkspacePath(path)
-    if (!valid.ok) return valid
+  private async directory(path: string, includeLast = false) {
+    if (path !== "" || !includeLast) {
+      const valid = validateNativeWorkspacePath(path)
+      if (!valid.ok) return valid
+    }
+    const parts = path ? path.split("/") : []
+    if (!includeLast) parts.pop()
     let parent = this.root
-    for (const part of ["", ...path.split("/").slice(0, -1)]) {
+    for (const part of ["", ...parts]) {
       if (part) parent += part + "/"
-      // Strip the trailing slash on child paths so lstat inspects the entry itself.
-      const directory = /^(?:[a-z]:)?\/$/i.test(parent) ? parent : parent.slice(0, -1)
+      const directory = directoryName(parent)
       let info: FileInfo
       try { info = await this.fs.lstat(directory) }
       catch { return await this.fs.exists(directory) ? ioError() : failure("工作区父目录不存在", 422) }
       if (!info.isDirectory || isLink(info)) return failure("工作区目录路径无效或包含链接", 403)
     }
     return success(parent)
+  }
+
+  private async list(path: string, signal: AbortSignal, readDir: NonNullable<TauriWorkspaceFS["readDir"]>): Promise<Result<WorkspaceEntry[]>> {
+    try {
+      signal.throwIfAborted()
+      const directory = await this.directory(path, true)
+      if (!directory.ok) return directory
+      const name = directoryName(directory.data)
+      const before = await this.fs.lstat(name)
+      if (!before.isDirectory || isLink(before)) return failure("工作区目录已变化", 409)
+      const children = await readDir(name)
+      if (children.length > 4096) return failure("单个工作区目录超过 4096 项，请指定子目录", 413)
+      const entries: WorkspaceEntry[] = []
+      for (const child of children) {
+        signal.throwIfAborted()
+        const relative = path ? path + "/" + child.name : child.name
+        if (child.isSymlink || child.name.includes("/") || !validateNativeWorkspacePath(relative).ok) continue
+        const stat = await this.fs.lstat(directory.data + child.name)
+        if (isLink(stat)) continue
+        if (stat.isDirectory || isTextCandidate(stat)) entries.push({ path: relative, kind: stat.isDirectory ? "directory" : "file" })
+      }
+      signal.throwIfAborted()
+      const checked = await this.directory(path, true)
+      if (!checked.ok) return checked
+      const after = await this.fs.lstat(name)
+      if (!after.isDirectory || isLink(after) || identity(before) !== identity(after)) return failure("工作区目录已变化", 409)
+      signal.throwIfAborted()
+      return success(entries)
+    } catch { return signal.aborted ? cancelled() : ioError() }
   }
 
   private async removeOwned(path: string, file: string, owned: FileInfo | undefined) {

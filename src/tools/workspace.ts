@@ -3,7 +3,7 @@ import { z } from "zod"
 import { waitWithSignal } from "../core/abort.js"
 import { failure, success, type Result } from "../core/result.js"
 import { splitsCharacter } from "../core/text.js"
-import { validateWorkspacePath, validateWorkspaceText, type WorkspaceFiles, type WorkspaceText } from "../workspace/files.js"
+import { validateWorkspacePath, validateWorkspaceText, type WorkspaceEntry, type WorkspaceFiles, type WorkspaceText } from "../workspace/files.js"
 import { boundGuardRevision, STALE_APPROVAL, type ApprovalBinding, type ToolRegistry } from "./registry.js"
 
 const pathSchema = z.string().min(1).describe("Path relative to the host workspace. Use / between components.")
@@ -19,6 +19,11 @@ const readInput = z.strictObject({
   length: z.number().int().min(2).max(4096).default(1024).describe("Maximum UTF-16 code units per page."),
   revision: z.string().min(1).optional().describe("Pass the last page's revision to read the same version.")
 })
+const listInput = z.strictObject({
+  directory: z.union([z.literal(""), pathSchema]).default("").describe("Relative directory; omit for the workspace root."),
+  cursor: z.string().min(1).max(4097).optional(), limit: z.number().int().min(1).max(64).default(16)
+})
+const entryKey = (entry: WorkspaceEntry) => entry.kind === "directory" ? entry.path + "/" : entry.path
 const writeInput = z.strictObject({
   path: pathSchema,
   text: z.string().superRefine((text, ctx) => {
@@ -70,6 +75,20 @@ async function targetToken(input: WriteInput, revision: string | null) {
 /** The injected adapter owns the workspace root. File access is granted separately to each agent. */
 export function registerFileTools(registry: ToolRegistry, files: WorkspaceFiles, binding?: ApprovalBinding): Result<void> {
   return registry.registerBuiltinGroup(smithToolCategories.file, group => {
+    const list = files.listDirectory?.bind(files)
+    if (list) {
+      const listed = group.register("list_files", "列出工作区目录的直接子项。Browse file or directory names; continue with the same directory and nextCursor.",
+        listInput, async ({ directory, cursor = "", limit }, signal) => {
+          const result = await waitWithSignal(signal, () => list(directory, signal))
+          if (!result.ok) return result
+          const ordered = result.data.map(entry => ({ entry, key: entryKey(entry) }))
+            .filter(row => row.key > cursor).sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
+          const items = ordered.slice(0, limit).map(({ entry }) => ({ path: entry.path, kind: entry.kind }))
+          const hasMore = ordered.length > limit
+          return success({ items, hasMore, ...(hasMore && { nextCursor: ordered[limit - 1].key }) })
+        })
+      if (!listed.ok) return listed
+    }
     const read = group.register("read_file", "分段读取工作区文本文件。Read text, then continue with nextOffset and revision.",
       readInput, async ({ path, offset, length, revision }, signal) => {
         const file = await waitWithSignal(signal, () => files.readText(path, signal))

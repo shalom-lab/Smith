@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from "node:crypto"
 import { constants, realpathSync, statSync, type BigIntStats } from "node:fs"
-import { access, link, lstat, open, realpath, rename, unlink, type FileHandle } from "node:fs/promises"
+import { access, link, lstat, open, opendir, realpath, rename, unlink, type FileHandle } from "node:fs/promises"
 import { join, relative, resolve } from "node:path"
 import { failure, success, type Result } from "../core/result.js"
 import { MemoryOwnership } from "../session/ownership.js"
 import { MAX_WORKSPACE_BYTES, validateWorkspaceText,
-  type WorkspaceFiles, type WorkspaceText, type WorkspaceWrite } from "./files.js"
+  type WorkspaceEntry, type WorkspaceFiles, type WorkspaceText, type WorkspaceWrite } from "./files.js"
 import { validateNativeWorkspacePath, withWorkspaceCleanup } from "./native-policy.js"
 
 const localWriters = new MemoryOwnership()
@@ -55,10 +55,7 @@ export class NodeWorkspaceFiles implements WorkspaceFiles {
     if (!this.rootStat.isDirectory()) throw new Error("工作区根必须是目录")
   }
 
-  private async target(path: string): Promise<Result<Target>> {
-    const parsed = validateNativeWorkspacePath(path)
-    if (!parsed.ok) return parsed
-    const parts = path.split("/")
+  private async directory(parts: readonly string[]): Promise<Result<Pick<Target, "parent" | "parentStat">>> {
     let parent = this.root
     let parentStat: BigIntStats
     try { parentStat = await lstat(parent, { bigint: true }) }
@@ -68,7 +65,7 @@ export class NodeWorkspaceFiles implements WorkspaceFiles {
     }
     if (!parentStat.isDirectory() || !sameFile(parentStat, this.rootStat))
       return failure("工作区根目录已变化", 403)
-    for (const part of parts.slice(0, -1)) {
+    for (const part of parts) {
       parent = join(parent, part)
       try { parentStat = await lstat(parent, { bigint: true }) }
       catch (error) {
@@ -79,7 +76,40 @@ export class NodeWorkspaceFiles implements WorkspaceFiles {
       if (!parentStat.isDirectory()) return failure("父路径不是目录", 400)
     }
     if (relative(parent, await realpath(parent)) !== "") return failure("工作区父路径已变化", 403)
-    return success({ parent, parentStat, file: join(parent, parts[parts.length - 1]) })
+    return success({ parent, parentStat })
+  }
+
+  private async target(path: string): Promise<Result<Target>> {
+    const parsed = validateNativeWorkspacePath(path)
+    if (!parsed.ok) return parsed
+    const parts = path.split("/")
+    const directory = await this.directory(parts.slice(0, -1))
+    return directory.ok ? success({ ...directory.data, file: join(directory.data.parent, parts.at(-1)!) }) : directory
+  }
+
+  async listDirectory(path: string, signal: AbortSignal): Promise<Result<WorkspaceEntry[]>> {
+    try {
+      signal.throwIfAborted()
+      if (path) {
+        const checked = validateNativeWorkspacePath(path)
+        if (!checked.ok) return checked
+      }
+      const directory = await this.directory(path ? path.split("/") : [])
+      if (!directory.ok) return directory
+      const entries: WorkspaceEntry[] = []
+      const { parent, parentStat } = directory.data
+      let scanned = 0
+      for await (const child of await opendir(parent)) {
+        signal.throwIfAborted()
+        if (++scanned > 4096) return failure("单个工作区目录超过 4096 项，请指定子目录", 413)
+        const name = path ? path + "/" + child.name : child.name
+        if (child.isSymbolicLink() || !validateNativeWorkspacePath(name).ok) continue
+        if (child.isFile() || child.isDirectory()) entries.push({ path: name, kind: child.isFile() ? "file" : "directory" })
+      }
+      if (relative(parent, await realpath(parent)) !== "" || !sameFile(parentStat, await lstat(parent, { bigint: true })))
+        return failure("工作目录已变化，请重新读取", 409)
+      return success(entries)
+    } catch (error) { return ioFailure(error, signal) }
   }
 
   private async snapshot(target: Target, signal: AbortSignal): Promise<Result<Snapshot>> {
