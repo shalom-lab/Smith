@@ -1,0 +1,53 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import { MemoryStorage, Orchestrator, ProjectManager, Smith, StorageWorkspaceFiles, registerProjectFileTools, success,
+  type AgentRole, type Grant, type LLMAdapter, type ModelBinding, type Reply, type Result } from "../src/index.js"
+
+function value<T>(result: Result<T>): T {
+  assert.ok(result.ok, result.msg)
+  return result.data
+}
+function model(generate: LLMAdapter["generate"]): ModelBinding {
+  return { adapter: { generate }, supportsTools: true, model: { providerId: "test", modelName: "test" },
+    budget: { window: 8000, reserve: 100, count: () => 2 } }
+}
+const call = (name: string, args: object): Result<Reply> => success({
+  role: "assistant", content: "", calls: [{ id: "call", name, args }]
+})
+
+test("delegated responders and their nested workers share the granting task's project scope", async () => {
+  const store = new MemoryStorage(), projects = new ProjectManager(store)
+  const project = value(await projects.create("Project", { label: "original", workspaceId: "primary" }))
+  const root = model(async ({ messages }) => {
+    if (messages.at(-1)?.role === "user") {
+      value(await projects.attach(project.id, { label: "late", workspaceId: "late", mode: "read-write" }))
+      return call("ask_user", { responder: "reviewer", questions: [{ id: "q", kind: "text", prompt: "Which roots?" }] })
+    }
+    return success({ role: "assistant", content: "done" })
+  })
+  const grants = new Map<string, Grant>([["list_roots", "resident"]])
+  const smith = new Smith({ currentModel: () => root })
+  const files = new StorageWorkspaceFiles(store, "test")
+  value(registerProjectFileTools(smith.registry, projects, project.id, () => files))
+  let observed: unknown
+  const roles = new Map<string, AgentRole>([
+    ["reviewer", { grants, delegates: ["reader"], maxModelRequests: 2, systemPrompt: "review",
+      currentModel: () => model(async ({ messages }) => messages.at(-1)?.role === "user"
+        ? call("spawn_agent", { role: "reader", task: "list" })
+        : success({ role: "assistant", content: JSON.stringify([{ questionId: "q", text: "read" }]) })) }],
+    ["reader", { grants, maxModelRequests: 2, systemPrompt: "read",
+      currentModel: () => model(async ({ messages }) => {
+        const last = messages.at(-1)
+        if (last?.role !== "tool") return call("list_roots", {})
+        observed = value(last.result)
+        return success({ role: "assistant", content: "read" })
+      }) }]
+  ])
+  const pool = new Orchestrator(smith, { roles, concurrency: 2, maxDepth: 2 })
+  const parent = smith.open({ sessionId: "parent", systemPrompt: "", grants,
+    captureToolScope: () => projects.snapshot(project.id), delegation: pool.delegation(grants, ["reviewer"]) })
+  assert.equal(value(await parent.run("ask")).status, "done")
+  assert.ok(observed)
+  assert.match(JSON.stringify(observed), /original/)
+  assert.doesNotMatch(JSON.stringify(observed), /late/)
+})

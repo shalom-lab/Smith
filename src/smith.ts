@@ -36,6 +36,7 @@ export interface SmithSessionOptions {
   allowDelete?: boolean
   buildContext?: RuntimeOptions["buildContext"]
   contextSections?: RuntimeOptions["contextSections"]
+  captureToolScope?: RuntimeOptions["captureToolScope"]
   maxModelRequests?: number
   currentModel?: () => ModelBinding
   agentId?: string

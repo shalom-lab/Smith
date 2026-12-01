@@ -10,15 +10,19 @@ import { toJsonValue, type IStorage } from "../storage/storage.js"
 import { storedMessageSchema } from "./codec.js"
 import { loadIndexedHistory } from "./history-reader.js"
 import type { Session, SessionStore } from "./store.js"
+import type { ProjectManager } from "../workspace/projects.js"
 
 const metaSchema = z.object({
   id: z.string().min(1), title: z.string(), createdAt: z.number(), updatedAt: z.number(),
   providerId: z.string().optional(), modelName: z.string().optional(),
-  workspaceId: z.string().min(1).max(256).regex(/\S/).optional()
+  workspaceId: z.string().min(1).max(256).regex(/\S/).optional(),
+  projectId: z.string().min(1).max(256).regex(/\S/).optional(),
+  privateWorkspace: z.literal(true).optional()
 })
 export type SessionMeta = z.infer<typeof metaSchema> & { unreadable?: true }
 export type StoredMessage = Message & { id: string }
-const newSessionSchema = metaSchema.pick({ title: true, providerId: true, modelName: true, workspaceId: true }).partial().extend({
+const newSessionSchema = metaSchema.pick({ title: true, providerId: true, modelName: true, workspaceId: true,
+  projectId: true, privateWorkspace: true }).partial().extend({
   systemPrompt: z.string().optional(), promptTemplateId: z.string().optional()
 })
 export interface NewSession extends z.infer<typeof newSessionSchema> {}
@@ -60,7 +64,8 @@ export class ChatSessionManager {
   private readonly unreadable = new Set<string>()
   constructor(metadata: IStorage, private readonly sessions: ManagedStore,
     private readonly prompts?: Pick<PromptManager, "get" | "getDefault"> & Partial<Pick<PromptManager, "kind">>,
-    private readonly resources: readonly SessionResource[] = [], private readonly events?: EventSink) {
+    private readonly resources: readonly SessionResource[] = [], private readonly events?: EventSink,
+    private readonly projects?: Pick<ProjectManager, "withActive">) {
     this.directory = new Catalog(metadata, "smith:session-directory", z.array(metaSchema), () => [], sessions.ownership)
   }
 
@@ -81,6 +86,16 @@ export class ChatSessionManager {
     const parsed = newSessionSchema.safeParse(input)
     if (!parsed.success) return failure("新会话参数格式无效")
     const spec = parsed.data
+    if (spec.privateWorkspace && !spec.workspaceId) return failure("独占工作区需要 workspaceId", 400)
+    if (spec.projectId !== undefined && spec.workspaceId !== undefined) return failure("项目会话由项目提供目录，请只指定 projectId", 400)
+    if (spec.projectId !== undefined) {
+      if (!this.projects) return failure("创建项目会话需要项目目录", 400)
+      return this.projects.withActive(spec.projectId, () => this.createEntry(spec))
+    }
+    return this.createEntry(spec)
+  }
+
+  private async createEntry(spec: NewSession): Promise<Result<SessionMeta>> {
     const prompt = await this.promptFor(spec)
     if (!prompt.ok) return prompt
     if (!this.sessions.ownership) return failure("会话管理需要与运行时共享会话锁")
@@ -90,12 +105,19 @@ export class ChatSessionManager {
     if (spec.providerId !== undefined) meta.providerId = spec.providerId
     if (spec.modelName !== undefined) meta.modelName = spec.modelName
     if (spec.workspaceId !== undefined) meta.workspaceId = spec.workspaceId
+    if (spec.privateWorkspace) meta.privateWorkspace = true
+    if (spec.projectId !== undefined) meta.projectId = spec.projectId
     return this.sessions.ownership.runExclusive(id, async () => {
       const prior = await this.sessions.load(id)
       if (!prior.ok) return prior
       if (prior.data) return failure("会话标识已存在")
       // Reserve discovery before creating the snapshot. Readers skip incomplete reservations.
-      const reserved = await this.directory.edit(items => { items.push(meta); return success(undefined) })
+      const reserved = await this.directory.edit(items => {
+        if (meta.workspaceId && items.some(item => item.workspaceId === meta.workspaceId && (item.privateWorkspace || meta.privateWorkspace)))
+          return failure("此独立工作区已被另一段对话使用，请在新的工作区重试", 409)
+        items.push(meta)
+        return success(undefined)
+      })
       if (!reserved.ok) return reserved
       const saved = await this.sessions.save(id, {
         prompt: prompt.data, history: [], expanded: [], pending: null, remaining: [], rounds: 0, active: false
@@ -119,6 +141,12 @@ export class ChatSessionManager {
 
   private readRecent(id: string) {
     return this.sessions.loadRecent?.(id) ?? this.sessions.load(id)
+  }
+
+  /** Includes reservations while another host is creating a chat. No transcript IO. */
+  async isWorkspaceAssigned(workspaceId: string): Promise<Result<boolean>> {
+    const rows = await this.directory.read()
+    return rows.ok ? success(rows.data.some(item => item.workspaceId === workspaceId)) : rows
   }
 
   async list(): Promise<Result<SessionMeta[]>> {

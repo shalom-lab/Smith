@@ -67,6 +67,7 @@ if (result.data.status === "done") console.log(result.data.text)
 | `maxModelRequests` | 一次任务最多请求模型多少次，默认 `16`。可以为子 Agent 设置更小的上限。 |
 | `currentModel`、`buildContext` | 可为本实例单独选择模型绑定，或定制每次发给模型的上下文。省略时使用宿主的模型绑定和默认上下文构建器。 |
 | `contextSections` | 按需补充任务指导、记忆、计划或工作区资料。可传数组，也可传按会话和本轮任务读取资料的函数。 |
+| `captureToolScope` | 可选。每个新任务在首次请求模型前调用一次，将工具授权范围随任务保存。项目会话可传 `() => projects.snapshot(projectId)`。 |
 | `abortSignal`、`allowAskUser` | 宿主可通过 `AbortSignal` 取消执行。`allowAskUser` 默认开启，设为 `false` 后关闭内建的 `ask_user`。 |
 | `agentId`、`traceId`、`subTraceId` | 分别标识 Agent、根链路和子链路，用于关联事件与日志。普通单 Agent 可以省略。 |
 | `delegation` | 注入委派能力。当 `roles` 含有可用角色且提供 `spawn` 时，本实例开放内建的 `spawn_agent`。 |
@@ -147,7 +148,7 @@ const editorRole: AgentRole = {
 
 ## 给 Agent 一个工作区
 
-宿主先将工具注册表绑定到一个工作区，再按 Agent 授予读写权限。两个会话可以共享同一个项目。要让不同项目相互隔离，为每个项目装配各自的注册表。下面的例子沿用已创建的 `smith`，让 Web 宿主把虚拟文件保存在 IndexedDB。
+只需使用一个目录时，宿主将工具注册表绑定到一个工作区，再按 Agent 授予读写权限。下面的例子沿用已创建的 `smith`，让 Web 宿主把虚拟文件保存在 IndexedDB。
 
 ```ts
 import { IndexedDBStorage, StorageWorkspaceFiles, registerFileTools, type Grant } from "smith-agent-harness"
@@ -160,6 +161,7 @@ const paths = await files.listPaths(new AbortController().signal)
 const installed = registerFileTools(smith.registry, files)
 if (!installed.ok) throw new Error(installed.msg)
 const grants = new Map<string, Grant>([
+  ["list_files", "discoverable"],
   ["read_file", "discoverable"],
   ["write_file", { visibility: "discoverable", permission: "ask" }]
 ])
@@ -183,9 +185,65 @@ Tauri 的 capability 需要 `fs:allow-open`、`fs:allow-read`、`fs:allow-write`
 
 `WorkspaceFiles.listDirectory` 是可选能力。具备它的驱动注册 `list_files({ directory?, cursor?, limit? })`，可用根目录的空路径或子目录的相对路径来分页浏览直接子项。它返回路径、类型和续页游标。Tauri 宿主还需提供 `readDir` 并授予 `fs:allow-read-dir` 才能使用目录浏览。
 
-Web 宿主在 `chats.create({ workspaceId, ... })` 时固定对话的根目录，重开时从 `SessionMeta.workspaceId` 恢复。既有未设置此字段的 Web 对话沿用原来的 IndexedDB 虚拟工作区。本地目录的 ID 由宿主按句柄身份分配，两个同名文件夹可以分别拥有各自的对话及待审批操作。直接挂载的文件由浏览器授权；会话笔记、历史和日志仍使用各自的存储。
+独立对话可在 `chats.create({ workspaceId, ... })` 时固定根目录，重开时从 `SessionMeta.workspaceId` 恢复。要让一个草稿工作区专属某段对话，可传 `{ workspaceId, privateWorkspace: true }`。会话管理器在同一目录锁内登记占用，并发创建时发生冲突的一方收到 `409`。Smith Web 用这种方式给新建的独立对话分配虚拟工作区。旧对话继续沿用原来的虚拟工作区或本地目录，旧的文件审批仍绑定原目标。宿主按句柄身份识别本地目录，因此两个同名文件夹能分别拥有自己的对话和待审批操作。
 
 浏览器目录驱动提交前复查内容版本和目标句柄；外部编辑器与最终提交之间仍可能存在竞争。浏览器创建文件时可能先建立空条目，中断或失败时可留下空文件。如果 CLI 或 Tauri 的写入进程被强制终止，可能留下 `.smith-workspace.lock` 或同目录的 `.smith-workspace-*.tmp`。Tauri 在新建文件发布前还会短暂独占目标名，中断时可能留下空文件。确认相关写入进程都已退出后，先核对目标正文，再清理遗留文件、重试。
+
+## 让多个对话共用一个项目
+
+举个写作的例子。项目的主目录保存文稿，附加的资料目录只允许读取。两个项目对话都能看到同一份文稿，各自保留独立的消息、笔记和待审批操作。下面的函数接受宿主的模型绑定，在内存中组装完整的项目会话。
+
+```ts
+import { ChatSessionManager, EventBus, MemoryOwnership, MemoryStorage, ProjectManager,
+  Smith, StorageWorkspaceFiles, StoredSessions, createToolGrants, registerProjectFileTools,
+  type ModelBinding, type Result } from "smith-agent-harness"
+
+function value<T>(result: Result<T>): T {
+  if (!result.ok) throw new Error(result.msg)
+  return result.data
+}
+
+export async function openWritingProject(currentModel: () => ModelBinding) {
+  const store = new MemoryStorage()
+  const owner = new MemoryOwnership()
+  const events = new EventBus()
+  const projects = new ProjectManager(store, owner, events)
+  const sessions = new StoredSessions(store, events, owner)
+  const chats = new ChatSessionManager(store, sessions, undefined, [], events, projects)
+  const project = value(await projects.create("写作", { workspaceId: "drafts", label: "文稿" }))
+  value(await projects.attach(project.id, { workspaceId: "references", label: "资料", mode: "read-only" }))
+
+  const smith = new Smith({ currentModel, sessions, events })
+  const resolveWorkspace = (id: string) => new StorageWorkspaceFiles(store, id, owner)
+  value(registerProjectFileTools(smith.registry, projects, project.id, resolveWorkspace))
+  const grants = createToolGrants(smith.registry, {
+    categories: { file: "discoverable" },
+    tools: { write_file: { visibility: "discoverable", permission: "ask" } },
+  })
+
+  async function newChat(title: string) {
+    const systemPrompt = "你是写作助手。可以查阅资料，并在主目录保存文稿。"
+    const chat = value(await chats.create({ projectId: project.id, title, systemPrompt }))
+    return smith.open({ sessionId: chat.id, systemPrompt, requireExisting: true, grants,
+      captureToolScope: () => projects.snapshot(project.id) })
+  }
+  return { project, projects, newChat }
+}
+```
+
+用 `const writing = await openWritingProject(() => binding)` 创建项目，再用 `await writing.newChat("拟提纲")` 和 `await writing.newChat("核对引用")` 打开两个 Agent。支持工具调用的模型可用 `list_roots({})` 获取 `primaryRootId` 和 `items`。读主目录的文件传 `{ path: "提纲.md" }`，读资料目录则传 `{ rootId: 资料目录的ID, path: "提纲.md" }`。两个文件可同名。根目录改名后，原有 ID 和审批仍指向同一个位置。
+
+| 项目操作 | 已经开始的任务会怎样 |
+| --- | --- |
+| 添加目录，或将只读目录开放为可写 | 新授权从下一个任务起可用；本任务中等待用户回答或批准的调用沿用原范围。 |
+| 设为只读或移除附加目录 | 下一次文件访问会重新校验。此前预览过的写入也要通过当前权限才能提交。移除后重新添加会得到新的 `rootId`。 |
+| 归档项目 | 关闭项目的目录访问和新项目会话的创建。历史、项目元数据与文件保留。 |
+
+`projects.list()` 返回使用中的项目，`projects.list(true)` 同时返回归档项目。Smith Web 将归档项目的聊天设为只读历史。自定义宿主可据此组织界面，或通过 `projects.get(id)` 单独恢复项目元数据。
+
+目录权限按挂载入口生效。若要让一组本地资料在整个项目中只读，宿主应选用与可写目录互不包含的目录树。同一文件经另一个入口访问时，会采用那个入口的权限。
+
+跨刷新使用时，宿主将项目、会话元数据及执行状态保存到持久化驱动，并让各标签页共用同一锁命名空间。重开项目对话时按保存的 `projectId` 组装注册表和文件驱动。若要恢复原审批，向 `registerProjectFileTools` 的第五个参数传入稳定的 `{ approvalScope }`，用它标识实际数据库和项目。内核还会核对具体根目录、底层工作区、路径、版本和写入内容。[项目元数据与授权](../src/workspace/projects.ts) · [文件工具及审批验证](../tests/project-file-tools.test.ts)
 
 ## 收到结果后怎样继续
 

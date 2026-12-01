@@ -4,7 +4,8 @@ import { waitWithSignal } from "../core/abort.js"
 import { failure, success, type Result } from "../core/result.js"
 import { splitsCharacter } from "../core/text.js"
 import { validateWorkspacePath, validateWorkspaceText, type WorkspaceEntry, type WorkspaceFiles, type WorkspaceText } from "../workspace/files.js"
-import { boundGuardRevision, STALE_APPROVAL, type ApprovalBinding, type ToolRegistry } from "./registry.js"
+import type { ProjectManager, ProjectRoot } from "../workspace/projects.js"
+import { boundGuardRevision, STALE_APPROVAL, type ApprovalBinding, type ExecutionScope, type ToolRegistry } from "./registry.js"
 
 const pathSchema = z.string().min(1).describe("Path relative to the host workspace. Use / between components.")
   .transform((path, ctx) => {
@@ -65,64 +66,130 @@ function previewChange(path: string, current: WorkspaceText | null, text: string
     fragment(before.slice(start, before.length - suffix)) + "\n新文 " + fragment(text.slice(start, text.length - suffix))
 }
 
-async function targetToken(input: WriteInput, revision: string | null) {
-  const payload = JSON.stringify({ path: input.path, text: input.text, expectedRevision: input.expectedRevision, revision })
+async function targetToken(input: WriteInput, revision: string | null, project?: { projectId: string; root: ProjectRoot }) {
+  const payload = JSON.stringify({ path: input.path, text: input.text, expectedRevision: input.expectedRevision, revision,
+    ...(project && { destination: [project.projectId, project.root.id, project.root.workspaceId] }) })
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload))
   const digest = Array.from(new Uint8Array(bytes), value => value.toString(16).padStart(2, "0")).join("")
   return JSON.stringify([revision, digest])
 }
 
-/** The injected adapter owns the workspace root. File access is granted separately to each agent. */
+const rootSelector = { rootId: z.string().min(1).optional()
+  .describe("Directory ID from list_roots. Omit for the primary root. Paths are relative to this root.") }
+const rootsInput = z.strictObject({
+  cursor: z.string().min(1).optional(),
+  limit: z.number().int().min(1).max(64).default(16)
+})
+type ProjectFiles = {
+  projects: ProjectManager
+  projectId: string
+  resolveWorkspace: (workspaceId: string) => WorkspaceFiles
+}
+type RootTarget = { projectId: string; root: ProjectRoot }
+type SelectedRoot = { rootId?: string }
+
+/** A single workspace retains its original schemas, result shapes and persisted write approvals. */
 export function registerFileTools(registry: ToolRegistry, files: WorkspaceFiles, binding?: ApprovalBinding): Result<void> {
+  return installFiles(registry, { files }, binding)
+}
+
+/** Bind a registry to one project and resolve only roots authorized for the current task. */
+export function registerProjectFileTools(registry: ToolRegistry, projects: ProjectManager, projectId: string,
+  resolveWorkspace: (workspaceId: string) => WorkspaceFiles, binding?: ApprovalBinding): Result<void> {
+  return installFiles(registry, { projects, projectId, resolveWorkspace }, binding)
+}
+
+function installFiles(registry: ToolRegistry, source: { files: WorkspaceFiles } | ProjectFiles, binding?: ApprovalBinding) {
+  const project = "projects" in source ? source : undefined
+  const accessDenied = () => failure("本次任务没有此项目的目录授权", 403)
+  async function withFiles<T>(rootId: string | undefined, execution: ExecutionScope | undefined, access: "read" | "write",
+    run: (files: WorkspaceFiles, target?: RootTarget) => Promise<Result<T>>): Promise<Result<T>> {
+    if ("files" in source) return run(source.files)
+    const scope = execution?.toolScope
+    if (!scope || scope.id !== source.projectId) return accessDenied()
+    return source.projects.withRoot(scope, rootId, access, root =>
+      run(source.resolveWorkspace(root.workspaceId), { projectId: source.projectId, root }))
+  }
+
   return registry.registerBuiltinGroup(smithToolCategories.file, group => {
-    const list = files.listDirectory?.bind(files)
-    if (list) {
-      const listed = group.register("list_files", "列出工作区目录的直接子项。Browse file or directory names; continue with the same directory and nextCursor.",
-        listInput, async ({ directory, cursor = "", limit }, signal) => {
-          const result = await waitWithSignal(signal, () => list(directory, signal))
-          if (!result.ok) return result
-          const ordered = result.data.map(entry => ({ entry, key: entryKey(entry) }))
-            .filter(row => row.key > cursor).sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
-          const items = ordered.slice(0, limit).map(({ entry }) => ({ path: entry.path, kind: entry.kind }))
+    if (project) {
+      const roots = group.register("list_roots", "列出本次任务可用的项目目录、稳定 ID 和读写权限。Omit rootId in file tools to use the primary root.",
+        rootsInput, async ({ cursor = "", limit }, signal, _progress, { execution }) => {
+          const scope = execution?.toolScope
+          if (!scope || scope.id !== project.projectId) return accessDenied()
+          const available = await waitWithSignal(signal, () => project.projects.listRoots(scope))
+          if (!available.ok) return available
+          const primaryRootId = available.data[0]?.id
+          const ordered = available.data.filter(root => root.id > cursor)
+            .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+          const items = ordered.slice(0, limit).map(({ id, label, mode }) => ({ rootId: id, label, mode }))
           const hasMore = ordered.length > limit
-          return success({ items, hasMore, ...(hasMore && { nextCursor: ordered[limit - 1].key }) })
+          return success({ primaryRootId, items, hasMore, ...(hasMore && { nextCursor: ordered[limit - 1].id }) })
         })
+      if (!roots.ok) return roots
+    }
+    if (!("files" in source) || source.files.listDirectory) {
+      const listed = group.register("list_files", "列出工作区目录的直接子项。Browse file or directory names; continue with the same directory and nextCursor.",
+        project ? listInput.extend(rootSelector) : listInput,
+        (input: z.output<typeof listInput> & SelectedRoot, signal, _progress, { execution }) =>
+          withFiles(input.rootId, execution, "read", async (files, target) => {
+            if (!files.listDirectory) return failure("此目录未提供浏览能力", 501)
+            const { directory, cursor = "", limit } = input
+            const result = await waitWithSignal(signal, () => files.listDirectory!(directory, signal))
+            if (!result.ok) return result
+            const ordered = result.data.map(entry => ({ entry, key: entryKey(entry) }))
+              .filter(row => row.key > cursor).sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
+            const items = ordered.slice(0, limit).map(({ entry }) => ({ path: entry.path, kind: entry.kind }))
+            const hasMore = ordered.length > limit
+            return success({ ...(target && { rootId: target.root.id }), items, hasMore,
+              ...(hasMore && { nextCursor: ordered[limit - 1].key }) })
+          }))
       if (!listed.ok) return listed
     }
     const read = group.register("read_file", "分段读取工作区文本文件。Read text, then continue with nextOffset and revision.",
-      readInput, async ({ path, offset, length, revision }, signal) => {
-        const file = await waitWithSignal(signal, () => files.readText(path, signal))
-        if (!file.ok) return file
-        if (revision !== undefined && file.data.revision !== revision) return failure("文件版本已改变，请从头读取", 409)
-        const { text } = file.data
-        if (offset > text.length || splitsCharacter(text, offset)) return failure("文件偏移量超出范围或位于字符中间", 400)
-        let end = Math.min(offset + length, text.length)
-        if (splitsCharacter(text, end)) end--
-        return success({ path, text: text.slice(offset, end), revision: file.data.revision, offset,
-          totalLength: text.length, nextOffset: end < text.length ? end : null })
-      })
+      project ? readInput.extend(rootSelector) : readInput,
+      (input: z.output<typeof readInput> & SelectedRoot, signal, _progress, { execution }) =>
+        withFiles(input.rootId, execution, "read", async (files, target) => {
+          const { path, offset, length, revision } = input
+          const file = await waitWithSignal(signal, () => files.readText(path, signal))
+          if (!file.ok) return file
+          if (revision !== undefined && file.data.revision !== revision) return failure("文件版本已改变，请从头读取", 409)
+          const { text } = file.data
+          if (offset > text.length || splitsCharacter(text, offset)) return failure("文件偏移量超出范围或位于字符中间", 400)
+          let end = Math.min(offset + length, text.length)
+          if (splitsCharacter(text, end)) end--
+          return success({ ...(target && { rootId: target.root.id }), path, text: text.slice(offset, end),
+            revision: file.data.revision, offset, totalLength: text.length, nextOffset: end < text.length ? end : null })
+        }))
     if (!read.ok) return read
     return group.registerGuarded("write_file", "新建或替换工作区文本文件。Write complete file text; use expectedRevision for edits.",
-      writeInput, {
-        revision: boundGuardRevision("smith.write_file/1", binding),
-        async prepare(input, signal) {
-          const file = await waitWithSignal(signal, () => files.readText(input.path, signal))
-          if (!file.ok && file.code !== 404) return file
-          const revision = file.data?.revision ?? null
-          if (input.expectedRevision !== undefined && input.expectedRevision !== revision)
-            return failure("文件状态与预期版本不同，请重新读取文件再编辑", STALE_APPROVAL)
-          return success({ preview: previewChange(input.path, file.data, input.text), preconditionToken: await targetToken(input, revision) })
+      project ? writeInput.extend(rootSelector) : writeInput, {
+        revision: boundGuardRevision(project ? "smith.project.write_file/1" : "smith.write_file/1", binding),
+        prepare(input: WriteInput & SelectedRoot, signal, execution) {
+          return withFiles(input.rootId, execution, "write", async (files, target) => {
+            const file = await waitWithSignal(signal, () => files.readText(input.path, signal))
+            if (!file.ok && file.code !== 404) return file
+            const revision = file.data?.revision ?? null
+            if (input.expectedRevision !== undefined && input.expectedRevision !== revision)
+              return failure("文件状态与预期版本不同，请重新读取文件再编辑", STALE_APPROVAL)
+            const heading = target ? "项目目录 " + quoted(target.root.label) + " (" + quoted(target.root.id) + ")\n" : ""
+            return success({ preview: heading + previewChange(input.path, file.data, input.text),
+              preconditionToken: await targetToken(input, revision, target) })
+          })
         },
-        async executeApproved(input, token, signal) {
-          let target
-          try { target = targetSchema.parse(JSON.parse(token)) }
-          catch { return failure("文件审批标记无效，请重新预览", STALE_APPROVAL) }
-          const [revision] = target
-          if ((input.expectedRevision !== undefined && input.expectedRevision !== revision) ||
-            await targetToken(input, revision) !== token) return failure("批准的文件或内容已改变，请重新预览", STALE_APPROVAL)
-          signal.throwIfAborted()
-          const written = await files.writeText(input.path, input.text, revision, signal)
-          return written.ok ? { ...written, data: { path: input.path, revision: written.data.revision } } : written
+        executeApproved(input: WriteInput & SelectedRoot, token, signal, _progress, { execution }) {
+          return withFiles(input.rootId, execution, "write", async (files, target) => {
+            let parsed
+            try { parsed = targetSchema.parse(JSON.parse(token)) }
+            catch { return failure("文件审批标记无效，请重新预览", STALE_APPROVAL) }
+            const [revision] = parsed
+            if ((input.expectedRevision !== undefined && input.expectedRevision !== revision) ||
+              await targetToken(input, revision, target) !== token) return failure("批准的文件或内容已改变，请重新预览", STALE_APPROVAL)
+            signal.throwIfAborted()
+            const written = await files.writeText(input.path, input.text, revision, signal)
+            return written.ok ? { ...written, data: { ...(target && { rootId: target.root.id }), path: input.path,
+              revision: written.data.revision } } : written
+          })
         }
       })
   })

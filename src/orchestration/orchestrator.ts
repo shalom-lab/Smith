@@ -4,7 +4,7 @@ import type { ModelBinding } from "../model/adapter.js"
 import type { AgentRuntime, Outcome } from "../runtime/agent.js"
 import { Smith, type SmithSessionOptions } from "../smith.js"
 import { validateAnswers, type Answer } from "../tools/questions.js"
-import type { Grant } from "../tools/registry.js"
+import type { Grant, ToolScope } from "../tools/registry.js"
 import { spawnSchema, type AgentReport, type CallerPermissions, type Delegation, type SpawnRequest } from "./protocol.js"
 
 type Grants = NonNullable<SmithSessionOptions["grants"]>
@@ -89,14 +89,14 @@ export class Orchestrator {
     const initialRoles = [...new Set(roles)]
     const allowed = (role: string) => initialRoles.includes(role) && roles.includes(role)
     const ancestors = [...lineage]
-    const spawn = (request: SpawnRequest, origin: EventOrigin, signal: AbortSignal, caller?: CallerPermissions) =>
-      this.dispatch(parent, allowed, ancestors, request, origin, signal, caller)
+    const spawn: NonNullable<Delegation["spawn"]> = (request, origin, signal, caller, scope) =>
+      this.dispatch(parent, allowed, ancestors, request, origin, signal, caller, scope)
     return {
       get roles() { return initialRoles.filter(role => roles.includes(role)) }, spawn,
-      async answer(role, ask, origin, signal, caller) {
+      async answer(role, ask, origin, signal, caller, scope) {
         const task = "回答以下问题。仅输出 JSON 答案数组，每项含 questionId，文本用 text，选择用 optionIds，可选 otherText。\n" +
           JSON.stringify({ questions: ask.questions, ...(ask.context && { context: ask.context }) })
-        const report = await spawn({ role, task }, origin, signal, caller)
+        const report = await spawn({ role, task }, origin, signal, caller, scope)
         if (!report.ok) return report
         try {
           const answers: Answer[] = JSON.parse(report.data.text)
@@ -108,13 +108,14 @@ export class Orchestrator {
   }
 
   private dispatch(parent: Grants, allowed: (role: string) => boolean, lineage: readonly string[], input: SpawnRequest,
-    origin: EventOrigin, signal: AbortSignal, caller?: CallerPermissions): Promise<Result<AgentReport>> {
+    origin: EventOrigin, signal: AbortSignal, caller?: CallerPermissions, scope?: ToolScope): Promise<Result<AgentReport>> {
     const parsed = spawnSchema.safeParse(input)
     if (!parsed.success) return Promise.resolve(failure(parsed.error.message))
     const request = parsed.data
     if (!this.options.roles.has(request.role) || !allowed(request.role) || lineage.includes(request.role) || lineage.length >= this.maxDepth) {
       return Promise.resolve(failure("该角色不在本次委派范围内"))
     }
+    const inherited = scope && Object.freeze({ ...scope })
     return this.pool.run(lineage.length > 0, signal, async () => {
       const profile = this.options.roles.get(request.role)
       if (!profile || !allowed(request.role)) return failure("该角色不在本次委派范围内")
@@ -122,6 +123,7 @@ export class Orchestrator {
       const sessionId = crypto.randomUUID(), subTraceId = crypto.randomUUID()
       const child = this.smith.open({
         sessionId, requireExisting: false, agentId: request.role, subTraceId, traceId: origin.traceId, grants, abortSignal: signal,
+        ...(inherited && { captureToolScope: async () => success(inherited) }),
         systemPrompt: [profile.systemPrompt, request.systemPrompt].filter(Boolean).join("\n\n"),
         maxModelRequests: Math.min(profile.maxModelRequests, request.maxModelRequests ?? profile.maxModelRequests),
         allowAskUser: profile.allowAskUser ?? false,

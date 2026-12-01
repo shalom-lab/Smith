@@ -29,12 +29,17 @@ export type Grant = Visibility | { visibility: Visibility; permission: Permissio
 /** A plain map grants by name. A registry-bound lookup can also verify the target installation. */
 export interface ToolGrants { get(name: string, registrationId?: string): Grant | undefined }
 export const STALE_APPROVAL = 409
+/** A host-owned policy boundary captured for the lifetime of a task. */
+export const toolScopeSchema = z.object({ id: z.string().min(1), version: z.int().nonnegative() })
+export type ToolScope = Readonly<z.infer<typeof toolScopeSchema>>
 export interface ExecutionScope {
   readonly sessionId: string
   readonly executionId: string
+  readonly toolScope?: ToolScope
 }
 function snapshotExecution(execution?: ExecutionScope): ExecutionScope | undefined {
-  return execution && Object.freeze({ sessionId: execution.sessionId, executionId: execution.executionId })
+  return execution && Object.freeze({ sessionId: execution.sessionId, executionId: execution.executionId,
+    ...(execution.toolScope && { toolScope: Object.freeze({ ...execution.toolScope }) }) })
 }
 export interface OperationContext {
   operationId: string
@@ -118,7 +123,7 @@ function runtimeInfo({ name, description }: ToolSpec): ToolInfo {
 const boundToken = z.object({
   format: z.literal("smith-approval/1"), tool: z.string(), revision: z.string().nullable(),
   registry: z.string(), registration: z.string(), target: z.string(),
-  execution: z.object({ sessionId: z.string(), executionId: z.string() }).optional()
+  execution: z.object({ sessionId: z.string(), executionId: z.string(), toolScope: toolScopeSchema.optional() }).optional()
 })
 const catalogSource = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("local") }),
@@ -142,6 +147,8 @@ function targetToken(tool: InstalledTool, registryId: string, token: string, exe
     const saved = parsed.data
     if (saved.execution?.sessionId !== execution?.sessionId || saved.execution?.executionId !== execution?.executionId)
       return undefined
+    if (saved.execution?.toolScope?.id !== execution?.toolScope?.id ||
+        saved.execution?.toolScope?.version !== execution?.toolScope?.version) return undefined
     if (saved.tool !== toolIdentity(tool) || saved.revision !== (tool.revision ?? null)) return undefined
     // A different registry must explicitly attest to a stable release to resume a saved approval.
     if (saved.registry === registryId ? saved.registration !== tool.registrationId : !tool.revision) return undefined

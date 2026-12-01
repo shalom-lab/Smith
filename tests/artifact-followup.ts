@@ -75,10 +75,12 @@ test("compact history keeps confirmed paths and failure status while leaving pri
     { role: "user", content: subject },
     { role: "assistant", content: "", calls: [
       { id: "yes", name: "write_file", args: { path, text: article } },
+      { id: "wrong-root", name: "write_file", args: {} },
       { id: "no", name: "write_file", args: { path: "not-written.md", text: article } }
     ], continuation: { scope: "connection", data: "private-continuation" } },
     { role: "tool", callId: "no", result: failure("private failure details", 409) },
-    { role: "tool", callId: "yes", result: success({ path, revision: "v2" }) },
+    { role: "tool", callId: "yes", result: success({ path, revision: "v2", rootId: "reference-root" }) },
+    { role: "tool", callId: "wrong-root", result: success({ path: "ambiguous.md", rootId: "x".repeat(8000) }) },
     { role: "assistant", content: "写完了。" }, { role: "user", content: "刚才写的是什么？" }
   ]
   for (const supportsTools of [true, false]) {
@@ -88,8 +90,8 @@ test("compact history keeps confirmed paths and failure status while leaving pri
       budget: { window: 4096, reserve: 500, count }
     }
     const payload = JSON.stringify(value(buildContext("Test", rows, [], selection)).messages)
-    for (const retained of [path, "v2", subject, "写完了。", "409"]) assert.ok(payload.includes(retained))
-    for (const omitted of ["not-written.md", "篇幅预算测试", "private failure details", "private-continuation"])
+    for (const retained of [path, "reference-root", "v2", subject, "写完了。", "409"]) assert.ok(payload.includes(retained))
+    for (const omitted of ["not-written.md", "ambiguous.md", "篇幅预算测试", "private failure details", "private-continuation"])
       assert.ok(!payload.includes(omitted))
     // An incomplete exchange cannot attest that a file was written.
     const missing = rows.filter(row => row.role !== "tool" || row.callId !== "no")

@@ -14,7 +14,7 @@ import { getSessionContextUsage } from "../session/status.js"
 import { forContinuationScope } from "../model/continuation.js"
 import type { Session, SessionStore, Pending, PendingApproval } from "../session/store.js"
 import type { SessionOwnership } from "../session/ownership.js"
-import type { OperationOutcome } from "../tools/registry.js"
+import { toolScopeSchema, type ExecutionScope, type OperationOutcome, type ToolScope } from "../tools/registry.js"
 import { spawnSchema, spawnToolSchema, type AgentReport, type Delegation, type SpawnRequest } from "../orchestration/protocol.js"
 import { answersSchema, askSchema, validateAnswers, type Answer } from "../tools/questions.js"
 import { parseModelReply } from "../model/reply.js"
@@ -44,6 +44,8 @@ interface CommonOptions {
   delegation?: Delegation
   buildContext?: ContextBuilder
   contextSections?: ContextSections
+  /** Sample access before the first model request. Continuations reuse the persisted scope. */
+  captureToolScope?: (signal: AbortSignal) => Promise<Result<ToolScope>>
   sessionId: string
   requireExisting?: boolean
   expectedModel?: ExpectedModel
@@ -353,7 +355,7 @@ export class AgentRuntime {
     if (!op) return failure("没有对应的待核实操作")
     const slot = state.history[op.historyIndex]
     if (slot?.role !== "tool" || slot.callId !== op.call.id) return failure("缺少对应的历史记录")
-    const execution = op.executionId ? { sessionId: this.sessionId, executionId: op.executionId } : undefined
+    const execution = op.executionId ? this.execution(op.executionId, op.toolScope) : undefined
     const checked = await this.options.tools.checkOutcome(op.call.name, op.call.args, operationId, signal, execution)
     if (checked.ok && checked.data.status === "completed") {
       const { result } = checked.data
@@ -435,6 +437,7 @@ export class AgentRuntime {
       state.pendingOperations ??= []
       state.pendingOperations.push({ operationId: state.operationId ?? crypto.randomUUID(),
         ...(state.taskId && { executionId: state.taskId }),
+        ...(state.toolScope && { toolScope: state.toolScope }),
         call: state.inFlight, historyIndex: (state.historyOffset ?? 0) + state.history.length })
       state.history.push({ role: "tool", callId: state.inFlight.id, result: failure("操作可能已执行，结果未知，请核实") })
       delete state.operationId
@@ -545,6 +548,14 @@ export class AgentRuntime {
       if (typeof action.input !== "string" || !action.input.trim()) return failure("输入需要非空文本")
       const ready = await this.prepareNewInput(state, signal)
       if (!ready.ok) return ready
+      const capture = this.options.captureToolScope
+      if (capture) {
+        const scope = await waitWithSignal(signal, () => capture(signal))
+        if (!scope.ok) return scope
+        const parsed = toolScopeSchema.safeParse(scope.data)
+        if (!parsed.success) return failure("工具授权范围无效")
+        state.toolScope = parsed.data
+      } else delete state.toolScope
       state.taskId = crypto.randomUUID()
       delete state.expectedModel
       if (action.receipt) state.consumedInputIds = [...(state.consumedInputIds ?? []), action.receipt]
@@ -573,6 +584,8 @@ export class AgentRuntime {
       state.history.push({ role: "user", content: "我确认重新执行该工具调用：" + call.name },
         { role: "assistant", content: "", calls: [call] })
       op.retryCallId = call.id
+      if (op.toolScope) state.toolScope = op.toolScope
+      else delete state.toolScope
       state.remaining = [call]
       state.expanded = [call.name]
       state.rounds = 0
@@ -651,7 +664,7 @@ export class AgentRuntime {
       state.denied.push(callKey(call))
       result = failure("用户拒绝了本次操作")
     } else {
-      const execution = { sessionId: this.sessionId, executionId: state.taskId! }
+      const execution = this.execution(state.taskId!, state.toolScope)
       const preview = await tools.prepare(call.name, call.args, state.expanded, signal, pending.preconditionToken, execution)
       if (!preview.ok) {
         result = preview
@@ -720,7 +733,8 @@ export class AgentRuntime {
               const marked = await this.markOperation(state, call)
               if (!marked.ok) return marked
               const reply = await invokeDelegation("ask_user.answer", parseAnswers,
-                () => answer.call(delegation, responder, parsed.data, this.origin!, signal, tools.permission))
+                () => answer.call(delegation, responder, parsed.data, this.origin!, signal, tools.permission,
+                  state.toolScope && Object.freeze({ ...state.toolScope })))
               result = reply
               if (reply.ok) {
                 const matched = validateAnswers(parsed.data, reply.data)
@@ -741,7 +755,7 @@ export class AgentRuntime {
         } else if (tools.permission(call.name) === "ask") {
           if (!this.options.sessions.ownership) return failure("此存储未提供授权领取机制")
           const preview = await tools.prepare(call.name, call.args, state.expanded, signal, undefined,
-            { sessionId: this.sessionId, executionId: state.taskId! })
+            this.execution(state.taskId!, state.toolScope))
           if (preview.ok) {
             const waiting = await this.waitForApproval(state, call, preview.data)
             return waiting.ok ? success({ status: "waiting_approval", pending: waiting.data }) : waiting
@@ -900,7 +914,8 @@ export class AgentRuntime {
       if (!spawn) return failure("当前实例未开放 spawn_agent")
       const runChild = (task: SpawnRequest) => delegation.roles.includes(task.role)
         ? invokeDelegation("spawn_agent", parseReport,
-          () => spawn.call(delegation, task, this.origin!, signal, tools.permission))
+          () => spawn.call(delegation, task, this.origin!, signal, tools.permission,
+            state.toolScope && Object.freeze({ ...state.toolScope })))
         : Promise.resolve(failure("该角色不在本次委派范围内"))
       const batch = spawnToolSchema.safeParse(call.args)
       if (batch.success && batch.data.tasks) {
@@ -940,8 +955,12 @@ export class AgentRuntime {
     try {
       return await tools.execute(call.name, call.args, state.expanded, signal, text => {
         if (running && !signal.aborted) this.toolEvent("tool_progress", call, text)
-      }, state.operationId, { sessionId: this.options.sessionId, executionId: state.taskId! })
+      }, state.operationId, this.execution(state.taskId!, state.toolScope))
     } finally { running = false }
+  }
+
+  private execution(executionId: string, toolScope?: ToolScope): ExecutionScope {
+    return { sessionId: this.sessionId, executionId, ...(toolScope && { toolScope }) }
   }
 
   private finalModelRequest(request: ModelRequest, scope?: string): ModelRequest {

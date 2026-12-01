@@ -14,9 +14,16 @@
 | Runtime → 上下文 | 可注入 `ContextBuilder(prompt, history, tools, selection, signal)`，支持同步或异步 Result | 消息选取、摘要与预算策略 |
 | 业务 Manager → 存储 | `IStorage` | 各管理器分别注入内存、Web Storage、IndexedDB、SQLite 或宿主驱动 |
 | 文件工具 → 工作区 | `WorkspaceFiles.readText(path, signal)`、`writeText(path, text, expectedRevision, signal)` | 宿主绑定的真实目录或虚拟工作区。新建时传 `null`，修改时传读取的版本。两者都返回 `Promise<Result<T>>` |
+| 项目 → 目录与授权 | `ProjectManager(storage, ownership?, events?)` 持久化项目元数据。`registerProjectFileTools` 接受宿主的 `(workspaceId: string) => WorkspaceFiles` | 目录授权与底层文件驱动可独立配置，多个对话可使用同一个项目 |
 | 宿主 UI / Logger ← 模块 | `EventSink.emit`、`EventBus.subscribeStandard` | 可视化、日志接收和过滤 |
 
 依赖在构造函数或实例选项中显式传入。浏览器专用 API 封装在具体驱动中。示例和测试中的 Node API 位于宿主侧。[Smith 组装](../src/smith.ts) · [Runtime 选项](../src/runtime/agent.ts)
+
+### 项目与任务授权
+
+项目只保存名称、稳定 ID 和目录授权。每个 `ProjectRoot` 包含 `id`、`workspaceId`、`label`、`mode`。创建会话时可指定 `projectId` 或独立工作区的 `workspaceId`，也可都省略。项目会话的创建需要向 `ChatSessionManager` 注入项目管理器。独立对话可在创建时附加 `privateWorkspace: true` 以独占该 `workspaceId`。目录已有冲突绑定时返回 `409`。
+
+`smith.open({ captureToolScope })` 可为新任务提供 `Promise<Result<ToolScope>>`。项目宿主传入 `() => projects.snapshot(projectId)`，运行时将返回的 `{ id, version }` 存入任务快照，并通过 `ExecutionScope.toolScope` 传给工具。授权在每次实际访问时复核。宿主自己的文件编辑器也可调用 `projects.withRoot(scope, rootId, "write", callback)`，让界面保存和模型写入使用同一条授权规则。跨标签页或跨进程写同一个项目的宿主需使用同一套 `SessionOwnership`。[项目管理接口](../src/workspace/projects.ts) · [接入示例](创建与运行Agent.md#让多个对话共用一个项目)
 
 ## Result、异步与存储
 

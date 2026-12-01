@@ -7,6 +7,7 @@ import type { Ask } from "../tools/questions.js"
 import { BrowserOwnership, MemoryOwnership, type SessionOwnership } from "./ownership.js"
 import { SessionInbox, type InputRoute } from "./inbox.js"
 import type { ContextUsageSnapshot } from "./context-usage.js"
+import type { ToolScope } from "../tools/registry.js"
 export interface Pending extends Ask { callId: string }
 export interface PendingApproval {
   approvalId: string
@@ -17,11 +18,12 @@ export interface PendingApproval {
 export interface Session {
   contextUsage?: ContextUsageSnapshot
   taskId?: string
+  toolScope?: ToolScope
   expectedModel?: InputRoute
   consumedInputIds?: string[]
   operationId?: string
   pendingOperations?: { operationId: string; call: ToolCall; historyIndex: number;
-    executionId?: string; retryCallId?: string; retryOperationId?: string }[]
+    executionId?: string; toolScope?: ToolScope; retryCallId?: string; retryOperationId?: string }[]
   origin?: EventOrigin
   prompt: string
   history: Message[]

@@ -7,6 +7,7 @@ import { assistantMessageSchema, toolCallSchema as toolCall } from "../model/rep
 import type { Session } from "./store.js"
 import { expectedModelSchema } from "./inbox.js"
 import { contextUsageSnapshotSchema } from "./context-usage.js"
+import { toolScopeSchema } from "../tools/registry.js"
 
 const toolResult = z.discriminatedUnion("ok", [
   // Older Web Storage records omitted data when a tool succeeded without a payload.
@@ -27,11 +28,13 @@ export const pendingApprovalSchema = z.object({
 const session = z.object({
   contextUsage: contextUsageSnapshotSchema.optional().catch(undefined),
   taskId: z.string().optional(),
+  toolScope: toolScopeSchema.optional(),
   expectedModel: expectedModelSchema.optional(),
   consumedInputIds: z.array(z.string()).optional(),
   operationId: z.string().optional(),
   pendingOperations: z.array(z.object({ operationId: z.string(), call: toolCall, historyIndex: z.number().int().nonnegative(),
-    executionId: z.string().optional(), retryCallId: z.string().optional(), retryOperationId: z.string().optional() })).optional(),
+    executionId: z.string().optional(), toolScope: toolScopeSchema.optional(),
+    retryCallId: z.string().optional(), retryOperationId: z.string().optional() })).optional(),
   origin: z.object({ agentId: z.string(), traceId: z.string(), subTraceId: z.string().optional() }).optional(),
   prompt: z.string(),
   history: z.array(storedMessageSchema),
