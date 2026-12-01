@@ -6,7 +6,7 @@ export function registerHistoryTools(registry: ToolRegistry,
   history: Pick<SessionHistoryReader, "search" | "readMessage">): Result<void> {
   return registry.registerBuiltinGroup(group => {
     const search = group.register("search_history",
-      "检索当前会话的历史消息。Search earlier user or assistant text, newest first, with message IDs and short excerpts.",
+      "检索当前会话的历史消息，找回刚提到的文件名或话题。Omit query to browse recent user or assistant text, newest first. Use the message ID with read_message for the full text.",
       searchHistorySchema, async (input, signal, _progress, { execution }) => execution?.sessionId
         ? history.search(execution.sessionId, input, signal) : failure("历史检索工具需要绑定当前会话"))
     if (!search.ok) return search

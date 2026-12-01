@@ -43,7 +43,7 @@ export async function loadIndexedHistory(sessions: SessionStore, id: string,
 
 const textRole = z.enum(["user", "assistant"])
 export const searchHistorySchema = z.strictObject({
-  query: z.string().trim().min(1).max(128).describe("Literal, case-sensitive text to find."),
+  query: z.string().trim().min(1).max(128).optional().describe("Literal, case-sensitive text. Omit to browse recent messages."),
   role: textRole.optional(),
   limit: z.number().int().min(1).max(20).optional(),
   beforeId: z.string().min(1).optional().describe("Continue using nextBeforeId from the preceding page.")
@@ -116,7 +116,8 @@ export class SessionHistoryReader {
       const { messageId, role: rowRole, text } = row.data
       if (!afterCursor) { afterCursor = beforeId === messageId; continue }
       if (role && role !== rowRole) continue
-      const match = text.indexOf(query)
+      if (query === undefined && !/\S/.test(text)) continue
+      const match = query === undefined ? 0 : text.indexOf(query)
       if (match < 0) continue
       if (items.length === limit) return success({ items, nextBeforeId: items[items.length - 1].messageId })
       let offset = Math.max(0, match - 32)

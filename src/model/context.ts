@@ -37,6 +37,43 @@ function textHistory(messages: readonly Message[]): Message[] {
   })
 }
 
+// Compress only a completed historical turn. Its durable transcript still contains the full
+// arguments and results; the request keeps the conversation and a receipt for each tool call.
+function compactToolTurn(turn: readonly Message[]): Message[] | undefined {
+  const last = turn.at(-1)
+  if (!turn.length || !startsTurn(turn[0]) || last?.role !== "assistant" ||
+      last.calls?.length || last.stopReason === "length" || !last.content.trim()) return undefined
+
+  let usedTools = false
+  const compact: Message[] = []
+  for (const [first, ...results] of exchanges(turn)) {
+    if (first.role === "tool") return undefined
+    if (first.role !== "assistant" || !first.calls?.length) {
+      compact.push(forContinuationScope(first))
+      continue
+    }
+    usedTools = true
+    const pending = new Map(first.calls.map(call => [call.id, call.name]))
+    if (pending.size !== first.calls.length || results.length !== pending.size) return undefined
+    const receipts = []
+    for (const row of results) {
+      if (row.role !== "tool") return undefined
+      const name = pending.get(row.callId)
+      if (!name) return undefined
+      pending.delete(row.callId)
+      const { ok, code, data } = row.result
+      if (ok && data && typeof data === "object" && "path" in data && typeof data.path === "string") {
+        const revision = "revision" in data && typeof data.revision === "string" ? data.revision : undefined
+        receipts.push({ name, ok, path: data.path, revision })
+      } else {
+        receipts.push(ok ? { name, ok } : { name, ok, code })
+      }
+    }
+    compact.push({ role: "assistant", content: "历史工具回执（参数和正文已省略）\n" + JSON.stringify(receipts) })
+  }
+  return usedTools ? compact : undefined
+}
+
 function selectContext(prompt: string, history: readonly Message[], tools: readonly ToolSpec[],
   selection: Budget | ModelBinding, hasOlder: boolean): Result<ModelRequest> | undefined {
   const binding = "adapter" in selection ? selection : undefined
@@ -60,16 +97,16 @@ function selectContext(prompt: string, history: readonly Message[], tools: reado
     const turns: Message[][] = []
     const scope = binding?.supportsTools ? binding.adapter.continuationScope?.(model) : undefined
     const scoped = binding ? history.map(message => forContinuationScope(message, scope)) : history
-    const messages = binding?.supportsTools === false ? textHistory(scoped) : scoped
-    for (const message of messages) {
+    const project = (rows: readonly Message[]) => binding?.supportsTools === false ? textHistory(rows) : rows
+    for (const message of scoped) {
       if (startsTurn(message) || !turns.length) turns.push([])
       turns[turns.length - 1].push(message)
     }
     const system: Message = { role: "system", content: prompt }
-    const full = [system, ...messages]
+    const full = [system, ...project(scoped)]
     if (fits(full)) return hasOlder ? undefined : success(request(full))
 
-    const current = turns.pop() ?? []
+    const current = project(turns.pop() ?? [])
     const groups = exchanges(current)
     const required = new Set(groups.filter(group => group[0].role === "user"))
     const lastExchange = groups.filter(group => group[0].role !== "user").at(-1)
@@ -85,11 +122,17 @@ function selectContext(prompt: string, history: readonly Message[], tools: reado
       recent = candidate
     }
     while (turns.length) {
-      const candidate = [...turns.pop()!, ...recent]
-      if (!fits([system, ...candidate])) break
-      recent = candidate
+      const turn = turns.pop()!
+      const candidate = [...project(turn), ...recent]
+      if (fits([system, ...candidate])) {
+        recent = candidate
+        continue
+      }
+      const compact = compactToolTurn(turn)
+      if (!compact || !fits([system, ...compact, ...recent])) return success(request([system, ...recent]))
+      recent = [...compact, ...recent]
     }
-    return success(request([system, ...recent]))
+    return hasOlder ? undefined : success(request([system, ...recent]))
   } catch (error) { return failure(describe(error)) }
 }
 

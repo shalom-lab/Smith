@@ -85,6 +85,8 @@ Responses 适配器使用 `store: false`，从 Smith 会话历史构造每次请
 
 提供方配置中的 `textOnlyModels` 可声明仅支持文本的模型。保存配置时，宿主可以用 `listModels` 验证模型目录；要验证某个模型能生成文本，可显式调用 `testModel(binding, signal)`，它会单独发送一条短消息。HTTP 错误报告请求路径和状态，并在服务端返回已识别的错误代码或参数时显示它们。[提供方管理](src/config/providers.ts) · [文本对话测试](src/model/test-model.ts)
 
+一次对话可以产生远大于模型窗口的文件。下一轮追问时，默认上下文构建器先尝试带上完整历史。已完成的旧工具轮超出预算时，会尝试保留用户要求、最终回复和小型工具回执，例如成功写入的文件路径与版本。完整参数和正文仍留在会话与工作区里。宿主可授权 `search_history` 浏览近期发言，并用 `read_file` 分段回读文件。[长文件追问回归](tests/artifact-followup.ts)
+
 Windows 上如果浏览器走手动代理，而 CLI 报 `fetch failed`，可在本机 `.env` 让 Node 使用同一个代理。以下配置适用于已验证的 Node.js 22.23.2，请把端口替换为系统代理的实际值。终端已有 `NODE_OPTIONS` 时，将参数追加到原值。[Node.js 代理启动参数](https://nodejs.org/download/release/v22.21.0/docs/api/cli.html#--use-env-proxy)
 
 ```dotenv

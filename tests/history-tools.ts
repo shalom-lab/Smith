@@ -89,6 +89,32 @@ test("a whole history scan reads each sealed page once without accumulating cons
   assert.deepEqual(value(await new SessionHistoryReader(original).search("large", search)), page)
 })
 
+test("browsing without a keyword recovers recent references across pages in the current session", async () => {
+  const sessions = new MemorySessions(), registry = new ToolRegistry()
+  const original = state([{ role: "assistant", content: "已写入 文章/易经.md" },
+    ...Array.from({ length: 36 }, (_, n) => ({ role: "user" as const, content: "之前的话题 " + n })),
+    { role: "system", content: "system-only" },
+    { role: "assistant", content: "", calls: [{ id: "c", name: "write_file", args: { text: "private body" } }] },
+    { role: "tool", callId: "c", result: success("private receipt") },
+    { role: "assistant", content: " \t" }, { role: "assistant", content: "你指的是哪个文件？" }])
+  value(await sessions.save("current", original))
+  value(await sessions.save("other", state([{ role: "assistant", content: "另一段会话.md" }])))
+  value(registerHistoryTools(registry, new SessionHistoryReader(sessions)))
+  const signal = new AbortController().signal
+  const scope = registry.scope(new Map([["search_history", "resident"]]))
+  const run = (input: unknown) => scope.execute("search_history", input, [], signal, undefined, undefined,
+    { sessionId: "current", executionId: "turn" })
+  const first = value(await run({ role: "assistant", limit: 1 }))
+  assert.deepEqual(first, { items: [{ messageId: original.messageIds!.at(-1), role: "assistant", offset: 0,
+    snippet: "你指的是哪个文件？" }], nextBeforeId: original.messageIds!.at(-1) })
+  assert.deepEqual(value(await run({ role: "assistant", limit: 1, beforeId: original.messageIds!.at(-1) })),
+    { items: [{ messageId: original.messageIds![0], role: "assistant", offset: 0, snippet: "已写入 文章/易经.md" }] })
+  assert.equal((await run({ query: " " })).ok, false)
+  assert.equal((await run({ sessionId: "other" })).ok, false)
+  assert.equal((await registry.scope(new Map()).execute("search_history", {}, [], signal, undefined, undefined,
+    { sessionId: "current", executionId: "turn" })).ok, false)
+})
+
 test("history tools respect grants and return only visible conversation text in the execution session", async () => {
   const sessions = new MemorySessions()
   const first = state([{ role: "system", content: "private" },
