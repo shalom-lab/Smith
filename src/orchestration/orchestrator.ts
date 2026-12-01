@@ -60,8 +60,8 @@ class AgentPool {
 function narrow(parent: Grants, role: Grants, requested?: readonly string[], caller?: CallerPermissions): Grants {
   const allowed = requested && new Set(requested)
   const normalized = (grant: Grant) => typeof grant === "string" ? { permission: "allow" as const, visibility: grant } : grant
-  return { get(name) {
-    const outer = parent.get(name), inner = role.get(name)
+  return { get(name, registrationId) {
+    const outer = parent.get(name, registrationId), inner = role.get(name, registrationId)
     if (!outer || !inner || allowed && !allowed.has(name)) return undefined
     const a = normalized(outer), b = normalized(inner)
     const ceiling = caller?.(name)

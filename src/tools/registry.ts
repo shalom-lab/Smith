@@ -3,6 +3,7 @@ import { emitSafely, type EventSink } from "../core/events.js"
 import { describe, failure, success, type Result } from "../core/result.js"
 import type { ToolSpec } from "../model/adapter.js"
 import { builtinSpecs } from "./builtins.js"
+import { builtinToolCategory, smithToolCategories, toolCategorySchema, type ToolCategory } from "./categories.js"
 import { parseOutcomeResult, parsePreHookResult, parsePreviewResult, parseToolResult } from "./results.js"
 
 export type Visibility = "resident" | "discoverable" | "internal"
@@ -13,6 +14,7 @@ export type ToolSource = { readonly kind: "builtin" } | { readonly kind: "local"
 export interface ToolInfo {
   name: string
   description: string
+  category: ToolCategory
   source: ToolSource
   supportsApproval: boolean
 }
@@ -24,6 +26,8 @@ export interface ToolSearchPage {
 export interface ToolPolicy { readonly allowNetwork?: boolean; readonly allowDelete?: boolean }
 /** Shorthand visibility values grant direct execution, as in the original API. */
 export type Grant = Visibility | { visibility: Visibility; permission: Permission }
+/** A plain map grants by name. A registry-bound lookup can also verify the target installation. */
+export interface ToolGrants { get(name: string, registrationId?: string): Grant | undefined }
 export const STALE_APPROVAL = 409
 export interface ExecutionScope {
   readonly sessionId: string
@@ -68,16 +72,19 @@ export interface GuardedTool<A, R> {
   executeApproved(args: A, expectedToken: string, signal: AbortSignal,
     reportProgress: Progress, context: OperationContext): Promise<Result<R>>
 }
-interface Entry extends ToolSpec {
-  source?: ToolSource
+export interface ToolRegistrationOptions {
+  category?: ToolCategory
   capabilities?: readonly ToolCapability[]
+}
+interface Entry extends ToolSpec, ToolRegistrationOptions {
+  source?: ToolSource
   execute(args: unknown, signal: AbortSignal, reportProgress: (text: string) => void,
     stillAllowed: () => boolean, context: OperationContext): Promise<Result<unknown>>
   guard?: GuardedTool<unknown, unknown>
   checkOutcome?: OutcomeCheck
 }
-type InstalledTool = Entry & { registrationId: string; revision?: string; connection?: AbortSignal }
-type CatalogEntry = ToolSpec & Pick<Entry, "capabilities" | "guard"> & {
+type InstalledTool = Entry & { category: ToolCategory; registrationId: string; revision?: string; connection?: AbortSignal }
+type CatalogEntry = ToolSpec & ToolRegistrationOptions & Pick<Entry, "guard"> & {
   source?: Exclude<ToolSource, { kind: "builtin" }>
   handler: Handler<unknown, unknown>
 }
@@ -92,9 +99,20 @@ function guardedExecution(name: string, guard: GuardedTool<unknown, unknown>): E
   }
 }
 
-function catalogInfo(tool: Entry): ToolInfo {
-  return { name: tool.name, description: tool.description, source: { ...(tool.source ?? { kind: "local" }) },
+type RegistrationOptions = readonly ToolCapability[] | ToolRegistrationOptions
+function registrationOptions(options: RegistrationOptions = {}): ToolRegistrationOptions {
+  if (Array.isArray(options)) return { capabilities: options }
+  const { capabilities, category } = options as ToolRegistrationOptions
+  return { capabilities, category }
+}
+type InstallGroup = (group: Pick<ToolRegistry, "register" | "registerGuarded" | "registerOutcomeCheck">) => Result<void>
+
+function catalogInfo(tool: InstalledTool): ToolInfo {
+  return { name: tool.name, description: tool.description, category: tool.category, source: { ...(tool.source ?? { kind: "local" }) },
     supportsApproval: Boolean(tool.guard) }
+}
+function runtimeInfo({ name, description }: ToolSpec): ToolInfo {
+  return { name, description, source: { kind: "builtin" }, category: builtinToolCategory(name), supportsApproval: false }
 }
 
 const boundToken = z.object({
@@ -141,24 +159,27 @@ export class ToolRegistry {
   }
 
   /** Host inventory, including conditional runtime builtins. Model visibility is decided by the scope. */
-  list(): ToolInfo[] {
-    return [...builtinSpecs.map(({ name, description }): ToolInfo =>
-      ({ name, description, source: { kind: "builtin" }, supportsApproval: false })), ...[...this.entries.values()].map(catalogInfo)]
+  list(category?: ToolCategory): ToolInfo[] {
+    const tools = [...builtinSpecs.map(runtimeInfo), ...[...this.entries.values()].map(catalogInfo)]
+    return category === undefined ? tools : tools.filter(tool => tool.category === category)
   }
 
   describe(name: string): ToolInfo | undefined {
     const builtin = builtinSpecs.find(tool => tool.name === name)
-    if (builtin) return { name, description: builtin.description, source: { kind: "builtin" }, supportsApproval: false }
+    if (builtin) return runtimeInfo(builtin)
     const entry = this.entries.get(name)
     return entry && catalogInfo(entry)
   }
 
+  /** Opaque identity of this installation; unregistering and reinstalling creates a new identity. */
+  registrationId(name: string): string | undefined { return this.entries.get(name)?.registrationId }
+
   register<S extends z.ZodType, R>(name: string, description: string, schema: S,
     handler: Handler<z.output<S>, R>,
     preHook?: (args: z.output<S>, signal: AbortSignal) => Result<boolean> | Promise<Result<boolean>>,
-    capabilities?: readonly ToolCapability[]): Result<void> {
+    options?: RegistrationOptions): Result<void> {
     try {
-      return this.add([{ name, description, capabilities, inputSchema: z.toJSONSchema(schema, { io: "input" }),
+      return this.add([{ name, description, ...registrationOptions(options), inputSchema: z.toJSONSchema(schema, { io: "input" }),
         async execute(input, signal, reportProgress, stillAllowed, context) {
           const args = schema.safeParse(input)
           if (!args.success) return failure(args.error.message)
@@ -176,7 +197,7 @@ export class ToolRegistry {
   }
 
   registerGuarded<S extends z.ZodType, R>(name: string, description: string, schema: S,
-    tool: GuardedTool<z.output<S>, R>, capabilities?: readonly ToolCapability[]): Result<void> {
+    tool: GuardedTool<z.output<S>, R>, options?: RegistrationOptions): Result<void> {
     try {
       const prepare = tool.prepare.bind(tool)
       const commit = tool.executeApproved.bind(tool)
@@ -195,18 +216,23 @@ export class ToolRegistry {
           return commit(args.data, token, signal, reportProgress, context)
         }
       }
-      return this.add([{ name, description, capabilities, inputSchema: z.toJSONSchema(schema, { io: "input" }),
+      return this.add([{ name, description, ...registrationOptions(options), inputSchema: z.toJSONSchema(schema, { io: "input" }),
         guard, execute: guardedExecution(name, guard) }])
     } catch (error) { return failure(describe(error)) }
   }
 
   /** Publish one set of Smith module tools together, preserving their input validators and guards. */
-  registerBuiltinGroup(install: (group: Pick<ToolRegistry, "register" | "registerGuarded" | "registerOutcomeCheck">) => Result<void>): Result<void> {
+  registerBuiltinGroup(install: InstallGroup): Result<void>
+  registerBuiltinGroup(category: ToolCategory, install: InstallGroup): Result<void>
+  registerBuiltinGroup(categoryOrInstall: ToolCategory | InstallGroup, install?: InstallGroup): Result<void> {
     try {
+      const category = typeof categoryOrInstall === "function" ? undefined : toolCategorySchema.parse(categoryOrInstall)
+      const populate = typeof categoryOrInstall === "function" ? categoryOrInstall : install
+      if (!populate) return failure("工具组缺少注册函数")
       const group = new ToolRegistry()
-      const result = install(group)
+      const result = populate(group)
       if (!result.ok) return result
-      return this.add([...group.entries.values()].map(entry => ({ ...entry, source: { kind: "builtin" } })))
+      return this.add([...group.entries.values()].map(entry => ({ ...entry, category: category ?? entry.category, source: { kind: "builtin" } })))
     } catch (error) { return failure(describe(error)) }
   }
 
@@ -246,10 +272,12 @@ export class ToolRegistry {
     const installed: InstalledTool[] = []
     for (const entry of entries) {
       if (names.has(entry.name)) return failure("工具名称重复或已保留：" + entry.name)
+      const category = entry.category === undefined ? smithToolCategories.other : entry.category
+      if (!toolCategorySchema.safeParse(category).success) return failure("工具分类无效：" + entry.name, 400)
       const revision = entry.guard?.revision
       if (revision !== undefined && (typeof revision !== "string" || !revision.trim())) return failure("工具修订标识无效：" + entry.name)
       names.add(entry.name)
-      installed.push({ ...entry, inputSchema: structuredClone(entry.inputSchema),
+      installed.push({ ...entry, category, inputSchema: structuredClone(entry.inputSchema),
         source: entry.source && { ...entry.source }, capabilities: entry.capabilities?.slice(),
         registrationId: crypto.randomUUID(), revision, connection })
     }
@@ -268,18 +296,18 @@ export class ToolRegistry {
     return success(undefined)
   }
 
-  scope(grants: Pick<ReadonlyMap<string, Grant>, "get">, policy: ToolPolicy = {}) {
+  scope(grants: ToolGrants, policy: ToolPolicy = {}) {
     const registry = this.entries
     const registryId = this.id
     const permission = (name: string): Permission => {
-      const grant = grants.get(name)
       const tool = registry.get(name)
+      const grant = grants.get(name, tool?.registrationId)
       if (!grant || !tool || (policy.allowNetwork === false && tool.capabilities?.includes("network")) ||
         (policy.allowDelete === false && tool.capabilities?.includes("delete"))) return "deny"
       return typeof grant === "string" ? "allow" : grant.permission
     }
     const visibility = (name: string) => {
-      const grant = grants.get(name)
+      const grant = grants.get(name, registry.get(name)?.registrationId)
       return typeof grant === "string" ? grant : grant?.visibility
     }
     const isVisible = (name: string, expanded: readonly string[]) => permission(name) !== "deny" &&
@@ -318,20 +346,22 @@ export class ToolRegistry {
       finally { active = false }
     }
     const canDiscover = (name: string) => permission(name) !== "deny" && visibility(name) !== "internal"
-    const discoverable = (tool: Entry, query: string) => canDiscover(tool.name) &&
-      (tool.name + " " + tool.description).toLowerCase().includes(query.toLowerCase())
+    const discoverable = (tool: InstalledTool, query: string, category?: ToolCategory) => canDiscover(tool.name) &&
+      (category === undefined || category === tool.category) &&
+      (!query || (tool.name + " " + tool.description).toLowerCase().includes(query.toLowerCase()))
     return {
       permission,
-      list: () => [...registry.values()].filter(tool => canDiscover(tool.name)).map(catalogInfo),
+      list: (category?: ToolCategory) => [...registry.values()].filter(tool => discoverable(tool, "", category)).map(catalogInfo),
       visible: (expanded: readonly string[]) => [...registry.values()].filter(tool => isVisible(tool.name, expanded)).map(spec),
       search: (query: string) => [...registry.values()].filter(tool => discoverable(tool, query))
         .slice(0, 8).map(({ name, description }) => ({ name, description })),
-      searchPage(query: string, { cursor, limit = 8 }: { cursor?: string; limit?: number } = {}): Result<ToolSearchPage> {
+      searchPage(query: string, { cursor, limit = 8, category }: { cursor?: string; limit?: number; category?: ToolCategory } = {}): Result<ToolSearchPage> {
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 32) return failure("工具页大小必须在 1 至 32 之间")
+        if (category !== undefined && !toolCategorySchema.safeParse(category).success) return failure("工具分类无效", 400)
         const items: ToolInfo[] = []
         for (const name of [...registry.keys()].sort()) {
           const tool = registry.get(name)!
-          if ((cursor !== undefined && name <= cursor) || !discoverable(tool, query)) continue
+          if ((cursor !== undefined && name <= cursor) || !discoverable(tool, query, category)) continue
           if (items.length === limit) return success({ items, hasMore: true, nextCursor: items[limit - 1].name })
           items.push(catalogInfo(tool))
         }
@@ -382,5 +412,9 @@ export class ToolRegistry {
   }
 }
 type RegistryScope = ReturnType<ToolRegistry["scope"]>
+type ScopedInfo = Omit<ToolInfo, "category"> & { category?: ToolCategory }
 /** A custom host scope can opt into inventory and paging without changing its execution contract. */
-export type ScopedTools = Omit<RegistryScope, "list" | "searchPage"> & Partial<Pick<RegistryScope, "list" | "searchPage">>
+export type ScopedTools = Omit<RegistryScope, "list" | "searchPage"> & {
+  list?(category?: ToolCategory): ScopedInfo[]
+  searchPage?(...args: Parameters<RegistryScope["searchPage"]>): Result<Omit<ToolSearchPage, "items"> & { items: ScopedInfo[] }>
+}

@@ -2,6 +2,7 @@ import { z } from "zod"
 import { describe, failure, success, type Result } from "../core/result.js"
 import { waitWithSignal } from "../core/abort.js"
 import type { GuardedTool, ToolCapability, ToolRegistry } from "./registry.js"
+import type { ToolCategory } from "./categories.js"
 import { createToolResultParser } from "./results.js"
 
 /** The host owns the MCP transport, handshake, credentials and connection lifetime. */
@@ -23,6 +24,8 @@ const resultSchema = z.object({
 export type McpSchemaCompiler = (schema: Record<string, unknown>) => (args: unknown) => Result<void>
 export interface McpCatalogOptions {
   compileSchema?: McpSchemaCompiler
+  /** Only the host assigns domain categories, which can be used when granting registered tools. */
+  categoryFor?: (remoteName: string) => ToolCategory | undefined
   /** A distinct signal per live connection. Closing it unregisters the tools that still belong to that connection. */
   connectionSignal?: AbortSignal
   /** The host must implement read-only preview and atomic conditional commit at the target. */
@@ -99,7 +102,7 @@ export async function registerMcpTools(registry: ToolRegistry, namespace: string
   signal: AbortSignal, options: McpSchemaCompiler | McpCatalogOptions = {}): Promise<Result<string[]>> {
   try {
     if (!namespace.trim()) return failure("缺少 MCP 服务名称")
-    const { compileSchema = compileWithZod, guardFor, connectionSignal, maxPages = 64, maxTools = 1024 } =
+    const { compileSchema = compileWithZod, guardFor, categoryFor, connectionSignal, maxPages = 64, maxTools = 1024 } =
       typeof options === "function" ? { compileSchema: options } : options
     if (![maxPages, maxTools].every(n => Number.isSafeInteger(n) && n > 0)) return failure("MCP 目录上限须为正整数")
     const entries: Parameters<ToolRegistry["registerCatalog"]>[0][number][] = []
@@ -129,7 +132,7 @@ export async function registerMcpTools(registry: ToolRegistry, namespace: string
         const commit = hostGuard?.executeApproved.bind(hostGuard)
         entries.push({
           name: await modelToolName(namespace, tool.name), description: tool.description ?? tool.name, inputSchema,
-          source: { kind: "mcp", namespace, remoteName: tool.name },
+          source: { kind: "mcp", namespace, remoteName: tool.name }, category: categoryFor?.(tool.name),
           capabilities: client.capabilities?.(tool.name) ?? ["network"],
           guard: prepare && commit && {
             revision: hostGuard?.revision,

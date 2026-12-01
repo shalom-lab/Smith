@@ -124,6 +124,27 @@ const notebookAgent = smith.open({ sessionId: "chat-001", systemPrompt: "你是 
 
 内建的 `search_tools`、`expand_tool` 允许模型按需发现上述能力。运行时给会话工具传入真实的 `sessionId`，模型只需提供搜索词、消息 ID 或笔记内容。配置了 `ask` 的保存请求会产生 `waiting_approval`，宿主展示预览再提交决定。[CLI 工具注册与授权](../examples/cli-tools.ts) · [其他内核模块工具](../ARCHITECTURE.md#工具如何暴露校验与审批)
 
+## 按工具分类给角色授权
+
+先把工具注册到宿主目录，再给角色配置规则。下面的编辑角色可以检索会话历史，读取文件可以直接执行，文件写入需要审批。
+
+```ts
+import { createToolGrants, type AgentRole } from "smith-agent-harness"
+
+const editorRole: AgentRole = {
+  systemPrompt: "你是项目编辑。根据用户要求修改工作区文稿。",
+  maxModelRequests: 8,
+  grants: createToolGrants(smith.registry, {
+    categories: { file: { visibility: "discoverable", permission: "ask" }, history: "discoverable" },
+    tools: { read_file: "discoverable" },
+  }),
+}
+```
+
+这份 `grants` 可以传给 `smith.open`，也可以随角色传给 `Orchestrator`。分类规则绑定当时已安装的工具实例；新安装的工具或同名替换的实现需要宿主重新构造授权。`tools` 中显式指定的名称优先，沿用逐工具授权的原有语义。子角色还受父 Agent 的权限约束。`ask_user` 和 `spawn_agent` 继续由 `allowAskUser` 与 `delegation` 控制。
+
+`smith.registry.list("file")` 给出宿主的文件工具，`agent.listTools("file")` 给出当前实例可见的文件工具。两者的每张卡片都包含功能分类和实现来源。宿主可复用 `smithToolCategories` 的内置分类标识，也可以使用自定义标识。
+
 ## 给 Agent 一个工作区
 
 宿主先将工具注册表绑定到一个工作区，再按 Agent 授予读写权限。两个会话可以共享同一个项目。要让不同项目相互隔离，为每个项目装配各自的注册表。下面的例子沿用已创建的 `smith`，让 Web 宿主把虚拟文件保存在 IndexedDB。

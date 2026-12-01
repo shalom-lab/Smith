@@ -153,7 +153,9 @@ CLI 按最近轮次向前取页，并为模型输出预留空间。当前轮的�
 
 CLI 默认装配了会话、笔记、进度、用户快捷提示词和计划。用户快捷提示词使用当前用户跨会话共享的目录，子 Agent 只有获得相应工具授权后才能读取。其他宿主可把笔记接到自己的 `IStorage`，把同一 `SessionNotes` 实例加入 `ChatSessionManager` 的资源列表，删除会话时一起清理。[宿主接入示例](docs/创建与运行Agent.md#给-agent-开放会话历史与笔记)
 
-宿主用 `registry.list()/describe(name)` 查工具目录，每项带有 `source.kind`。系统内建是 `builtin`，宿主注册的实现是 `local`，MCP 工具是 `mcp` 并保留服务命名空间和原始工具名。来源用于展示和审计。授权由当前实例的 grants 单独决定。`runtime.listTools()` 供 UI 查看当前实例可发现的工具及已开启的内建能力。模型仍按需检索和展开。分页搜索返回 `items / hasMore / nextCursor`。[工具注册表](src/tools/registry.ts) · [MCP 注册](src/tools/mcp.ts)
+工具目录按「功能分类 → 工具」组织，每个工具只有一个 `category`。例如 `file` 收录工作区读写，`history` 收录历史检索，`note` 收录会话笔记。宿主可以声明新的单层分类，旧注册默认归 `other`。`source.kind` 独立记录实现来源，包括 Smith 内置 `builtin`、宿主本地 `local` 和保留命名空间及原始工具名的 `mcp`。同一类可以包含多种来源。MCP 分类由宿主在安装时指定。[工具注册表](src/tools/registry.ts) · [MCP 注册](src/tools/mcp.ts)
+
+宿主用 `registry.list("file")` 查已安装的文件工具，用 `agent.listTools("file")` 查当前实例可发现的文件工具。模型用 `search_tools({ category: "file" })` 获取已授权的目录简卡，继续翻页时沿用分类和搜索词，选中具体工具后再展开参数。`createToolGrants` 能把类别规则和按名称的例外组合成实例或角色的授权；类别规则只覆盖创建授权时的注册实例。子 Agent 的实际可用范围仍取角色、父 Agent 与本次委派的交集。[按分类授权示例](docs/创建与运行Agent.md#按工具分类给角色授权)
 
 - **默认能力**　支持工具调用的模型可以看到 `search_tools`、`expand_tool`，以及默认开启的 `ask_user`。业务工具先注册到宿主的 `ToolRegistry`，再由 `smith.open({ grants, … })` 授予当前实例。模型要读取设置、日志或其他数据时，同样需要宿主提供并授权相应工具。[运行时内建工具](src/runtime/agent.ts) · [工具注册表](src/tools/registry.ts)
 - **渐进披露**　`resident` 工具直接出现在模型请求中。`discoverable` 工具可先检索名称和说明，再展开本次执行需要的完整参数定义。`internal` 工具供已授权的工具在内部调用。`allow / ask / deny` 控制执行权限，`allowNetwork`、`allowDelete` 可进一步禁止声明了相应能力的工具。工具实际可访问的资源由宿主控制。[授权与可见性](src/tools/registry.ts)

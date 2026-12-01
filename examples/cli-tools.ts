@@ -34,7 +34,7 @@ export function installTools(smith: Smith, notes: SessionNotes, plans: PlanStore
   const stats = registry.register("text_stats", "统计文本的 Unicode 码点数或行数", statsSchema,
     async ({ text, metric }) => success(metric === "characters"
       ? `字符数（Unicode 码点）：${Array.from(text).length}`
-      : `行数：${text ? text.split(/\r\n|\n|\r/).length : 0}`))
+      : `行数：${text ? text.split(/\r\n|\n|\r/).length : 0}`), undefined, { category: "text" })
   if (!stats.ok) return stats
 
   // Keep the original CLI tool name and response format, backed by the same session notebook.
@@ -50,7 +50,7 @@ export function installTools(smith: Smith, notes: SessionNotes, plans: PlanStore
       const saved = await guard.executeApproved(asNote(note), token, signal, progress, context)
       return saved.ok ? success(savedText(saved.data.sequence)) : saved
     }
-  })
+  }, { category: "note" })
   if (!appended.ok) return appended
   const recovery = registry.registerOutcomeCheck("append_note", async (args, operationId, signal, execution) => {
     const parsed = noteSchema.safeParse(args)

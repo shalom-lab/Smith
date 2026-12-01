@@ -1,3 +1,4 @@
+import { smithToolCategories } from "./categories.js"
 import { z } from "zod"
 import { waitWithSignal } from "../core/abort.js"
 import { failure, success, type Result } from "../core/result.js"
@@ -68,7 +69,7 @@ async function targetToken(input: WriteInput, revision: string | null) {
 
 /** The injected adapter owns the workspace root. File access is granted separately to each agent. */
 export function registerFileTools(registry: ToolRegistry, files: WorkspaceFiles, binding?: ApprovalBinding): Result<void> {
-  return registry.registerBuiltinGroup(group => {
+  return registry.registerBuiltinGroup(smithToolCategories.file, group => {
     const read = group.register("read_file", "分段读取工作区文本文件。Read text, then continue with nextOffset and revision.",
       readInput, async ({ path, offset, length, revision }, signal) => {
         const file = await waitWithSignal(signal, () => files.readText(path, signal))

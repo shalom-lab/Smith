@@ -1,3 +1,4 @@
+import { smithToolCategories } from "./categories.js"
 import { z } from "zod"
 import type { ProviderManager } from "../config/providers.js"
 import { waitWithSignal } from "../core/abort.js"
@@ -13,7 +14,7 @@ const page = {
 }
 
 export function registerStatusTool(registry: ToolRegistry): Result<void> {
-  return registry.registerBuiltinGroup(group => group.register("report_status",
+  return registry.registerBuiltinGroup(smithToolCategories.status, group => group.register("report_status",
     "向用户报告一句当前任务的进度。界面通过当前工具调用接收这段文本。",
     z.strictObject({ text: z.string().trim().min(1).max(400) }),
     async ({ text }, _signal, reportProgress) => {
@@ -38,7 +39,7 @@ function diagnosticEntry({ timestamp, level, data }: LogEntry) {
 }
 
 export function registerDiagnosticsTool(registry: ToolRegistry, logs: Required<Pick<LogStore, "listPage">>): Result<void> {
-  return registry.registerBuiltinGroup(group => group.register("read_diagnostics",
+  return registry.registerBuiltinGroup(smithToolCategories.diagnostics, group => group.register("read_diagnostics",
     "查看当前会话的诊断摘要，按记录顺序分页。默认查询 error 级别。用 nextCursor 继续读取。",
     z.strictObject({ ...page, level: z.enum(["debug", "info", "warn", "error"]).optional() }),
     async ({ cursor = 0, limit = 10, level = "error" }, signal, _report, context) => {
@@ -69,7 +70,7 @@ interface ModelCatalogPage {
 }
 
 export function registerModelCatalogTool(registry: ToolRegistry, providers: Pick<ProviderManager, "list">): Result<void> {
-  return registry.registerBuiltinGroup(group => group.register("list_models",
+  return registry.registerBuiltinGroup(smithToolCategories.model, group => group.register("list_models",
     "列出宿主配置的 Provider 和模型名称。每行一个模型，超过 256 字符的名称以省略号结尾。用 nextCursor 继续读取。",
     z.strictObject(page),
     async ({ cursor = 0, limit = 10 }, signal): Promise<Result<ModelCatalogPage>> => {

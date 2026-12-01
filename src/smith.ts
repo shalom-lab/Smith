@@ -2,7 +2,7 @@ import { EventBus } from "./core/events.js"
 import type { ModelBinding } from "./model/adapter.js"
 import { AgentRuntime, type ExpectedModel, type RuntimeOptions } from "./runtime/agent.js"
 import { MemorySessions, type SessionStore } from "./session/store.js"
-import { ToolRegistry, type Grant } from "./tools/registry.js"
+import { ToolRegistry, type ToolGrants } from "./tools/registry.js"
 import { attachLogger, type Logger } from "./logging/logger.js"
 import { failure, success, type Result } from "./core/result.js"
 import type { ChatSessionManager } from "./session/manager.js"
@@ -31,7 +31,7 @@ export interface SmithSessionOptions {
   requireExisting?: boolean
   /** The provider and model shown by the host when the user authorized this action. */
   expectedModel?: ExpectedModel
-  grants?: Pick<ReadonlyMap<string, Grant>, "get">
+  grants?: ToolGrants
   allowNetwork?: boolean
   allowDelete?: boolean
   buildContext?: RuntimeOptions["buildContext"]

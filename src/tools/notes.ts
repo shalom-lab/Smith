@@ -1,3 +1,4 @@
+import { smithToolCategories } from "./categories.js"
 import { failure, success, type Result } from "../core/result.js"
 import { noteInputSchema, noteLookupSchema, notePageSchema, type SessionNoteInput,
   type SessionNoteSummary, type SessionNotes } from "../session/notes.js"
@@ -48,7 +49,7 @@ export function createSaveNoteGuard(notes: SessionNotes): NoteGuard {
 
 /** The host grants each tool independently, and the execution supplies the conversation boundary. */
 export function registerNoteTools(registry: ToolRegistry, notes: SessionNotes, binding?: ApprovalBinding): Result<void> {
-  return registry.registerBuiltinGroup(group => {
+  return registry.registerBuiltinGroup(smithToolCategories.note, group => {
     const guard = createSaveNoteGuard(notes)
     const save = group.registerGuarded("save_note", "保存当前会话的笔记。Append a titled note and return its ID and sequence.",
       noteInputSchema, { ...guard, revision: boundGuardRevision("smith.save_note/1", binding) })

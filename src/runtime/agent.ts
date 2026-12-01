@@ -21,6 +21,7 @@ import { parseModelReply } from "../model/reply.js"
 import { STALE_APPROVAL, type ScopedTools, type ToolInfo, type ToolPreview } from "../tools/registry.js"
 import { createToolResultParser } from "../tools/results.js"
 import { builtinSpecs, expandToolSchema, searchToolsSchema } from "../tools/builtins.js"
+import { builtinToolCategory, type ToolCategory } from "../tools/categories.js"
 
 const parseReport = createToolResultParser(z.object({
   agentId: z.string(), sessionId: z.string(), subTraceId: z.string(), text: z.string()
@@ -151,9 +152,11 @@ export class AgentRuntime {
   }
 
   /** Builtins and entries advertised by the host scope; listing never expands the model's tools. */
-  listTools(): ToolInfo[] {
-    return [...this.builtins().map(({ name, description }): ToolInfo =>
-      ({ name, description, source: { kind: "builtin" }, supportsApproval: false })), ...(this.options.tools.list?.() ?? [])]
+  listTools(category?: ToolCategory): ToolInfo[] {
+    const controls = this.builtins().map(({ name, description }): ToolInfo =>
+      ({ name, description, category: builtinToolCategory(name), source: { kind: "builtin" }, supportsApproval: false }))
+    const installed = (this.options.tools.list?.(category) ?? []).map(tool => ({ ...tool, category: tool.category ?? "other" }))
+    return [...controls, ...installed].filter(tool => category === undefined || tool.category === category)
   }
 
   async steer(text: string): Promise<Result<void>> {
@@ -912,11 +915,17 @@ export class AgentRuntime {
     if (call.name === "search_tools") {
       const args = searchToolsSchema.safeParse(call.args)
       if (!args.success) return failure(args.error.message)
-      const { query, cursor, limit } = args.data
-      if (!tools.searchPage) return query !== undefined && cursor === undefined && limit === undefined
+      const { query, category, cursor, limit } = args.data
+      if (!tools.searchPage) return query !== undefined && category === undefined && cursor === undefined && limit === undefined
         ? success(tools.search(query)) : failure("此宿主工具目录未提供分页检索")
-      const page = tools.searchPage(query ?? "", { cursor, limit })
-      if (query === undefined || cursor !== undefined || limit !== undefined || !page.ok) return page
+      const page = tools.searchPage(query ?? "", { cursor, limit, category })
+      if (!page.ok) return page
+      if (query === undefined || category !== undefined || cursor !== undefined || limit !== undefined) {
+        const items = page.data.items.map(tool => ({ ...tool, category: tool.category ?? "other" }))
+        if (category !== undefined && items.some(tool => tool.category !== category))
+          return failure("宿主工具目录未按指定分类筛选", 501)
+        return { ...page, data: { ...page.data, items } }
+      }
       // Older callers consume an array. Its Result still carries a continuation when available.
       const cards = page.data.items.map(({ name, description }) => ({ name, description }))
       return { ...success(cards), msg: page.data.hasMore ? "More tools: repeat search_tools with cursor " + JSON.stringify(page.data.nextCursor) : "" }

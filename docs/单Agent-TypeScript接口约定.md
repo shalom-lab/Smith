@@ -64,7 +64,7 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 
 ## 注册、暴露与执行工具
 
-宿主调用 `ToolRegistry.list()/describe(name)` 查看目录项的来源和审批能力。返回的 `ToolInfo.source.kind` 可以是内核的 `builtin`、宿主注册的 `local` 或远端目录的 `mcp`，最后一种同时保留 `namespace` 和 `remoteName`。`AgentRuntime.listTools()` 提供当前实例启用的内建工具和授权可发现的业务工具。完整 Schema 是否随模型请求发送，还由可见性、展开状态和模型能力决定。[工具描述](../src/tools/registry.ts)
+宿主调用 `ToolRegistry.list(category?)/describe(name)` 查看目录项的功能分类、来源和审批能力。`ToolInfo.category` 是一个 1 至 64 字符的单层标识，以小写字母开头，其余字符允许小写字母、数字、`_` 和 `-`。省略分类的旧注册归 `other`。`ToolInfo.source.kind` 可以是内核的 `builtin`、宿主注册的 `local` 或远端目录的 `mcp`，最后一种同时保留 `namespace` 和 `remoteName`。`AgentRuntime.listTools(category?)` 提供当前实例启用的内建工具和授权可发现的业务工具。完整 Schema 是否随模型请求发送，还由可见性、展开状态和模型能力决定。[工具描述](../src/tools/registry.ts)
 
 | 场景 | 实际签名或调用点 |
 | --- | --- |
@@ -73,6 +73,7 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 | 只读核实已派发的外部操作 | `registerOutcomeCheck(name, check)` |
 | 按模块安装内核工具 | `registerHistoryTools`、`registerNoteTools`、`registerStatusTool`、`registerDiagnosticsTool`、`registerModelCatalogTool`、`registerPromptPresetTools` 均返回 `Result<void>`。每组原子注册，来源为 `builtin`。[参数与作用域](../ARCHITECTURE.md#工具如何暴露校验与审批) |
 | 接入远程目录 | `registerMcpTools(registry, namespace, connectedClient, signal, options?)`，第五个参数兼容直接传入 `compileSchema` |
+| 分类与角色授权 | `registerBuiltinGroup(category, install)` 统一声明一组的类别；本地 `register`/`registerGuarded` 的能力选项支持 `{category, capabilities?}`。MCP 使用宿主的 `options.categoryFor(remoteName)`。`createToolGrants(registry, {categories, tools})` 可用于 `Smith.open` 与 `AgentRole.grants`。[用法](创建与运行Agent.md#按工具分类给角色授权) |
 | 向实例授予权限 | `registry.scope(grants, { allowNetwork, allowDelete })`，或将对应选项传给 `Smith.open` |
 | 组合工具 | handler 的 `OperationContext.invoke(name, args)`，继承当前执行绑定、授权和取消信号 |
 | 计划扩展 | `registerPlanTool(registry, plans)` 接受 `new PlanStore(storage, ownership)`，也可使用原有的三个参数。宿主按需授予 `plan` |
@@ -85,7 +86,7 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 
 `resident` 常驻完整定义，`discoverable` 先展示名称和用途，再由模型展开，`internal` 供宿主的工具组合使用。权限分别为 `allow/ask/deny`。隐藏的内部调用也要检查授权，需审批的内部操作交回顶层审批。远程客户端、传输和身份认证由宿主注入。默认 MCP Schema 编译器支持常用 JSON Schema 子集，遇到不支持的约束会拒绝注册；宿主可注入完整校验器。
 
-- **检索与翻页**　模型尚不知道工具名称时，可用 `search_tools({})` 浏览获准发现的工具，返回 `{items, hasMore, nextCursor?}`。用相同筛选条件和新游标继续，每页默认 8 项，最多 32 项。搜索与翻页都只返回简卡，展开后才加载参数定义。已有的 `search_tools({query})` 保留数组返回值及 `msg` 续页提示。
+- **检索与翻页**　模型可用 `search_tools({})` 浏览获准发现的注册工具，也可组合 `category` 精确筛选与 `query` 文本查询，返回 `{items, hasMore, nextCursor?}`。用相同筛选条件和新游标继续，每页默认 8 项，最多 32 项。搜索与翻页都只返回简卡，展开后才加载参数定义。已有的 `search_tools({query})` 保留数组返回值及 `msg` 续页提示。
 - **批准写入**　只读 `prepare` 产生预览和目标版本。注册表将目标版本与工具来源、注册身份和修订绑定，再持久化待审批项。宿主可声明稳定的 `revision` 以便重启后验证同一实现，行为改变时应更换修订。热替换、版本不匹配或缺少跨重启身份证据都需重新预览。实际写入由工具原子比较目标版本，变化时返回 `STALE_APPROVAL`。[工具注册表](../src/tools/registry.ts)
 - **MCP 接入**　`McpCatalogOptions.guardFor(remoteName)` 由可信宿主提供远程写操作的预览和条件提交。宿主可通过 `supportsApproval` 判断能否开放逐次审批。目录上限 `maxPages/maxTools` 默认为 64 页、1024 项。第四个参数 `signal` 管理本次目录发现，宿主可另传 `options.connectionSignal` 并在该连接关闭时取消它，让 Smith 移除这条连接仍持有的工具。每次重连使用新的信号。[MCP 接口](../src/tools/mcp.ts)
 

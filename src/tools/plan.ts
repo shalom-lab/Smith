@@ -1,3 +1,4 @@
+import { smithToolCategories } from "./categories.js"
 import { z } from "zod"
 import { failure, success, type Result } from "../core/result.js"
 import type { SessionOwnership } from "../session/ownership.js"
@@ -81,7 +82,7 @@ export function registerPlanTool(registry: ToolRegistry, storage: IStorage, owne
 export function registerPlanTool(registry: ToolRegistry, source: PlanStore | IStorage, ownership?: SessionOwnership): Result<void> {
   if (!(source instanceof PlanStore) && !ownership) return failure("计划存储需要共享锁")
   const plans = source instanceof PlanStore ? source : new PlanStore(source, ownership!)
-  return registry.registerBuiltinGroup(group => group.register("plan", "阅读或更新当前任务计划。Read the execution plan or replace its steps using the last read version.",
+  return registry.registerBuiltinGroup(smithToolCategories.plan, group => group.register("plan", "阅读或更新当前任务计划。Read the execution plan or replace its steps using the last read version.",
     commandSchema, async (command, signal, _progress, { execution }) => {
       if (!execution?.sessionId || !execution.executionId) return failure("计划工具需要绑定到会话中的本次执行")
       return plans.execute(execution.sessionId, execution.executionId, command, signal)

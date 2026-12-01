@@ -1,3 +1,4 @@
+import { smithToolCategories } from "./categories.js"
 import { z } from "zod"
 import type { PromptManager } from "../config/prompts.js"
 import { waitWithSignal } from "../core/abort.js"
@@ -20,7 +21,7 @@ const readInput = z.strictObject({
 export function registerPromptPresetTools(registry: ToolRegistry,
   prompts: Pick<PromptManager, "kind" | "list" | "get" | "getDefault">): Result<void> {
   if (prompts.kind !== "user") return failure("提示词工具需要用户快捷提示词目录")
-  return registry.registerBuiltinGroup(group => {
+  return registry.registerBuiltinGroup(smithToolCategories.prompt, group => {
     const listed = group.register("list_prompt_presets",
       "查找用户快捷提示词预设。Find shortcuts by name or description. Returns IDs and summaries. Continue with nextCursor.",
       listInput, async ({ query, cursor, limit }, signal) => {
