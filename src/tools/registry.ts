@@ -34,6 +34,7 @@ export const toolScopeSchema = z.object({ id: z.string().min(1), version: z.int(
 export type ToolScope = Readonly<z.infer<typeof toolScopeSchema>>
 export interface ExecutionScope {
   readonly sessionId: string
+  /** Same value as Session.taskId for the active turn (tool-layer name). */
   readonly executionId: string
   readonly toolScope?: ToolScope
 }

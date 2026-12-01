@@ -9,6 +9,7 @@ import { MemorySessions } from "../src/session/store.js"
 import { MemoryStorage, type IStorage } from "../src/storage/storage.js"
 import { registerNoteTools } from "../src/tools/notes.js"
 import { STALE_APPROVAL, ToolRegistry, type Grant } from "../src/tools/registry.js"
+import { currentTestModel } from "./fixtures/binding.js"
 
 const note = { title: "架构决定", body: "  采用可插拔的会话存储。\n" }
 const scope = { sessionId: "one", executionId: "task" }
@@ -153,11 +154,11 @@ test("reopening with a new registry reissues the preview, then an interrupted wr
     const registry = new ToolRegistry()
     assert.ok(registerNoteTools(registry, new SessionNotes(storage)).ok)
     return new AgentRuntime({ sessions, sessionId: "s", systemPrompt: "", tools: registry.scope(grants),
-      maxModelRequests: 4, budget: { window: 12000, reserve: 200, count: r => JSON.stringify(r).length },
-      model: { async generate(request) {
+      maxModelRequests: 4,
+      ...currentTestModel({ async generate(request) {
         return request.messages.at(-1)?.role === "user" ? success({ role: "assistant", content: "", calls: [call] }) :
           success({ role: "assistant", content: "saved" })
-      } } })
+      } }, { budget: { window: 12000, reserve: 200, count: r => JSON.stringify(r).length } }) })
   }
   const first = (await open().run("save")).data
   assert.ok(first?.status === "waiting_approval")

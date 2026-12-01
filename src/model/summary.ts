@@ -1,6 +1,6 @@
 import { failure, success, type Result } from "../core/result.js"
 import type { Message, ModelBinding, ModelRequest, ToolSpec } from "./adapter.js"
-import { buildContext, type Budget } from "./context.js"
+import { buildContext } from "./context.js"
 import { forContinuationScope } from "./continuation.js"
 import { countRequest, outputReserve } from "./context-budget.js"
 
@@ -27,7 +27,7 @@ function completeTurn(turn: readonly Message[]): boolean {
 
 export function createSummarizingContextBuilder(summarize: HistorySummarizer) {
   return async (prompt: string, history: readonly Message[], tools: readonly ToolSpec[],
-    selection: Budget | ModelBinding, signal: AbortSignal): Promise<Result<ModelRequest>> => {
+    selection: ModelBinding, signal: AbortSignal): Promise<Result<ModelRequest>> => {
     const cancelled = () => failure("上下文摘要已取消")
     if (signal.aborted) return cancelled()
     const baseline = buildContext(prompt, history, tools, selection)

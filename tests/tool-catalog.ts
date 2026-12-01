@@ -3,6 +3,7 @@ import test from "node:test"
 import { z } from "zod"
 import { AgentRuntime, MemorySessions, ToolRegistry, STALE_APPROVAL, failure, registerMcpTools, success,
   type GuardedTool, type LLMAdapter, type McpToolClient } from "../src/index.js"
+import { currentTestModel } from "./fixtures/binding.js"
 
 const signal = new AbortController().signal
 const ask = { visibility: "resident", permission: "ask" } as const
@@ -29,8 +30,9 @@ test("durable approvals resume with an attested release and renew after replacem
     }).ok)
   }
   const open = (registry: ToolRegistry, sessionId: string) => new AgentRuntime({
-    sessionId, sessions, systemPrompt: "test", model: editModel, maxModelRequests: 4,
-    budget: { window: 10000, reserve: 50, count: () => 100 }, tools: registry.scope(new Map([["write", ask]]))
+    sessionId, sessions, systemPrompt: "test", maxModelRequests: 4,
+    ...currentTestModel(editModel, { budget: { window: 10000, reserve: 50, count: () => 100 } }),
+    tools: registry.scope(new Map([["write", ask]]))
   })
   const registry = new ToolRegistry()
   install(registry, "original", "v1")
@@ -79,8 +81,8 @@ test("approval tokens follow one execution and legacy checkpoints renew before d
   }).ok)
   const tools = registry.scope(new Map([["write", ask]]))
   const sessionId = "legacy-approval"
-  const open = () => new AgentRuntime({ sessionId, sessions, systemPrompt: "", model: editModel, tools,
-    maxModelRequests: 4, budget: { window: 10000, reserve: 50, count: () => 100 } })
+  const open = () => new AgentRuntime({ sessionId, sessions, systemPrompt: "", tools,
+    maxModelRequests: 4, ...currentTestModel(editModel, { budget: { window: 10000, reserve: 50, count: () => 100 } }) })
   const waiting = await open().run("write")
   assert.ok(waiting.ok && waiting.data.status === "waiting_approval")
   const pending = waiting.data.pending
@@ -165,8 +167,8 @@ test("the model can continue legacy search results without exposing the full cat
     return success({ role: "assistant", content: "done" })
   } }
   const runtime = new AgentRuntime({ sessionId: "page", systemPrompt: "test", sessions: new MemorySessions(),
-    model, tools: registry.scope(grants), allowAskUser: false, maxModelRequests: 4,
-    budget: { window: 10000, reserve: 50, count: () => 10 } })
+    ...currentTestModel(model, { budget: { window: 10000, reserve: 50, count: () => 10 } }),
+    tools: registry.scope(grants), allowAskUser: false, maxModelRequests: 4 })
   assert.equal(runtime.listTools().some(t => ["ask_user", "spawn_agent", "part10"].includes(t.name)), false)
   assert.equal(runtime.listTools().filter(t => t.source.kind === "local").length, 10)
   const result = await runtime.run("find")
@@ -262,7 +264,7 @@ test("each runtime and model request gets isolated tool schemas", async () => {
   const grants = new Map([["item", "resident" as const]])
   for (let i = 0; i < 2; i++) {
     const runtime = new AgentRuntime({ sessionId: "schema-" + i, systemPrompt: "test", sessions: new MemorySessions(),
-      model: { async generate(request) {
+      ...currentTestModel({ async generate(request) {
         const item = request.tools.find(tool => tool.name === "item")!.inputSchema as typeof schema
         assert.equal(item.properties.item.type, "string")
         item.properties.item.type = "boolean"
@@ -270,9 +272,8 @@ test("each runtime and model request gets isolated tool schemas", async () => {
         assert.equal(search.type, "object")
         search.type = "string"
         return success({ role: "assistant", content: "done" })
-      } },
-      tools: registry.scope(grants), maxModelRequests: 1,
-      budget: { window: 10000, reserve: 50, count: () => 10 } })
+      } }, { budget: { window: 10000, reserve: 50, count: () => 10 } }),
+      tools: registry.scope(grants), maxModelRequests: 1 })
     const result = await runtime.run("inspect")
     assert.ok(result.ok, result.msg)
   }

@@ -1,8 +1,9 @@
 import { z } from "zod"
-import type { AgentStandardEvent, EventBus } from "../core/events.js"
+import type { AgentEvent, AgentStandardEvent, EventBus } from "../core/events.js"
 import { describe, failure, type Result } from "../core/result.js"
 import { createResultParser } from "../core/result-schema.js"
-import type { AgentRuntime, Outcome } from "../runtime/agent.js"
+import type { AgentRuntime } from "../runtime/agent.js"
+import type { Outcome } from "../runtime/types.js"
 import { pendingApprovalSchema, pendingQuestionSchema } from "../session/codec.js"
 import type { Answer } from "../tools/questions.js"
 
@@ -30,7 +31,8 @@ const parseOutcome = createResultParser(z.discriminatedUnion("status", [
 ]) satisfies z.ZodType<Outcome>)
 const parseStopped = createResultParser(z.void())
 type Response = { type: "smith/reply"; id: string; result: Result<Outcome | void> }
-  | { type: "smith/event"; event: AgentStandardEvent } | { type: "smith/disconnected" }
+  | { type: "smith/event"; event: AgentEvent; standard: AgentStandardEvent }
+  | { type: "smith/disconnected" }
 
 function listen(port: WorkerPort, onMessage: (event: Event) => void, onClose: () => void) {
   const errors = ["close", "error", "messageerror"]
@@ -50,8 +52,10 @@ export function bindWorkerAgent(port: WorkerPort, runtime: AgentRuntime, events?
     if (closed) return
     try { port.postMessage(message) } catch { void close() }
   }
-  const unsubscribe = events?.subscribeStandard(event => {
-    if (event.sessionId === runtime.sessionId) send({ type: "smith/event", event })
+  const unsubscribe = events?.subscribe((event, standard) => {
+    if ("sessionId" in event && event.sessionId === runtime.sessionId) {
+      send({ type: "smith/event", event, standard })
+    }
   })
   function execute(input: Command) {
     switch (input.action) {
@@ -88,14 +92,17 @@ export class WorkerAgentClient {
   private readonly pending = new Map<string, (raw: unknown) => void>()
   private readonly detach: () => void
 
-  constructor(private readonly port: WorkerPort, onEvent?: (event: AgentStandardEvent) => unknown) {
+  constructor(
+    private readonly port: WorkerPort,
+    onEvent?: (event: AgentEvent, standard: AgentStandardEvent) => unknown
+  ) {
     this.detach = listen(port, event => {
       const message: Response = (event as MessageEvent).data
       if (message?.type === "smith/disconnected") {
         this.close()
       } else if (message?.type === "smith/event") {
         try {
-          if (onEvent) void Promise.resolve(onEvent(message.event)).catch(() => {})
+          if (onEvent) void Promise.resolve(onEvent(message.event, message.standard)).catch(() => {})
         } catch { /* An observer cannot interrupt command delivery. */ }
       } else if (message?.type === "smith/reply") {
         const settle = this.pending.get(message.id)

@@ -43,7 +43,24 @@ export function createSmith(
 }
 ```
 
-**当前 CLI 的实际装配**由 `ChatSessionManager` 新建会话 ID，`MemorySessions` 保存对话，`SessionNotes` 和 `PlanStore` 使用进程内的 `MemoryStorage`，SQLite 保存跨进程复用的提示词预设。CLI 订阅当前会话的 `tool_progress` 并显示进度。离线统计示例的 `append_note` 与内核的 `save_note` 共用同一笔记本。诊断日志与多模型目录由需要它们的宿主装配。[CLI 宿主](examples/smith.ts) · [CLI 工具](examples/cli-tools.ts) · [预设存储](examples/cli-presets.ts)
+**`examples/` 是参考宿主，不是内核。** `npm run smith` 跑的 CLI 演示如何组装 Smith；产品代码应复制其装配思路，而不是依赖 `examples` 目录。当前 CLI 由 `ChatSessionManager` 新建会话 ID，`MemorySessions` 保存对话，`SessionNotes` 和 `PlanStore` 使用进程内的 `MemoryStorage`，SQLite 保存跨进程复用的提示词预设。CLI 订阅当前会话的 `tool_progress` 并显示进度。离线演示的 `append_note` 只服务统计审批路径；正式宿主请用内核 `registerNoteTools` 的 `save_note` / `list_notes` / `read_note`。两者可共用同一 `SessionNotes` 实例，但不要再增加第三套笔记工具。诊断日志与多模型目录由需要它们的宿主装配。[CLI 宿主](examples/smith.ts) · [CLI 工具](examples/cli-tools.ts) · [预设存储](examples/cli-presets.ts)
+
+### 公共导出分层
+
+根入口 `smith-agent-harness` 仍导出完整表面以保持兼容。新宿主建议按边界取用：
+
+| 边界 | 推荐引入 | 内容 |
+| --- | --- | --- |
+| Core | `smith-agent-harness` 中的 `Smith` / `AgentRuntime` / `Result` / `EventBus` / `SessionStore` / `ToolRegistry` / `LLMAdapter` | 稳定内核契约 |
+| Adapters | `smith-agent-harness/adapters/openai`、`.../adapters/storage`、`.../workspace/node` | 模型与平台驱动 |
+| Host helpers | 根导出中的 `slash` / `worker` / `config` / 编排 | 可选产品接线 |
+
+### 错误与事件约定
+
+- **公共门面**（`Smith`、`AgentRuntime`、`SessionStore`、`ToolRegistry` 等）对外返回 `Result`，不把未捕获异常交给宿主。
+- **平台适配器内部**可以 `throw`；进入公共门面时用 `describe` / `failure` / `alertFailure` 收敛。`notifyType: "alert"` 表示阻断或高危失败（如会话并发冲突、模型路由变更），普通业务失败用 `"toast"`。
+- **事件**：宿主应优先订阅 `EventBus.subscribe` 拿到的结构化 `AgentEvent`（含 `callId`、`contextUsage` 等字段）。`AgentStandardEvent` 是面向简单 UI 的薄映射，由总线在 `emit` 时同步生成；新代码不要再发明第三套事件形状。Worker 通道转发 `{ event: AgentEvent, standard: AgentStandardEvent }`。
+- **运行时模块**：`AgentRuntime` 是门面；会话读写在 `runtime/session-io.ts`，审批在 `runtime/approval.ts`，收件箱/排队在 `runtime/inbox-queue.ts`，内建工具与 `ask_user` 在 `runtime/tool-builtins.ts` / `runtime/ask-user.ts`，共享门面为 `runtime/services.ts`。
 
 ### 配置、提示词预设和斜杠命令
 
@@ -79,7 +96,7 @@ Provider 测连与持久化分两步进行。保存前会再次核对同一个 P
 
 多窗口宿主可将界面选中的连接传给 `open({ requireExisting: true, expectedModel })`。内核在会话锁内检查会话是否存在，在提交用户输入前解析第一轮模型绑定，并核对后续每次生成的目标。模型菜单更改时，宿主通过 EventBus 的会话事件通知其他窗口重新读取目录和视图。[模型与会话锁回归](tests/managed-turns.test.ts)
 
-`ModelBinding` 把模型、采样参数、`LLMAdapter`、工具能力和上下文预算绑定在一起。运行时统一调用 `adapter.generate(request, signal, onTextDelta)`。宿主通过 `createOpenAIAdapter(options, protocol?)` 选择协议。OpenAI 官方 API 根地址默认走 Responses，其他地址默认走 Chat Completions；两者都可以显式覆盖。已有连接在读取时使用相同规则。[适配器接口](src/model/adapter.ts) · [协议选择](src/model/openai-protocol.ts)
+`ModelBinding` 把模型、采样参数、`LLMAdapter`、工具能力和上下文预算绑定在一起。`AgentRuntime` 只接受 `currentModel()` 或 `resolveModel()` 注入完整绑定，不再支持把 `model` 与 `budget` 拆开传入。运行时统一调用 `adapter.generate(request, signal, onTextDelta)`。宿主通过 `createOpenAIAdapter(options, protocol?)` 选择协议。OpenAI 官方 API 根地址默认走 Responses，其他地址默认走 Chat Completions；两者都可以显式覆盖。已有连接在读取时使用相同规则。[适配器接口](src/model/adapter.ts) · [协议选择](src/model/openai-protocol.ts)
 
 Responses 适配器使用 `store: false`，从 Smith 会话历史构造每次请求。工具返回时按 `call_id` 配对；推理模型所需的加密续接数据随工具批次保存，只有原连接和模型可以取回。切换模型、转为纯文本对话或生成历史摘要时，内核会过滤这部分数据。CLI 按序列化字节估算预算，宿主也可以注入适合模型的 token 计数器。[Responses 适配器](src/model/openai-responses.ts) · [上下文构建](src/model/context.ts)
 
@@ -117,7 +134,7 @@ NO_PROXY=localhost,127.0.0.1,::1
 
 ## 存储、会话与日志
 
-`IStorage` 提供异步的 `get`、`set`、`remove`，存储值限于可无损表示的 JSON。驱动可实现 `keys(prefix)`，按字面前缀枚举数据。`StoredSessions` 保存提示词快照、消息、剩余工具调用和待办。宿主可以给设置、会话、日志分别传入驱动，也可用 `openHostStorage()` 选择配置和记录后端。[存储契约](src/storage/storage.ts) · [宿主选择逻辑](src/storage/host.ts)
+`IStorage` 提供异步的 `get`、`set`、`remove`，存储值限于可无损表示的 JSON。驱动可实现 `keys(prefix)`，按字面前缀枚举数据。`StoredSessions`（实现 `PagedSessionStore`）保存提示词快照、消息、剩余工具调用和待办。`Session` 快照在类型上可拆成 `SessionIdentity` / `SessionExecution` / `SessionPending` 三个视图，持久化仍是同一份合成对象。宿主可以给设置、会话、日志分别传入驱动，也可用 `openHostStorage()` 选择配置和记录后端。[存储契约](src/storage/storage.ts) · [宿主选择逻辑](src/storage/host.ts)
 
 会话历史按每页 32 条消息存放。运行时追加消息时，先写满页，再用一次写入同时提交页索引、尾页和运行状态。重启后从已提交的位置恢复。旧版单键会话可直接读取，下次保存时转为分页格式。`load()` 和 `getHistory()` 可读取完整历史。核实旧工具结果时也会读取完整历史，按原消息位置回填。[分页存储](src/session/history-pages.ts) · [恢复测试](tests/runtime-history.ts)
 
@@ -134,7 +151,7 @@ CLI 按最近轮次向前取页，并为模型输出预留空间。当前轮的�
 
 `SessionOwnership` 协调对同一会话的并发写入和审批领取。单进程可用 `MemoryOwnership`，同源页面可用相同命名空间的 `BrowserOwnership`。多个进程写同一个库时，宿主需要提供所有写入方共用的锁机制。[写入协调接口](src/session/ownership.ts) · [驱动测试](tests/drivers.ts)
 
-`EventBus` 发布运行、会话、工具和配置事件。UI 用 `subscribeStandard` 订阅实时文本与状态，用返回的函数取消订阅。同步抛错和异步失败都隔离在各自的订阅者内。配置 `logger` 后，`Smith` 把它接为订阅者。诊断订阅跳过流式文本，只为最终回复和工具进度记录阶段名。`DiagnosticLogger` 依赖日志仓库的 `append` 接口。`StoredLogs` 通过 `IStorage` 写入，提供过滤、分页、导入导出和按页清理。恢复对话从会话仓库读取。[事件定义](src/core/events.ts) · [日志实现](src/logging/logger.ts) · [日志测试](tests/logging.ts)
+`EventBus` 发布运行、会话、工具和配置事件。结构化宿主优先 `subscribe` 消费 `AgentEvent`；简单 UI 可用 `subscribeStandard` 只看标准化字段。同步抛错和异步失败都隔离在各自的订阅者内。配置 `logger` 后，`Smith` 把它接为订阅者。诊断订阅跳过流式文本，只为最终回复和工具进度记录阶段名。`DiagnosticLogger` 依赖日志仓库的 `append` 接口。`StoredLogs` 通过 `IStorage` 写入，提供过滤、分页、导入导出和按页清理。恢复对话从会话仓库读取。[事件定义](src/core/events.ts) · [日志实现](src/logging/logger.ts) · [日志测试](tests/logging.ts)
 
 旧版诊断日志在读取和导出时也会隐藏这些阶段的正文。已有数据库文件和备份可能仍含升级前写入的片段。宿主可用 `StoredLogs.retainPages(n)` 清理保留范围外的日志页，并按自身策略处理旧备份。
 
@@ -162,7 +179,7 @@ CLI 默认装配了会话、笔记、进度、用户快捷提示词和计划。�
 
 宿主用 `registry.list("file")` 查已安装的文件工具，用 `agent.listTools("file")` 查当前实例可发现的文件工具。模型用 `search_tools({ category: "file" })` 获取已授权的目录简卡，继续翻页时沿用分类和搜索词，选中具体工具后再展开参数。`createToolGrants` 能把类别规则和按名称的例外组合成实例或角色的授权；类别规则只覆盖创建授权时的注册实例。子 Agent 的实际可用范围仍取角色、父 Agent 与本次委派的交集。[按分类授权示例](docs/创建与运行Agent.md#按工具分类给角色授权)
 
-- **默认能力**　支持工具调用的模型可以看到 `search_tools`、`expand_tool`，以及默认开启的 `ask_user`。业务工具先注册到宿主的 `ToolRegistry`，再由 `smith.open({ grants, … })` 授予当前实例。模型要读取设置、日志或其他数据时，同样需要宿主提供并授权相应工具。[运行时内建工具](src/runtime/agent.ts) · [工具注册表](src/tools/registry.ts)
+- **默认能力**　支持工具调用的模型可以看到 `search_tools`、`expand_tool`，以及默认开启的 `ask_user`。业务工具先注册到宿主的 `ToolRegistry`，再由 `smith.open({ grants, … })` 授予当前实例。模型要读取设置、日志或其他数据时，同样需要宿主提供并授权相应工具。[内建工具定义](src/tools/builtins.ts) · [运行时派发](src/runtime/tool-builtins.ts) · [工具注册表](src/tools/registry.ts)
 - **渐进披露**　`resident` 工具直接出现在模型请求中。`discoverable` 工具可先检索名称和说明，再展开本次执行需要的完整参数定义。`internal` 工具供已授权的工具在内部调用。`allow / ask / deny` 控制执行权限，`allowNetwork`、`allowDelete` 可进一步禁止声明了相应能力的工具。工具实际可访问的资源由宿主控制。[授权与可见性](src/tools/registry.ts)
 - **输入和输出**　本地工具用 Zod 定义参数，同时生成给模型的 JSON Schema。派发时先解析参数，普通工具可再用 `preHook` 校验当前业务条件。工具异步返回 `Promise<Result<T>>`，外层字段统一为 `ok / code / data / msg / notifyType`。成功时 `code = 0`，失败时 `data = null`。边界会校验返回形状，格式错误会成为该 `callId` 的失败结果。[Result 类型](src/core/result.ts) · [工具返回规范化](src/tools/results.ts)
 - **需要确认的写操作**　用 `registerGuarded` 注册，配上 `ask` 权限。`prepare` 只读地产生预览和版本标记，批准时复核授权，工具提交时须原子校验版本。目标变化后重新生成预览和 `approvalId`。若派发后发生中断，可通过 `checkOperation(operationId)` 核实结果。结果不明时由宿主决定是否显式重试。[审批与恢复](tests/approval.ts) · [中断与重试](tests/interaction.ts)
@@ -176,6 +193,7 @@ CLI 默认装配了会话、笔记、进度、用户快捷提示词和计划。�
 | `rootId` / `workspaceId` | 一个目录在项目中的挂载标识 / 宿主给底层文件空间分配的标识 | 文件工具接受前者，宿主用后者找到 IndexedDB 空间、目录句柄或桌面文件驱动 |
 | `agentId` | 事件来源的 Agent，单 Agent 默认取 `sessionId`，子 Agent 取角色名 | 识别发言或执行的角色，同一角色可以有多个实例 |
 | `taskId` / `executionId` | 会话内的一次任务，进入工具上下文后以 `executionId` 传递同一个值 | 补充输入、问答恢复、关联 Plan 步骤 |
+| `InputRoute` / `routeKey` | `{ providerId, modelName, routeKey? }`，标识会话绑定的模型路由 | 排队输入、切模型核对；`routeKey` 区分同模型不同端点 |
 | `traceId` / `subTraceId` | 根链路 / 子 Agent 链路 | 把一次执行的事件和日志串起来，区分并行子实例 |
 | `messageIds` / `StoredMessage.id` | 正式历史中每条消息的稳定 ID | 查询消息、编辑历史 |
 | `ToolCall.id` / `callId` | 模型发起的一次工具调用 | 把调用和返回值配对，也用于恢复 `ask_user` |

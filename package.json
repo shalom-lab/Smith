@@ -2,6 +2,8 @@
   "name": "smith-agent-harness", "version": "0.1.0", "private": true,
   "type": "module", "exports": {
     ".": "./dist/src/index.js",
+    "./adapters/openai": "./dist/src/adapters/openai.js",
+    "./adapters/storage": "./dist/src/adapters/storage.js",
     "./workspace/node": "./dist/src/workspace/node.js"
   }, "types": "./dist/src/index.d.ts",
   "scripts": {

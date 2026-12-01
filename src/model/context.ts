@@ -14,7 +14,11 @@ export interface Budget {
   count(request: ModelRequest): number
 }
 export type ContextBuilder = (prompt: string, history: readonly Message[], tools: readonly ToolSpec[],
-  selection: Budget | ModelBinding, signal: AbortSignal) => Result<ModelRequest> | Promise<Result<ModelRequest>>
+  selection: ModelBinding, signal: AbortSignal) => Result<ModelRequest> | Promise<Result<ModelRequest>>
+
+function budgetOf(selection: ModelBinding): Budget {
+  return selection.budget
+}
 const startsTurn = (message: Message) => message.role === "user" && !message.steer
 
 // Keep an assistant's tool calls together with all subsequent results in this turn.
@@ -82,24 +86,23 @@ function compactToolTurn(turn: readonly Message[]): Message[] | undefined {
 }
 
 function selectContext(prompt: string, history: readonly Message[], tools: readonly ToolSpec[],
-  selection: Budget | ModelBinding, hasOlder: boolean, sections: ReturnType<typeof prepareSections>): Result<ModelRequest> | undefined {
-  const binding = "adapter" in selection ? selection : undefined
-  const budget = "adapter" in selection ? selection.budget : selection
-  const model = binding?.model
+  selection: ModelBinding, hasOlder: boolean, sections: ReturnType<typeof prepareSections>): Result<ModelRequest> | undefined {
+  const budget = budgetOf(selection)
+  const model = selection.model
   const reserve = outputReserve(budget, model)
   if (!reserve.ok) return reserve
-  const requestTools = binding?.supportsTools === false ? [] : tools
+  const requestTools = selection.supportsTools === false ? [] : tools
   const request = (messages: Message[]): ModelRequest => ({
-    ...(model && { model }), messages, tools: requestTools
+    model, messages, tools: requestTools
   })
   const fits = (messages: Message[]) => {
     return countRequest(budget, request(messages)) <= budget.window - reserve.data
   }
   try {
     const turns: Message[][] = []
-    const scope = binding?.supportsTools ? binding.adapter.continuationScope?.(model) : undefined
-    const scoped = binding ? history.map(message => forContinuationScope(message, scope)) : history
-    const project = (rows: readonly Message[]) => binding?.supportsTools === false ? textHistory(rows) : rows
+    const scope = selection.supportsTools ? selection.adapter.continuationScope?.(model) : undefined
+    const scoped = history.map(message => forContinuationScope(message, scope))
+    const project = (rows: readonly Message[]) => selection.supportsTools === false ? textHistory(rows) : rows
     for (const message of scoped) {
       if (startsTurn(message) || !turns.length) turns.push([])
       turns[turns.length - 1].push(message)
@@ -161,15 +164,14 @@ interface HistoryWindow {
   readonly historyOffset?: number
 }
 
-function initialWindow(selection: Budget | ModelBinding): number {
-  const budget = "adapter" in selection ? selection.budget : selection
+function initialWindow(selection: ModelBinding): number {
   // A custom counter may give a smaller count for a longer request.
-  return budget.monotonic === true ? 32 : Infinity
+  return budgetOf(selection).monotonic === true ? 32 : Infinity
 }
 
 // An undefined result asks for an earlier turn. The leading partial turn may contain
 // steering or one end of a tool exchange, so only evaluate from a known turn boundary.
-function probeWindow(prompt: string, source: HistoryWindow, tools: readonly ToolSpec[], selection: Budget | ModelBinding,
+function probeWindow(prompt: string, source: HistoryWindow, tools: readonly ToolSpec[], selection: ModelBinding,
   size: number, isolate: boolean, sections: ReturnType<typeof prepareSections>): Result<ModelRequest> | undefined {
   let start = Math.max(0, source.history.length - size)
   const hasOlder = start > 0 || (source.historyOffset ?? 0) > 0
@@ -182,7 +184,7 @@ function probeWindow(prompt: string, source: HistoryWindow, tools: readonly Tool
 }
 
 export function buildContext(prompt: string, history: readonly Message[], tools: readonly ToolSpec[],
-  selection: Budget | ModelBinding, options?: AbortSignal | { sections: readonly ContextSection[] }): Result<ModelRequest> {
+  selection: ModelBinding, options?: AbortSignal | { sections: readonly ContextSection[] }): Result<ModelRequest> {
   try {
     if (options && "aborted" in options && options.aborted) return failure("上下文构建已取消", 499)
     const sections = prepareSections(options && "sections" in options ? options.sections : [])
@@ -195,7 +197,7 @@ export function buildContext(prompt: string, history: readonly Message[], tools:
 
 /** prepend() reads one older page. prepend(Infinity) requests the full prefix when the counter requires it. */
 export async function buildPagedContext(prompt: string, source: HistoryWindow, tools: readonly ToolSpec[],
-  selection: Budget | ModelBinding, signal: AbortSignal, prepend: (pages?: number) => Promise<Result<void>>,
+  selection: ModelBinding, signal: AbortSignal, prepend: (pages?: number) => Promise<Result<void>>,
   materials: readonly ContextSection[] = []): Promise<Result<ModelRequest>> {
   try {
     const sections = prepareSections(materials)

@@ -4,6 +4,7 @@ import {
   failure, success, type Budget, type Grant, type LLMAdapter, type ModelBinding,
   type Outcome, type Reply, type Result
 } from "../src/index.js"
+import { currentTestModel } from "./fixtures/binding.js"
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
@@ -47,7 +48,7 @@ function guardFixture(model: LLMAdapter) {
   })
   assert(registered.ok, "注册受控工具失败")
   const runtime = () => new AgentRuntime({
-    sessionId: "edit", systemPrompt: "编辑器", maxModelRequests: 8, budget, model,
+    sessionId: "edit", systemPrompt: "编辑器", maxModelRequests: 8, ...currentTestModel(model, { budget }),
     tools: registry.scope(grants), sessions: new StoredSessions(storage, undefined, ownership)
   })
   return { runtime, state, grants }
@@ -103,7 +104,7 @@ const questionModel: LLMAdapter = { async generate({ messages }) {
   assert(canceled?.role === "tool" && !canceled.result.ok, "停止待答执行后工具调用应闭合")
   return done()
 } }
-const askRuntime = () => new AgentRuntime({ model: questionModel, budget, systemPrompt: "助手", sessionId: "ask",
+const askRuntime = () => new AgentRuntime({ ...currentTestModel(questionModel, { budget }), systemPrompt: "助手", sessionId: "ask",
   sessions: new StoredSessions(memory), tools: registry.scope(new Map()), maxModelRequests: 4 })
 const asked = await askRuntime().run("问我")
 assert(asked.ok && asked.data.status === "waiting_user_reply", "应保存待答问题")

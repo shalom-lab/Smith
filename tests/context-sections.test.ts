@@ -4,6 +4,7 @@ import {
   Smith, buildContext, buildPagedContext, createSummarizingContextBuilder, measureContextUsage, success,
   type Budget, type ContextSection, type Message, type ModelBinding, type ModelRequest, type Result
 } from "../src/index.js"
+import { budgetBinding } from "./fixtures/binding.js"
 
 const signal = new AbortController().signal
 const textCount = (request: ModelRequest) => request.messages.reduce((sum, message) =>
@@ -19,7 +20,7 @@ test("instructions and opt-in materials keep their source, role, and order only 
     { kind: "workspace", content: "   " }
   ]
   const history: Message[] = [{ role: "user", content: "question" }]
-  const request = data(buildContext("base", history, [], budget, { sections }))
+  const request = data(buildContext("base", history, [], budgetBinding(budget), { sections }))
   assert.deepEqual(request.messages.map(row => row.role), ["system", "system", "user", "user", "user", "user"])
   assert.deepEqual(request.messages.slice(0, 2), [{ role: "system", content: "base" }, { role: "system", content: "trusted-host" }])
   for (const [i, sample] of ["cwd-A", "look up old files", "write report"].entries()) {
@@ -39,13 +40,13 @@ test("keep the latest complete turn and the active input before optional referen
     { role: "assistant", content: "required answer" }, { role: "user", content: "which one?" }]
   const brief: ContextSection[] = [{ kind: "instructions", content: "host" }, { kind: "plan", content: "tiny" }]
   const sections: ContextSection[] = [brief[0], { kind: "workspace", content: "giant".repeat(800) }, brief[1]]
-  const expected = data(buildContext("base", history, [], budget, { sections: brief }))
+  const expected = data(buildContext("base", history, [], budgetBinding(budget), { sections: brief }))
   const tight = { ...budget, window: budget.reserve + textCount(expected) }
-  assert.deepEqual(data(buildContext("base", history, [], tight, { sections })), expected)
-  const onlyConversation = data(buildContext("base", history, [], budget, { sections: [brief[0]] }))
-  assert.deepEqual(data(buildContext("base", history, [], { ...tight, window: tight.window - 1 }, { sections })), onlyConversation)
+  assert.deepEqual(data(buildContext("base", history, [], budgetBinding(tight), { sections })), expected)
+  const onlyConversation = data(buildContext("base", history, [], budgetBinding(budget), { sections: [brief[0]] }))
+  assert.deepEqual(data(buildContext("base", history, [], budgetBinding({ ...tight, window: tight.window - 1 }), { sections })), onlyConversation)
   const mandatory = [{ kind: "instructions" as const, content: "p".repeat(2000) }]
-  assert.ok(!buildContext("base", history, [], budget, { sections: mandatory }).ok)
+  assert.ok(!buildContext("base", history, [], budgetBinding(budget), { sections: mandatory }).ok)
 })
 
 test("paged and eager selection agree on both attribution and history across reference budget boundaries", async () => {
@@ -56,9 +57,9 @@ test("paged and eager selection agree on both attribution and history across ref
     { kind: "memory", content: "m".repeat(22) }, { kind: "plan", content: "note" }]
   for (const window of [40, 60, 71, 95, 125, 600, 2000]) {
     const counter = { ...budget, window }
-    const eager = data(buildContext("base", rows, [], { ...counter, monotonic: false }, { sections }))
+    const eager = data(buildContext("base", rows, [], budgetBinding({ ...counter, monotonic: false }), { sections }))
     const source = { history: rows.slice(-5), historyOffset: rows.length - 5 }
-    const paged = data(await buildPagedContext("base", source, [], counter, signal, async () => {
+    const paged = data(await buildPagedContext("base", source, [], budgetBinding(counter), signal, async () => {
       source.historyOffset = Math.max(0, source.historyOffset - 5)
       source.history = rows.slice(source.historyOffset)
       return success(undefined)

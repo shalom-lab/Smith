@@ -37,7 +37,7 @@ export function installTools(smith: Smith, notes: SessionNotes, plans: PlanStore
       : `行数：${text ? text.split(/\r\n|\n|\r/).length : 0}`), undefined, { category: "text" })
   if (!stats.ok) return stats
 
-  // Keep the original CLI tool name and response format, backed by the same session notebook.
+  // Demo-only alias for the offline CLI path. Product hosts should use save_note from registerNoteTools.
   const guard = createSaveNoteGuard(notes)
   const asNote = (note: string) => ({ title: "CLI 笔记", body: note })
   const savedText = (sequence: number) => "已写入本次运行的笔记本，第 " + sequence + " 条。"

@@ -4,6 +4,7 @@ import { failure, success } from "../src/core/result.js"
 import type { Message, ModelBinding, ModelRequest, ToolSpec } from "../src/model/adapter.js"
 import { buildContext } from "../src/model/context.js"
 import { createSummarizingContextBuilder } from "../src/model/summary.js"
+import { budgetBinding } from "./fixtures/binding.js"
 
 const tools: ToolSpec[] = [{ name: "host-selected-tool", description: "only the model gets the active grants", inputSchema: {} }]
 const history: Message[] = [
@@ -55,18 +56,19 @@ test("skips full, current-only or unpaired turns; long and failed summaries pres
   let count = 0
   const build = createSummarizingContextBuilder(async () => { count++; return success("x") })
   const recent = history.slice(-3)
-  assert.deepEqual(await build(prompt, recent, tools, budget, signal), buildContext(prompt, recent, tools, budget))
+  const binding = budgetBinding(budget)
+  assert.deepEqual(await build(prompt, recent, tools, binding, signal), buildContext(prompt, recent, tools, binding))
   const currentOnly: Message[] = [{ role: "user", content: "current" },
     { role: "assistant", content: "old intermediate reply ".repeat(100) },
     { role: "user", content: "additional requirement", steer: true }, { role: "assistant", content: "last" }]
-  assert.deepEqual(await build(prompt, currentOnly, tools, budget, signal), buildContext(prompt, currentOnly, tools, budget))
+  assert.deepEqual(await build(prompt, currentOnly, tools, binding, signal), buildContext(prompt, currentOnly, tools, binding))
   const incomplete = [history[1], history[3], history[4], history[9]]
-  assert.deepEqual(await build(prompt, incomplete, tools, budget, signal), buildContext(prompt, incomplete, tools, budget))
+  assert.deepEqual(await build(prompt, incomplete, tools, binding, signal), buildContext(prompt, incomplete, tools, binding))
   assert.equal(count, 0)
-  const baseline = buildContext(prompt, history, tools, budget)
+  const baseline = buildContext(prompt, history, tools, binding)
   for (const summarizer of [async () => failure("failed"), async () => success("x".repeat(1024)),
     async () => { throw new Error("failed") }]) {
-    assert.deepEqual(await createSummarizingContextBuilder(summarizer)(prompt, history, tools, budget, signal), baseline)
+    assert.deepEqual(await createSummarizingContextBuilder(summarizer)(prompt, history, tools, binding, signal), baseline)
   }
 })
 
@@ -74,9 +76,10 @@ test("cancellation interrupts a summarizer that ignores its signal", { timeout: 
   const controller = new AbortController()
   let called = 0
   const build = createSummarizingContextBuilder(() => { called++; return new Promise(() => {}) })
-  const inFlight = build(prompt, history, tools, budget, controller.signal)
+  const binding = budgetBinding(budget)
+  const inFlight = build(prompt, history, tools, binding, controller.signal)
   controller.abort()
   assert(!(await inFlight).ok)
-  assert(!(await build(prompt, history, tools, budget, controller.signal)).ok)
+  assert(!(await build(prompt, history, tools, binding, controller.signal)).ok)
   assert.equal(called, 1)
 })

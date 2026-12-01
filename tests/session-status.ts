@@ -3,6 +3,7 @@ import test from "node:test"
 import { z } from "zod"
 import { AgentRuntime, MemoryOwnership, MemoryStorage, StoredSessions, ToolRegistry, failure, getSessionContextUsage, getSessionStatus, success,
   type LLMAdapter, type Session } from "../src/index.js"
+import { currentTestModel } from "./fixtures/binding.js"
 
 test("a host can recover questions and approval previews and act on their persisted IDs", async () => {
   const storage = new MemoryStorage(), owner = new MemoryOwnership(), registry = new ToolRegistry()
@@ -22,8 +23,9 @@ test("a host can recover questions and approval previews and act on their persis
     async executeApproved() { writes++; return success(null) }
   }).ok)
   const openStore = () => new StoredSessions(storage, undefined, owner)
-  const open = () => new AgentRuntime({ sessions: openStore(), sessionId: "s", systemPrompt: "", model,
-    budget: { window: 10000, reserve: 500, count: r => JSON.stringify(r).length }, maxModelRequests: 5,
+  const open = () => new AgentRuntime({ sessions: openStore(), sessionId: "s", systemPrompt: "",
+    ...currentTestModel(model, { budget: { window: 10000, reserve: 500, count: r => JSON.stringify(r).length } }),
+    maxModelRequests: 5,
     tools: registry.scope(new Map([["append", { visibility: "resident", permission: "ask" }]])) })
 
   assert.deepEqual(await getSessionStatus(openStore(), "s"), success(null))

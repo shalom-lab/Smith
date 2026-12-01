@@ -10,6 +10,7 @@ import { ToolRegistry, type Grant } from "../src/tools/registry.js"
 import { registerFileTools } from "../src/tools/workspace.js"
 import { MAX_WORKSPACE_BYTES } from "../src/workspace/files.js"
 import { StorageWorkspaceFiles } from "../src/workspace/storage.js"
+import { currentTestModel } from "./fixtures/binding.js"
 
 const signal = new AbortController().signal
 const execution = { sessionId: "review", executionId: "one" }
@@ -177,12 +178,12 @@ test("runtime renews an unpinned preview after an edit and returns stale pinned 
   const start = value(await files.writeText(path, "seed", null, signal))
   const scope = registry.scope(new Map([["write_file", ask]]))
   const run = (sessionId: string, args: object) => new AgentRuntime({ sessionId, sessions: new MemorySessions(),
-    tools: scope, systemPrompt: "", maxModelRequests: 3, budget: { window: 16000, reserve: 100, count: () => 100 },
-    model: { async generate({ messages }) {
+    tools: scope, systemPrompt: "", maxModelRequests: 3,
+    ...currentTestModel({ async generate({ messages }) {
       const last = messages.at(-1)!
       return last.role === "user" ? success({ role: "assistant", content: "", calls: [{ id: "save", name: "write_file", args }] })
         : success({ role: "assistant", content: last.role === "tool" ? String(last.result.code) : "unexpected" })
-    } }
+    } }, { budget: { window: 16000, reserve: 100, count: () => 100 } })
   })
   const first = run("first", { path, text: "approved" })
   const waiting = value(await first.run("write"))

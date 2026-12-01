@@ -5,6 +5,7 @@ import {
   AgentRuntime, MemorySessions, MemoryStorage, StorageWorkspaceFiles, ToolRegistry, registerFileTools, registerMcpTools, success,
   type Grant, type LLMAdapter, type ToolSearchPage
 } from "../src/index.js"
+import { currentTestModel } from "./fixtures/binding.js"
 
 const input = z.object({})
 const handler = async () => success(null)
@@ -97,8 +98,8 @@ test("model-driven category discovery paginates only authorized matches and keep
   const scope = registry.scope(grants)
   assert.deepEqual(scope.list("file").map(item => item.name).sort(), ["alpha", "beta"])
   const runtime = new AgentRuntime({ sessionId: "categories", systemPrompt: "Smith",
-    sessions: new MemorySessions(), tools: scope, model,
-    allowAskUser: false, maxModelRequests: 4, budget: { window: 4096, reserve: 50, count: () => 100 } })
+    sessions: new MemorySessions(), tools: scope, ...currentTestModel(model, { budget: { window: 4096, reserve: 50, count: () => 100 } }),
+    allowAskUser: false, maxModelRequests: 4 })
   const catalog = runtime.listTools()
   assert.deepEqual(catalog.filter(item => item.category === "file").map(item => item.name).sort(), ["alpha", "beta"])
   assert.deepEqual(runtime.listTools("file"), catalog.filter(item => item.category === "file"))
@@ -118,7 +119,7 @@ test("old custom scopes cannot expose unrelated results on a category-filtered s
         search() { assert.fail("category search used unfiltered legacy search") },
         searchPage: paged ? () => success({ items: [file, legacy], hasMore: false }) : undefined
       },
-      model: { async generate({ messages }) {
+      ...currentTestModel({ async generate({ messages }) {
         const last = messages.at(-1)
         if (last?.role === "user") return success({ role: "assistant", content: "", calls: [
           { name: "search_tools", id: "filtered", args: { query: "result", category: "file" } }
@@ -127,7 +128,7 @@ test("old custom scopes cannot expose unrelated results on a category-filtered s
         assert.equal(last.result.data, null)
         assert.doesNotMatch(last.result.msg, /Legacy result|unfiltered legacy search/)
         return success({ role: "assistant", content: "done" })
-      } }, maxModelRequests: 2, budget: { window: 4096, reserve: 50, count: () => 100 }
+      } }, { budget: { window: 4096, reserve: 50, count: () => 100 } }), maxModelRequests: 2
     })
     assert.deepEqual(runtime.listTools("file").map(item => item.name), ["matching"])
     assert.equal(runtime.listTools("other")[0]?.name, "legacy")

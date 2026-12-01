@@ -1,7 +1,7 @@
 import { isMainThread, MessageChannel, type MessagePort, Worker, workerData } from "node:worker_threads"
 import { bindWorkerAgent, WorkerAgentClient } from "../src/host/worker.js"
 import { failure, success } from "../src/core/result.js"
-import type { AgentStandardEvent } from "../src/core/events.js"
+import type { AgentEvent, AgentStandardEvent } from "../src/core/events.js"
 import type { ModelBinding } from "../src/model/adapter.js"
 import { Smith } from "../src/smith.js"
 
@@ -57,7 +57,7 @@ if (!isMainThread) {
     check(healthy.ok && healthy.data.status === "done" && healthy.data.text === done.text, "损坏回复影响了后续命令")
   } finally { client.close(); port.close(); peer.close() }
 
-  function start(onEvent?: (event: AgentStandardEvent) => void) {
+  function start(onEvent?: (event: AgentEvent, standard: AgentStandardEvent) => void) {
     const { port1, port2 } = new MessageChannel()
     const worker = new Worker(new URL(import.meta.url), { workerData: { port: port2 }, transferList: [port2] })
     const client = new WorkerAgentClient(port1, onEvent)
@@ -67,7 +67,10 @@ if (!isMainThread) {
   let began!: () => void
   let started = new Promise<void>(resolve => { began = resolve })
   const observed: AgentStandardEvent[] = []
-  const first = start(e => { observed.push(e); if (e.phase === "model_delta" && e.content === "started") began() })
+  const first = start((_event, standard) => {
+    observed.push(standard)
+    if (standard.phase === "model_delta" && standard.content === "started") began()
+  })
   const second = start(async () => { throw new Error("observer failed") })
   try {
     const invalid = new Promise<boolean>(resolve => {

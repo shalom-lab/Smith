@@ -3,6 +3,7 @@ import test from "node:test"
 import { z } from "zod"
 import { AgentRuntime, MemorySessions, ToolRegistry, failure, success,
   type LLMAdapter, type OperationOutcome, type Result, type ToolPreview } from "../src/index.js"
+import { currentTestModel } from "./fixtures/binding.js"
 
 const signal = new AbortController().signal
 const emptyArgs = z.object({})
@@ -120,9 +121,9 @@ test("a malformed plugin result is persisted and returned to the model as a reco
     expectContractError(latest.result, "edit")
     return success({ role: "assistant", content: "The tool returned an invalid result." })
   } }
-  const runtime = new AgentRuntime({ sessions, sessionId: "plugin-test", systemPrompt: "Assist", model,
-    tools: registry.scope(new Map([["edit", "resident"]])), budget: { window: 20000, reserve: 10,
-      count: request => JSON.stringify(request).length }, maxModelRequests: 2 })
+  const runtime = new AgentRuntime({ sessions, sessionId: "plugin-test", systemPrompt: "Assist",
+    ...currentTestModel(model, { budget: { window: 20000, reserve: 10, count: request => JSON.stringify(request).length } }),
+    tools: registry.scope(new Map([["edit", "resident"]])), maxModelRequests: 2 })
   assert.equal((await runtime.run("edit")).data?.status, "done")
   const state = (await sessions.load("plugin-test")).data
   const records = state?.history.filter(row => row.role === "tool" && row.callId === "call-1")

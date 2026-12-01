@@ -1,6 +1,7 @@
 import { buildContext } from "../src/model/context.js"
 import type { Message, ModelBinding, ToolSpec } from "../src/model/adapter.js"
 import { success } from "../src/core/result.js"
+import { budgetBinding } from "./fixtures/binding.js"
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
@@ -37,7 +38,7 @@ assert(textOnly.ok && textOnly.data.tools.length === 0, "纯聊天模型应隐�
 assert(textOnly.data.messages.every(m => m.role !== "tool" && !(m.role === "assistant" && m.calls)),
   "纯聊天模型不应收到工具协议字段")
 assert(JSON.stringify(textOnly.data.messages).includes("A 文件") && history[5].role === "tool", "切换后保留工具数据和正式历史")
-assert(!buildContext("system", history, tools, { ...model.budget, count: () => -1 }).ok, "非法 token 计数应可诊断")
+assert(!buildContext("system", history, tools, budgetBinding({ ...model.budget, count: () => -1 })).ok, "非法 token 计数应可诊断")
 const followup: Message = { role: "user", content: "只读取", steer: true }
 const withSteering = buildContext("system", [...history, followup], tools, { ...model, budget: { ...model.budget, window: 8 } })
 assert(withSteering.ok && withSteering.data.messages.includes(history[0]) &&

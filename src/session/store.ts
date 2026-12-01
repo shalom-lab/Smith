@@ -15,16 +15,8 @@ export interface PendingApproval {
   preview: string
   preconditionToken: string
 }
-export interface Session {
-  contextUsage?: ContextUsageSnapshot
-  taskId?: string
-  toolScope?: ToolScope
-  expectedModel?: InputRoute
-  consumedInputIds?: string[]
-  operationId?: string
-  pendingOperations?: { operationId: string; call: ToolCall; historyIndex: number;
-    executionId?: string; toolScope?: ToolScope; retryCallId?: string; retryOperationId?: string }[]
-  origin?: EventOrigin
+/** Prompt and durable conversation metadata (storage identity). */
+export interface SessionIdentity {
   prompt: string
   history: Message[]
   /** Number of earlier messages omitted from a loadRecent view. */
@@ -32,21 +24,43 @@ export interface Session {
   /** Assigned lazily for snapshots created before the history manager was installed. */
   messageIds?: string[]
   updatedAt?: number
+  origin?: EventOrigin
+  contextUsage?: ContextUsageSnapshot
+  expectedModel?: InputRoute
+  toolScope?: ToolScope
+  consumedInputIds?: string[]
+}
+
+/** In-progress tool loop fields for an active task. */
+export interface SessionExecution {
+  taskId?: string
+  operationId?: string
+  pendingOperations?: { operationId: string; call: ToolCall; historyIndex: number;
+    executionId?: string; toolScope?: ToolScope; retryCallId?: string; retryOperationId?: string }[]
   expanded: string[]
-  pending: Pending | null
-  approval?: PendingApproval | null
-  denied?: string[]
   /** A dispatched call whose outcome has not yet been committed. */
   inFlight?: ToolCall | null
   remaining: ToolCall[]
   rounds: number
   active: boolean
 }
+
+/** Host-facing waits: ask_user and tool approval. */
+export interface SessionPending {
+  pending: Pending | null
+  approval?: PendingApproval | null
+  denied?: string[]
+}
+
+/** Persisted session snapshot: identity + execution + pending views composed. */
+export interface Session extends SessionIdentity, SessionExecution, SessionPending {}
+
 export interface HistoryPage {
   history: Session["history"]
   messageIds: string[]
   historyOffset: number
 }
+
 export interface SessionStore {
   readonly inbox?: Pick<SessionInbox, "read" | "append" | "acknowledge" | "finish" | "interrupt" | "removeSession">
     & Partial<Pick<SessionInbox, "appendRouted" | "defer">>
@@ -64,8 +78,20 @@ export interface SessionStore {
   saveRecent?(id: string, state: Session): Promise<Result<void>>
   archivedCallIds?(state: Session): readonly string[]
 }
+
+/** Stores that support incremental history windows for long conversations. */
+export interface PagedSessionStore extends SessionStore {
+  loadRecent(id: string, origin?: EventOrigin): Promise<Result<Session | null>>
+  saveRecent(id: string, state: Session): Promise<Result<void>>
+  prependHistory(id: string, state: Session, pages?: number): Promise<Result<void>>
+  archivedCallIds(state: Session): readonly string[]
+}
+
+export function isPagedSessionStore(store: SessionStore): store is PagedSessionStore {
+  return !!(store.loadRecent && store.saveRecent && store.prependHistory && store.archivedCallIds)
+}
 const localAccess = new MemoryOwnership()
-export class StoredSessions implements SessionStore {
+export class StoredSessions implements PagedSessionStore {
   readonly inbox: SessionInbox
   private readonly pages: SessionHistoryPages
   private readonly incremental = new WeakSet<Session>()

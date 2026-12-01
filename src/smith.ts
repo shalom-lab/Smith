@@ -1,7 +1,8 @@
 import { EventBus } from "./core/events.js"
 import type { ModelBinding } from "./model/adapter.js"
-import { AgentRuntime, type ExpectedModel, type RuntimeOptions } from "./runtime/agent.js"
+import { AgentRuntime, type RuntimeOptions } from "./runtime/agent.js"
 import { MemorySessions, type SessionStore } from "./session/store.js"
+import type { InputRoute } from "./session/inbox.js"
 import { ToolRegistry, type ToolGrants } from "./tools/registry.js"
 import { attachLogger, type Logger } from "./logging/logger.js"
 import { failure, success, type Result } from "./core/result.js"
@@ -30,7 +31,7 @@ export interface SmithSessionOptions {
   /** Open a previously created session. A deleted snapshot cannot be recreated by this handle. */
   requireExisting?: boolean
   /** The provider and model shown by the host when the user authorized this action. */
-  expectedModel?: ExpectedModel
+  expectedModel?: InputRoute
   grants?: ToolGrants
   allowNetwork?: boolean
   allowDelete?: boolean

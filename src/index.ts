@@ -1,3 +1,7 @@
+// Public surface stays complete for compatibility. Prefer the grouped imports below
+// (and package.json subpath exports) when writing new hosts.
+//
+// Core — stable harness API
 export * from "./core/result.js"
 export * from "./core/events.js"
 export * from "./model/adapter.js"
@@ -15,13 +19,19 @@ export { smithToolCategories, toolCategorySchema, type ToolCategory } from "./to
 export { createToolGrants, type ToolGrantRules } from "./tools/category-grants.js"
 export * from "./tools/questions.js"
 export * from "./runtime/agent.js"
+export type { Outcome } from "./runtime/types.js"
 export * from "./smith.js"
+export * from "./session/manager.js"
+export * from "./session/inbox.js"
+export { SessionHistoryReader, type HistorySearch, type MessageRead, type HistoryMatch,
+  type HistorySearchPage, type MessageExcerpt } from "./session/history-reader.js"
+export { SessionNotes, type SessionNoteInput, type SessionNoteSummary, type SessionNote, type SessionNotePage } from "./session/notes.js"
+
+// Adapters — platform / provider drivers (also available via subpath exports)
 export * from "./model/openai-compatible.js"
 export * from "./model/openai-protocol.js"
 export * from "./model/openai-responses.js"
 export * from "./model/test-model.js"
-export * from "./config/index.js"
-export * from "./logging/logger.js"
 export * from "./storage/indexeddb.js"
 export * from "./storage/sqlite.js"
 export * from "./storage/host.js"
@@ -30,15 +40,14 @@ export * from "./workspace/projects.js"
 export { StorageWorkspaceFiles } from "./workspace/storage.js"
 export { BrowserDirectoryWorkspaceFiles } from "./workspace/browser-directory.js"
 export { TauriWorkspaceFiles, type TauriWorkspaceFS } from "./workspace/tauri.js"
+
+// Host helpers — optional product wiring (slash commands, workers, config, orchestration)
+export * from "./config/index.js"
+export * from "./logging/logger.js"
 export { registerFileTools, registerProjectFileTools } from "./tools/workspace.js"
-export * from "./session/manager.js"
-export * from "./session/inbox.js"
 export * from "./tools/mcp.js"
 export * from "./tools/mcp-host.js"
 export * from "./tools/plan.js"
-export { SessionHistoryReader, type HistorySearch, type MessageRead, type HistoryMatch,
-  type HistorySearchPage, type MessageExcerpt } from "./session/history-reader.js"
-export { SessionNotes, type SessionNoteInput, type SessionNoteSummary, type SessionNote, type SessionNotePage } from "./session/notes.js"
 export { registerHistoryTools } from "./tools/history.js"
 export { registerNoteTools } from "./tools/notes.js"
 export { registerStatusTool, registerDiagnosticsTool, registerModelCatalogTool } from "./tools/host-services.js"

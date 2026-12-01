@@ -1,6 +1,7 @@
 import { z } from "zod"
 import { AgentRuntime, BrowserSessions, EventBus, MemoryOwnership, MemoryStorage, StoredSessions, ToolRegistry, success,
   type AgentEvent, type AgentStandardEvent, type LLMAdapter, type RuntimeOptions } from "../src/index.js"
+import { currentTestModel } from "./fixtures/binding.js"
 
 function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
@@ -44,9 +45,11 @@ const model: LLMAdapter = {
     return success({ role: "assistant", content: "完成" })
   }
 }
-const options: RuntimeOptions = { model, tools, sessions: new BrowserSessions(storage, bus, owner), events: bus, sessionId: "one",
-  systemPrompt: "电价助手", budget: { window: 50000, reserve: 100, count: r => JSON.stringify(r).length },
-  maxModelRequests: 8 }
+const options: RuntimeOptions = {
+  ...currentTestModel(model, { budget: { window: 50000, reserve: 100, count: r => JSON.stringify(r).length } }),
+  tools, sessions: new BrowserSessions(storage, bus, owner), events: bus, sessionId: "one",
+  systemPrompt: "电价助手", maxModelRequests: 8
+}
 const first = await new AgentRuntime(options).run("查电价")
 check(first.ok && first.data.status === "waiting_user_reply", "应等待回答")
 const restored = new AgentRuntime({ ...options, sessions: new BrowserSessions(storage, bus, owner) })
@@ -92,7 +95,9 @@ const cancelable: LLMAdapter = { async generate(_, signal) {
   return success({ role: "assistant", content: "完成" })
 } }
 const runtime = new AgentRuntime({ ...options, sessions: new StoredSessions(new MemoryStorage(), bus),
-  sessionId: "two", model: cancelable })
+  sessionId: "two", ...currentTestModel(cancelable, {
+    budget: { window: 50000, reserve: 100, count: r => JSON.stringify(r).length }
+  }) })
 const running = runtime.run("长任务")
 await generating
 runtime.stop()

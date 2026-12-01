@@ -15,7 +15,9 @@ npm run smith
 
 未配置模型时，CLI 会运行离线演示，无需 API 密钥。在 `你 >` 后输入 `Smith`，选 `1` 统计字符数。Smith 会展示结果 `5` 并询问是否写入笔记。输入 `y`，它就会把结果记下来。
 
-CLI 支持连续对话，也可以用 `npm run smith -- "你好，Smith"` 带入第一条消息。输入 `/exit` 退出。示例的会话和笔记都存在内存中，只在本次运行期间保留。
+`npm run smith` 启动的是 **参考宿主（CLI）**，源码在 `examples/`，不是内核本身。它演示如何装配模型、存储、斜杠命令与工具；产品宿主应对照其装配方式自行接入，而不是把 `examples` 当成库的一部分。
+
+CLI 支持连续对话，也可以用 `npm run smith -- "你好，Smith"` 带入第一条消息。输入 `/exit` 退出。示例的会话和笔记都存在内存中，只在本次运行期间保留。离线演示工具 `append_note` 与内核 `save_note` 共用同一笔记本：前者只服务演示审批路径，正式宿主请注册内核笔记工具。
 
 输入 `/tools` 查看当前会话可用的工具及来源，`/help` 查看命令。接入支持工具调用的模型后，可以试试「把刚才商定的接口约束存成笔记」或「找出这段对话里第一次提到存储驱动的原话」。写笔记时 CLI 会先展示审批预览。[内核工具与数据范围](ARCHITECTURE.md#工具如何暴露校验与审批)
 
@@ -39,7 +41,7 @@ CLI 可把两类提示词存为预设，重启后继续使用。
 
 ## 接入大模型
 
-下面是项目根目录 `.env` 的 OpenAI 配置示例。在 `SMITH_API_KEY` 中填入自己的密钥。
+复制 `.env.example` 为 `.env`，在 `SMITH_API_KEY` 中填入自己的密钥。
 
 ```dotenv
 SMITH_MODEL_MODE=openai-compatible
@@ -53,6 +55,15 @@ SMITH_API_KEY=
 ## 开发
 
 `npm run build` 编译 TypeScript，`npm test` 编译并运行测试。
+
+推荐按边界引入模块（根导出仍可用，便于兼容旧代码）：
+
+```ts
+import { Smith, AgentRuntime, EventBus } from "smith-agent-harness"
+import { createOpenAIAdapter } from "smith-agent-harness/adapters/openai"
+import { openHostStorage } from "smith-agent-harness/adapters/storage"
+import { NodeWorkspaceFiles } from "smith-agent-harness/workspace/node"
+```
 
 - **接入应用**　运行第一个 Agent，了解模型、存储和工具权限分别在哪里配置。[创建与运行 Agent](docs/创建与运行Agent.md) · [宿主装配示例](ARCHITECTURE.md#宿主如何组装-smith)
 - **扩展内核**　查阅模型适配器、存储驱动和工具的接口签名。[TypeScript 接口约定](docs/单Agent-TypeScript接口约定.md)
