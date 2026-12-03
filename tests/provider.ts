@@ -179,3 +179,23 @@ test("cancel releases a stalled JSON response body before it completes", { timeo
   assert.match((await pending).msg, /取消/)
   assert.equal(discarded, true)
 })
+
+test("chat tool context replays reasoning only to the originating model and connection", async () => {
+  let sent: { messages: { reasoning_content?: string; tool_call_id?: string }[] }
+  const adapter = new OpenAICompatibleAdapter({ ...options, stream: false, async fetch(_, init) {
+    sent = JSON.parse(String(init?.body))
+    return Response.json({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", content: null,
+      reasoning_content: "private state", tool_calls: [{ id: "t", type: "function", function: { name: "read", arguments: "{}" } }] } }] })
+  } })
+  const reply = await adapter.generate(request, signal)
+  check(reply.ok && reply.data.content === "" && reply.data.continuation, "Private reasoning lost or displayed")
+  const messages = [reply.data, { role: "tool" as const, callId: "t", result: success("ok") }]
+  await adapter.generate({ ...request, messages }, signal)
+  check(sent!.messages[0].reasoning_content === "private state" && sent!.messages[1].tool_call_id === "t", "Broken tool continuation")
+  for (const model of [{ ...request.model!, providerId: "other" }, { ...request.model!, modelName: "other" }]) {
+    await adapter.generate({ ...request, model, messages }, signal)
+    check(!("reasoning_content" in sent!.messages[0]), "Private state crossed a route boundary")
+  }
+  await adapter.generate({ ...request, messages, tools: [] }, signal)
+  check(!("reasoning_content" in sent!.messages[0]), "Text-only request included private reasoning")
+})

@@ -18,8 +18,10 @@ const endpoint = name.refine(value => {
 })
 const provider = z.strictObject({
   id: name, name, baseUrl: endpoint, models: modelIds.nonempty(), textOnlyModels: modelIds.optional(),
+  modelProtocols: z.record(name, z.enum(OPENAI_PROTOCOLS)).optional(),
   protocol: z.enum(OPENAI_PROTOCOLS).optional(), timeoutMs: z.number().int().positive().optional(), credentialRef: name.optional()
 }).refine(item => item.textOnlyModels?.every(id => item.models.includes(id)) ?? true)
+  .refine(item => Object.keys(item.modelProtocols ?? {}).every(id => item.models.includes(id)))
 const selection = z.object({ providerId: name, modelName: name })
 const catalogSchema = z.object({
   providers: z.array(provider), selection: selection.nullable(),
@@ -51,6 +53,7 @@ function validated(config: ProviderInput): Result<z.output<typeof provider>> {
   const parsed = provider.safeParse(config)
   if (!parsed.success) return failure("Provider 配置无效")
   const item = parsed.data
+  if (!Object.keys(item.modelProtocols ?? {}).length) delete item.modelProtocols
   if (item.protocol === undefined) delete item.protocol
   if (item.textOnlyModels === undefined) delete item.textOnlyModels
   if (item.timeoutMs === undefined) delete item.timeoutMs

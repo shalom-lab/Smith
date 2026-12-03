@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { failure, success, type Result } from "../core/result.js"
-import type { LLMAdapter, Message, ModelRequest, Reply, ToolCall } from "./adapter.js"
+import type { LLMAdapter, Message, ModelConfig, ModelRequest, Reply, ToolCall } from "./adapter.js"
 import { OpenAITransport, ModelResponseError, isEventStream, readJson, readSseData } from "./openai-transport.js"
 export type { OpenAICompatibleOptions } from "./openai-transport.js"
 
@@ -10,24 +10,27 @@ const callPart = z.object({
   function: z.object({ name: z.string().optional(), arguments: z.string().optional() }).optional()
 })
 const message = z.object({
-  role: z.literal("assistant").optional(), content: textField, refusal: textField, tool_calls: z.array(callPart).optional()
+  role: z.literal("assistant").optional(), content: textField, reasoning_content: textField, refusal: textField, tool_calls: z.array(callPart).optional()
 })
 const choices = z.object({ choices: z.array(z.object({
   index: z.literal(0).optional(), message: message.optional(), delta: message.optional(), finish_reason: textField
 })).max(1) })
 
-function wireMessage(msg: Message) {
+function wireMessage(msg: Message, scope: string | undefined) {
   if (msg.role === "tool") return { role: msg.role, tool_call_id: msg.callId, content: JSON.stringify(msg.result) }
+  const reasoning = msg.role === "assistant" && msg.continuation && msg.continuation.scope === scope &&
+    typeof msg.continuation.data === "string" ? { reasoning_content: msg.continuation.data } : {}
   if (msg.role === "assistant" && msg.calls?.length) {
-    return { role: msg.role, content: msg.content || null, tool_calls: msg.calls.map(call => ({
+    return { role: msg.role, content: msg.content || null, ...reasoning, tool_calls: msg.calls.map(call => ({
       id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) }
     })) }
   }
-  return { role: msg.role, content: msg.content }
+  return { role: msg.role, content: msg.content, ...reasoning }
 }
 
 class Completion {
   private content = ""
+  private reasoning?: string
   private reason?: string
   private readonly calls = new Map<number, { id: string; name: string; args: string }>()
 
@@ -39,6 +42,7 @@ class Completion {
     const part = stream ? choice?.delta : choice?.message
     if (!choice || !part || this.reason || (!stream && part.role !== "assistant")) throw new ModelResponseError("模型响应缺少有效消息")
     const text = (part.content ?? "") + (part.refusal ?? "")
+    if (part.reasoning_content != null) this.reasoning = (this.reasoning ?? "") + part.reasoning_content
     this.content += text
     if (text) onText?.(text)
     for (const [position, fragment] of (part.tool_calls ?? []).entries()) {
@@ -53,7 +57,7 @@ class Completion {
     if (choice.finish_reason != null) this.reason = choice.finish_reason
   }
 
-  finish(): Result<Reply> {
+  finish(scope?: string): Result<Reply> {
     const reply: Reply = { role: "assistant", content: this.content, stopReason: "complete" }
     if (this.reason === "length") return success({ ...reply, stopReason: "length" })
     if (this.reason !== "stop" && this.reason !== "tool_calls") return failure("模型回复未正常结束")
@@ -73,16 +77,23 @@ class Completion {
       }
       reply.calls = calls
     }
+    if (scope && this.reasoning !== undefined) reply.continuation = { scope, data: this.reasoning }
     return success(reply)
   }
 }
 
 export class OpenAICompatibleAdapter extends OpenAITransport implements LLMAdapter {
+  continuationScope(model?: ModelConfig) {
+    return JSON.stringify(["chat-completions", this.options.baseUrl.replace(/\/+$/, ""),
+      model?.providerId ?? "", model?.modelName ?? this.options.modelName ?? ""])
+  }
+
   async generate(request: ModelRequest, signal: AbortSignal, onTextDelta?: (text: string) => void): Promise<Result<Reply>> {
     if (signal.aborted) return failure("模型请求已取消")
     const model = request?.model?.modelName ?? this.options.modelName
     if (typeof model !== "string" || !model.trim()) return failure("缺少模型名称")
     const stream = this.options.stream ?? Boolean(onTextDelta)
+    const scope = request.tools.length ? this.continuationScope(request.model) : undefined
     return this.request("/chat/completions", signal, async (response, active) => {
       const output = new Completion()
       if (isEventStream(response, stream)) {
@@ -93,11 +104,11 @@ export class OpenAICompatibleAdapter extends OpenAITransport implements LLMAdapt
       } else {
         output.append(await readJson(response, active), false, onTextDelta)
       }
-      return output.finish()
+      return output.finish(scope)
     }, () => JSON.stringify({
-      model, stream, messages: request.messages.map(wireMessage),
+      model, stream, messages: request.messages.map(msg => wireMessage(msg, scope)),
       temperature: request.model?.temperature, top_p: request.model?.topP,
-      [this.options.maxTokensField ?? "max_completion_tokens"]: request.model?.maxTokens,
+      [this.options.maxTokensField ?? (new URL(this.options.baseUrl).origin === "https://api.deepseek.com" ? "max_tokens" : "max_completion_tokens")]: request.model?.maxTokens,
       tools: request.tools.length ? request.tools.map(tool => ({
         type: "function", function: { name: tool.name, description: tool.description, parameters: tool.inputSchema }
       })) : undefined

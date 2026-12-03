@@ -608,7 +608,7 @@ export class AgentRuntime {
       const continuation = reply.data.continuation
       state.history.push({ role: "assistant", content, ...(calls.length && { calls }),
         ...(truncated && { stopReason: "length" as const }),
-        ...(calls.length && continuation && continuation.scope === scope && { continuation }) })
+        ...(!truncated && continuation && continuation.scope === scope && { continuation }) })
       if (calls.length) {
         state.remaining = [...calls]
         continue
