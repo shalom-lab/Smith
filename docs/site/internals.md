@@ -1,8 +1,12 @@
 # 内部协作接口
 
+> **通俗解释**：这里讲 Smith 内部模块怎样传递任务和结果，适合想改内核的人顺着调用关系读代码。
+
 维护者可以按下面的调用路径定位代码。表内的模块路径相对于 `src/`。这些内部函数由运行时连接，宿主可通过[公开入口](./interfaces)获得相应能力。
 
 ## 消息进入执行循环
+
+> **通俗解释**：新消息、回答问题和批准操作最后都会交给同一个任务执行流程处理。
 
 | 调用方 → 被调用方 | 传入与返回 | 状态归属 |
 | --- | --- | --- |
@@ -14,6 +18,8 @@
 [运行循环](https://github.com/shalom-lab/Smith/blob/83b3636/src/runtime/agent.ts) · [快照读写](https://github.com/shalom-lab/Smith/blob/83b3636/src/runtime/session-io.ts)
 
 ## 工具执行前后
+
+> **通俗解释**：调用外部工具前后要记录进度，这样遇到取消或程序退出时，回来才能判断做到哪一步。
 
 `RuntimeServices` 为审批、提问和收件箱模块提供 `sessionId`、`sessions`、`tools`、事件出口，以及可选的委派和交互能力。`origin` 关联本次链路，`startedTask` 约束操作所对应的活动任务。`wakeAfterOwner()` 通知控制器在现有执行者释放后继续处理输入。
 

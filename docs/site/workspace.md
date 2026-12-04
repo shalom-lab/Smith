@@ -1,8 +1,12 @@
 # 项目与工作区
 
+> **通俗解释**：工作区就是 Agent 能读取和修改的文件范围，项目则能把多个目录按权限组合起来。
+
 项目记录可共享的目录和访问策略。每段对话保留自己的会话历史；多个会话可以通过同一个项目读写共同的文件。宿主负责把目录身份解析为实际文件系统。
 
 ## 文件驱动要实现什么
+
+> **通俗解释**：内核只要求文件驱动能读、写和可选地列目录。真实数据放在浏览器、电脑目录还是其他地方，由宿主决定。
 
 ```ts
 interface WorkspaceDirectoryListing {
@@ -23,6 +27,8 @@ interface WorkspaceFiles extends Partial<WorkspaceDirectoryListing> {
 [文件契约](https://github.com/shalom-lab/Smith/blob/83b3636/src/workspace/files.ts) · [浏览器目录测试](https://github.com/shalom-lab/Smith/blob/83b3636/tests/workspace-browser-directory.test.ts)
 
 ## 项目如何约束目录
+
+> **通俗解释**：项目规则告诉 Agent 哪个目录能读、哪个能写。换了或收回权限后，正在执行的任务也要重新核对。
 
 `ProjectManager` 管理目录成员关系。一个 `ProjectRoot` 包含根 ID、实际 `workspaceId`、展示名称和 `mode`。主目录可读写，附加目录可以只读。一次任务开始时采集 `ProjectAccessSnapshot { id, version }`。任务执行期间新增的授权不会自动扩大它的范围，已经撤销的写权限应在执行时生效。
 

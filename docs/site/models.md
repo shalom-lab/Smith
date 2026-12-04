@@ -1,12 +1,18 @@
 # 模型与上下文
 
+> **通俗解释**：Smith 把统一格式的对话交给模型适配器，由它转换成具体服务能听懂的请求，再把答案翻译回来。
+
 运行时处理统一的消息结构，宿主选择供应商和模型，协议适配器处理 HTTP 请求与回复。新增供应商时，从模型绑定和下面的生成接口开始。
 
 ## 从会话选到模型
 
+> **通俗解释**：同一段对话可能选了不同服务和模型。这一步确定本次请求实际发给谁。
+
 `ModelBinding` 将 `model`（提供方和模型名）、`adapter`、`supportsTools` 和 `budget` 绑定在一起。`routeKey` 可区分相同模型名指向的不同连接，内容应排除密钥。`ModelCatalogAdapter.listModels(signal)` 是独立的可选能力，适合宿主的模型选择器。
 
 ## 请求构建与预算
+
+> **通俗解释**：模型一次能看到的内容有限。Smith 会挑选放进请求的历史和工具，避免上下文超出模型容量。
 
 ```ts
 type ContextBuilder = (
@@ -19,6 +25,8 @@ type ContextBuilder = (
 
 ## 生成契约与协议路由
 
+> **通俗解释**：适配器是翻译员，负责把 Smith 的请求翻译成模型接口格式，并把回复转回 Smith 的格式。
+
 ```ts
 interface LLMAdapter {
   generate(request: ModelRequest, signal: AbortSignal,
@@ -28,6 +36,8 @@ interface LLMAdapter {
 ```
 
 ### 同一次工具调用怎样发给两种协议
+
+> **通俗解释**：模型交代工具要做什么，工具做完还要把结果交回同一个调用。不同接口写法不同，但必须认得出是同一件事。
 
 假设模型提出 `rename_draft`，调用 ID 是 `rename-1`。工具执行完毕后，下一次生成必须同时看到原调用与对应结果。下表列出 Smith 两个适配器使用的实际字段。
 
