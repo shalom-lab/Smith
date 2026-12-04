@@ -168,17 +168,12 @@ test("concurrent hosts serialize attachment and wait for an authorized file oper
   assert.equal((await nextWrite).code, 403)
 })
 
-test("old directory entries preserve a stable direct workspace link across reads and edits", async () => {
+test("directory rejects records without explicit workspace membership", async () => {
   const store = new MemoryStorage()
   value(await store.set("smith:session-directory", [{ id: "old", createdAt: 1, updatedAt: 1, title: "旧会话",
     workspaceId: "opfs-old", privateWorkspace: true }]))
   const directory = new StoredSessionDirectory(store)
-  const original = value(await directory.read())[0]
-  assert.equal(original.workspaces[0].workspaceId, "opfs-old")
-  value(await directory.edit(rows => { rows[0].title = "新名称"; return success(undefined) }))
-  const saved = value(await directory.read())[0]
-  assert.deepEqual(saved.workspaces, original.workspaces)
-  assert.equal("privateWorkspace" in saved || "workspaceId" in saved, false)
+  assert.equal((await directory.read()).ok, false)
 })
 
 test("a task snapshots roots before generation and cannot regain write permission by refreshing an approval", async () => {

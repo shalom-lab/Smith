@@ -18,17 +18,19 @@ export class IndexedDBStorage implements IStorage {
     try {
       const factory = options.factory ?? globalThis.indexedDB
       if (!factory) return failure("当前宿主不支持 IndexedDB")
-      const request = factory.open(options.name ?? "smith", 1)
+      const request = factory.open(options.name ?? "smith", options.version ?? 1)
       return await new Promise<Result<IndexedDBStorage>>(resolve => {
         let blocked = false
         request.onblocked = () => {
           blocked = true
           resolve(failure("IndexedDB 升级被其他连接阻塞"))
         }
-        request.onupgradeneeded = () => {
+        request.onupgradeneeded = event => {
           if (blocked) { request.transaction?.abort(); return }
           const db = request.result
-          if (!db.objectStoreNames.contains(objectStore)) db.createObjectStore(objectStore)
+          const records = db.objectStoreNames.contains(objectStore)
+            ? request.transaction!.objectStore(objectStore) : db.createObjectStore(objectStore)
+          options.upgrade?.(records, event.oldVersion)
         }
         request.onerror = () => resolve(failure(describe(request.error)))
         request.onsuccess = () => {

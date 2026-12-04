@@ -39,6 +39,9 @@ export interface SQLiteDatabase {
 export interface IndexedDBOptions {
   name?: string
   factory?: IDBFactory
+  /** 数据库升级时，在同一事务中按宿主规则处理已有记录。 */
+  version?: number
+  upgrade?: (records: IDBObjectStore, oldVersion: number) => void
 }
 
 /** 宿主选好的存储组合。config 存配置，records 存记录，close 用于释放资源。 */

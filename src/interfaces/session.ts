@@ -18,7 +18,7 @@ export const sessionMetaSchema = z.object({
   /** 只保存会话直接关联的目录。项目目录按 projectId 读取。 */
   workspaces: z.array(workspaceMountSchema).refine(mounts =>
     new Set(mounts.map(m => m.id)).size === mounts.length &&
-    new Set(mounts.map(m => m.workspaceId)).size === mounts.length).default([])
+    new Set(mounts.map(m => m.workspaceId)).size === mounts.length)
 })
 
 /** 显示在会话列表里的资料，例如标题、模型和所属项目。读取列表时无需加载整段历史。 */

@@ -67,8 +67,8 @@ test("the sidebar loads only metadata, isolates broken snapshots, and recovers a
 test("existing IndexedDB directories backfill activity once and remove the index together with the head", async () => {
   const factory = new IDBFactory()
   const db = value(await IndexedDBStorage.open({ factory, name: "directory" }))
-  const rows = [{ id: "old", title: "Old", createdAt: 1, updatedAt: 2 },
-    { id: "bad", title: "Unreadable", createdAt: 1, updatedAt: 1 }]
+  const rows = [{ id: "old", title: "Old", workspaces: [], createdAt: 1, updatedAt: 2 },
+    { id: "bad", title: "Unreadable", workspaces: [], createdAt: 1, updatedAt: 1 }]
   try {
     value(await db.set("smith:session-directory", rows))
     value(await db.set("smith:session:old", {

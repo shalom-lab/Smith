@@ -19,18 +19,9 @@ export function isPagedSessionStore(store: SessionStore): store is PagedSessionS
     typeof store.prependHistory === "function" && typeof store.archivedCallIds === "function"
 }
 const localAccess = new MemoryOwnership()
-// Older directories stored one direct link. Derive its ID so repeated reads agree before the next write.
-const directoryEntry = z.preprocess(row => {
-  if (row && typeof row === "object" && !("workspaces" in row) && !("projectId" in row) &&
-      "workspaceId" in row && "id" in row && typeof row.workspaceId === "string") {
-    return { ...row, workspaces: [{ id: "session-" + row.id, workspaceId: row.workspaceId,
-      label: row.workspaceId, mode: "read-write" }] }
-  }
-  return row
-}, sessionMetaSchema)
 export class StoredSessionDirectory extends Catalog<SessionMeta[]> implements SessionDirectoryStore {
   constructor(storage: IStorage, ownership?: SessionOwnership) {
-    super(storage, "smith:session-directory", z.array(directoryEntry), () => [], ownership)
+    super(storage, "smith:session-directory", z.array(sessionMetaSchema), () => [], ownership)
   }
 }
 
