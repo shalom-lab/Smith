@@ -43,7 +43,7 @@ export function createSmith(
 }
 ```
 
-**`examples/` 是参考宿主，不是内核。** `npm run smith` 跑的 CLI 演示如何组装 Smith；产品代码应复制其装配思路，而不是依赖 `examples` 目录。当前 CLI 由 `ChatSessionManager` 新建会话 ID，`MemorySessions` 保存对话，`SessionNotes` 和 `PlanStore` 使用进程内的 `MemoryStorage`，SQLite 保存跨进程复用的提示词预设。CLI 订阅当前会话的 `tool_progress` 并显示进度。离线演示的 `append_note` 只服务统计审批路径；正式宿主请用内核 `registerNoteTools` 的 `save_note` / `list_notes` / `read_note`。两者可共用同一 `SessionNotes` 实例，但不要再增加第三套笔记工具。诊断日志与多模型目录由需要它们的宿主装配。[CLI 宿主](examples/smith.ts) · [CLI 工具](examples/cli-tools.ts) · [预设存储](examples/cli-presets.ts)
+**`examples/` 是参考宿主，不是内核。** `npm run smith` 跑的 CLI 演示如何组装 Smith；产品代码应复制其装配思路，而不是依赖 `examples` 目录。当前 CLI 由 `SessionManager` 新建会话 ID，`MemorySessions` 保存对话，`SessionNotes` 和 `PlanStore` 使用进程内的 `MemoryStorage`，SQLite 保存跨进程复用的提示词预设。CLI 订阅当前会话的 `tool_progress` 并显示进度。离线演示的 `append_note` 只服务统计审批路径；正式宿主请用内核 `registerNoteTools` 的 `save_note` / `list_notes` / `read_note`。两者可共用同一 `SessionNotes` 实例，但不要再增加第三套笔记工具。诊断日志与多模型目录由需要它们的宿主装配。[CLI 宿主](examples/smith.ts) · [CLI 工具](examples/cli-tools.ts) · [预设存储](examples/cli-presets.ts)
 
 ### 公共导出分层
 
@@ -80,7 +80,7 @@ Provider 测连与持久化分两步进行。保存前会再次核对同一个 P
 
 以离线演示中输入 `Smith` 为例，一次任务会依次经历选择统计方式、执行统计、批准写笔记和返回结果。用户在中途回答问题时，仍在同一次任务中。[可运行的 CLI 场景](tests/cli-chat.ts)
 
-1. 宿主调用 `runtime.run(text)`。运行时读取会话，创建 `taskId`，保存用户输入。每次请求模型前，Smith 解析本次模型绑定，按其预算组装历史、系统指令和可见工具。接入 `sessionModels` 的宿主通过 `ChatSessionManager.setModel` 保存单个聊天的模型选择，新建控制器或换标签页后仍可读取。默认每次任务最多请求模型 16 次，宿主可用 `maxModelRequests` 调整。[切换模型](docs/创建与运行Agent.md#在同一段聊天里切模型) · [上下文构建](src/model/context.ts)
+1. 宿主调用 `runtime.run(text)`。运行时读取会话，创建 `taskId`，保存用户输入。每次请求模型前，Smith 解析本次模型绑定，按其预算组装历史、系统指令和可见工具。接入 `sessionModels` 的宿主通过 `SessionManager.setModel` 保存单个聊天的模型选择，新建控制器或换标签页后仍可读取。默认每次任务最多请求模型 16 次，宿主可用 `maxModelRequests` 调整。[切换模型](docs/创建与运行Agent.md#在同一段聊天里切模型) · [上下文构建](src/model/context.ts)
 2. 模型可以给出最终文本，也可以返回工具调用。运行时按 `callId` 把工具结果写回对话，再请求模型。`ask_user` 能发起文本、单选、多选问题，选择题可以允许自填。等待问题或审批前先保存待办。[提问与答案校验](src/tools/questions.ts) · [问答恢复测试](tests/scenario.ts)
 3. 宿主先检查外层 `Result.ok`。失败时读取 `msg`，成功时按 `data.status` 处理下表。若用持久化驱动，重启后可以读取待办，用原 ID 恢复。[会话快照](src/session/store.ts) · [审批测试](tests/approval.ts)
 
@@ -143,7 +143,7 @@ NO_PROXY=localhost,127.0.0.1,::1
 
 会话历史按每页 32 条消息存放。运行时追加消息时，先写满页，再用一次写入同时提交页索引、尾页和运行状态。重启后从已提交的位置恢复。旧版单键会话可直接读取，下次保存时转为分页格式。`load()` 和 `getHistory()` 可读取完整历史。核实旧工具结果时也会读取完整历史，按原消息位置回填。[分页存储](src/session/history-pages.ts) · [恢复测试](tests/runtime-history.ts)
 
-对于分页存储，`ChatSessionManager` 追加消息或应用系统提示词时只更新尾页。清空历史和删除会话时，管理器在会话锁内核对最近的执行状态，再按页索引回收数据。旧页损坏时，宿主仍可对状态明确为空闲的会话提供清理操作。清空历史前须先处理尚待核实的工具操作。[会话管理回归](tests/session-directory-index.ts)
+对于分页存储，`SessionManager` 追加消息或应用系统提示词时只更新尾页。清空历史和删除会话时，管理器在会话锁内核对最近的执行状态，再按页索引回收数据。旧页损坏时，宿主仍可对状态明确为空闲的会话提供清理操作。清空历史前须先处理尚待核实的工具操作。[会话管理回归](tests/session-directory-index.ts)
 
 CLI 按最近轮次向前取页，并为模型输出预留空间。当前轮的用户输入和补充要求、工具调用及对应结果都参与上下文选取。一次执行跨很多页时可能需要一直回读到该轮开头。工具调用 ID 的去重索引也会随调用数增长。要复测会话读写量与完整回合的耗时，先执行 `npm run build`，再执行 `node scripts/bench-history.mjs`。[上下文实现](src/model/context.ts) · [长会话基准](scripts/bench-history.mjs)
 
@@ -169,7 +169,8 @@ CLI 按最近轮次向前取页，并为模型输出预留空间。当前轮的�
 | 会话 · `registerHistoryTools(registry, reader)` | `search_history` 按字面检索，`read_message` 按稳定 ID 分段读正文 | 当前会话中用户和助手的文本，含已裁出模型上下文的消息 |
 | 笔记 · `registerNoteTools(registry, notes)` | `save_note` 追加笔记，`list_notes` 翻页看标题，`read_note` 读取正文 | 当前会话，跨任务可读。保存支持逐次审批及按操作 ID 核实回执 |
 | 工作区 · `registerFileTools(registry, files)` | `list_files` 按层列目录，`read_file` 分段读文本，`edit_file` 在指定版本上替换唯一匹配的原文，`write_file` 新建或替换全文 | 宿主绑定一个根目录并分别授权。CLI 与 Smith Web 默认对两种修改请求审批。列目录取决于驱动是否提供 `listDirectory`。 |
-| 项目 · `registerProjectFileTools(registry, projects, projectId, resolveWorkspace, binding?)` | 上述文件工具可选传 `rootId`，`list_roots` 分页列出本任务可用的目录和权限 | 项目会话保存 `projectId`，宿主将获准根目录的 `workspaceId` 解析为 `WorkspaceFiles`。省略 `rootId` 时使用该项目的主目录。 |
+| 会话 · `registerSessionFileTools(registry, chats.workspaces, sessionId, resolveWorkspace, binding?)` | 文件工具使用会话的有效目录 | 项目目录优先，会话直接关联可扩展范围。新任务调用 `chats.workspaces.snapshot(sessionId)`，文件访问时复查权限。 |
+| 项目 · `registerProjectFileTools(registry, projects, projectId, resolveWorkspace, binding?)` | 上述文件工具可选传 `mountId`，`list_mounts` 分页列出本任务可用的目录和权限 | 项目会话保存 `projectId`，宿主将获准根目录的 `workspaceId` 解析为 `WorkspaceFiles`。省略 `mountId` 时使用该项目的主目录。 |
 | 进度 · `registerStatusTool(registry)` | `report_status` 把一句进度说明交给本次调用的进度回调 | 运行时发布 `tool_progress` 并携带真实链路和调用 ID |
 | 日志 · `registerDiagnosticsTool(registry, logs)` | `read_diagnostics` 按级别分页，默认查错误 | 当前会话的时间、级别、已知阶段及工具结果码。原始日志由宿主管理 |
 | 模型 · `registerModelCatalogTool(registry, providers)` | `list_models` 分页查看已配置的 Provider 和模型名称 | 宿主提供的目录。凭据解析和切换模型走宿主 API |
@@ -178,7 +179,7 @@ CLI 按最近轮次向前取页，并为模型输出预留空间。当前轮的�
 
 文件工具与宿主编辑器可以共享 `withWorkspaceEvents(files, workspaceId, events)` 返回的端口。底层驱动成功提交后，端口发布 `workspace_files_changed`，其中的 `workspaceId` 标识实际文件空间。浏览器宿主把这个 ID 通知到同站点的其他标签页，各页面按当前授权重新读文件列表或正文。新建、局部编辑和整文替换都走同一个 `writeText` 提交点。[文件端口](src/workspace/files.ts) · [宿主示例](docs/创建与运行Agent.md#给-agent-一个工作区)
 
-CLI 默认装配了会话、笔记、进度、用户快捷提示词和计划。用户快捷提示词使用当前用户跨会话共享的目录，子 Agent 只有获得相应工具授权后才能读取。其他宿主可把笔记接到自己的 `IStorage`，把同一 `SessionNotes` 实例加入 `ChatSessionManager` 的资源列表，删除会话时一起清理。[宿主接入示例](docs/创建与运行Agent.md#给-agent-开放会话历史与笔记)
+CLI 默认装配了会话、笔记、进度、用户快捷提示词和计划。用户快捷提示词使用当前用户跨会话共享的目录，子 Agent 只有获得相应工具授权后才能读取。其他宿主可把笔记接到自己的 `IStorage`，把同一 `SessionNotes` 实例加入 `SessionManager` 的资源列表，删除会话时一起清理。[宿主接入示例](docs/创建与运行Agent.md#给-agent-开放会话历史与笔记)
 
 工具目录按「功能分类 → 工具」组织，每个工具只有一个 `category`。例如 `file` 收录工作区读写，`history` 收录历史检索，`note` 收录会话笔记。宿主可以声明新的单层分类，旧注册默认归 `other`。`source.kind` 独立记录实现来源，包括 Smith 内置 `builtin`、宿主本地 `local` 和保留命名空间及原始工具名的 `mcp`。同一类可以包含多种来源。MCP 分类由宿主在安装时指定。[工具注册表](src/tools/registry.ts) · [MCP 注册](src/tools/mcp.ts)
 
@@ -195,7 +196,7 @@ CLI 默认装配了会话、笔记、进度、用户快捷提示词和计划。�
 | --- | --- | --- |
 | `sessionId` | 一段可多轮续聊的会话 | 加载历史、查找当前待办 |
 | `projectId` | 多个对话共享的一组根目录与访问规则 | 项目会话关联同一份项目配置，仍各自保存历史和笔记 |
-| `rootId` / `workspaceId` | 一个目录在项目中的挂载标识 / 宿主给底层文件空间分配的标识 | 文件工具接受前者，宿主用后者找到 IndexedDB 空间、目录句柄或桌面文件驱动 |
+| `mountId` / `workspaceId` | 一个目录在项目中的挂载标识 / 宿主给底层文件空间分配的标识 | 文件工具接受前者，宿主用后者找到 IndexedDB 空间、目录句柄或桌面文件驱动 |
 | `agentId` | 事件来源的 Agent，单 Agent 默认取 `sessionId`，子 Agent 取角色名 | 识别发言或执行的角色，同一角色可以有多个实例 |
 | `taskId` / `executionId` | 会话内的一次任务，进入工具上下文后以 `executionId` 传递同一个值 | 补充输入、问答恢复、关联 Plan 步骤 |
 | `InputRoute` / `routeKey` | `{ providerId, modelName, routeKey? }`，标识会话绑定的模型路由 | 排队输入、切模型核对；`routeKey` 区分同模型不同端点 |
@@ -214,7 +215,7 @@ CLI 默认装配了会话、笔记、进度、用户快捷提示词和计划。�
 | 模块 | 何时接入 |
 | --- | --- |
 | [配置、提示词、Provider 管理](src/config/index.ts) | 宿主需要设置管理、提示词模板、服务连接测试或模型切换时。Provider 保存凭据引用，实际密钥由宿主解析 |
-| [Plan 工具](src/tools/plan.ts) | 任务需要显式保存步骤时注册，以会话和执行 ID 关联计划。将同一个 `PlanStore` 传入 `ChatSessionManager` 的资源列表即可随会话清理计划 |
+| [Plan 工具](src/tools/plan.ts) | 任务需要显式保存步骤时注册，以会话和执行 ID 关联计划。将同一个 `PlanStore` 传入 `SessionManager` 的资源列表即可随会话清理计划 |
 | [Worker 宿主](src/host/worker.ts) | 需要在独立 Worker 中执行时，通过 MessagePort 驱动运行时。构建后可运行 `node dist/examples/smith-worker.js` |
 | [MCP 工具接入](src/tools/mcp.ts) · [服务示例](examples/mcp-stdio.ts) | 可接入已连接的 MCP 客户端，也可把宿主授权的能力开放为服务。构建后，stdio 示例的启动命令为 `node`，参数为 `dist/examples/mcp-stdio.js` 的绝对路径 |
 | [多 Agent 编排](src/orchestration/orchestrator.ts) | 单 Agent 需要委派任务时接入。编排器用同一个 `Smith.open` 创建子运行时，共享基础设施，分配独立会话和子链路。角色、父级授权和请求共同限定工具范围，并发数和深度由宿主控制。子 Agent 默认关闭追问和再委派 |

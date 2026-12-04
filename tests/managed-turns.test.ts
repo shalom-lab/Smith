@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { z } from "zod"
-import { Smith, Orchestrator, ChatSessionManager, MemorySessions, MemoryStorage, success, failure, getSessionStatus,
+import { Smith, Orchestrator, SessionManager, MemorySessions, MemoryStorage, success, failure, getSessionStatus,
   type LLMAdapter, type ModelBinding, type Result } from "../src/index.js"
 
 const budget = { window: 16000, reserve: 500, count: () => 10 }
@@ -15,7 +15,7 @@ function binding(generate: LLMAdapter["generate"], name = route.modelName): Mode
 }
 
 test("old managed handles cannot run or leave queued input after deletion; direct Smith sessions still start lazily", async () => {
-  const sessions = new MemorySessions(), chats = new ChatSessionManager(new MemoryStorage(), sessions)
+  const sessions = new MemorySessions(), chats = new SessionManager(new MemoryStorage(), sessions)
   const chat = value(await chats.create())
   let generated = 0
   const currentModel = () => binding(async () => { generated++; return success({ role: "assistant", content: "ok" }) })
@@ -33,7 +33,7 @@ test("old managed handles cannot run or leave queued input after deletion; direc
 })
 
 test("a host with a managed directory can delegate into a fresh isolated child session", async () => {
-  const sessions = new MemorySessions(), chats = new ChatSessionManager(new MemoryStorage(), sessions)
+  const sessions = new MemorySessions(), chats = new SessionManager(new MemoryStorage(), sessions)
   const currentModel = () => binding(async () => success({ role: "assistant", content: "reviewed" }))
   const smith = new Smith({ sessions, currentModel, sessionModels: { directory: chats, resolve: () => success(currentModel()) } })
   const grants = new Map()
@@ -47,7 +47,7 @@ test("a host with a managed directory can delegate into a fresh isolated child s
 })
 
 test("a stale route is rejected before recording input and the exact verified binding sends the request", async () => {
-  const sessions = new MemorySessions(), chats = new ChatSessionManager(new MemoryStorage(), sessions)
+  const sessions = new MemorySessions(), chats = new SessionManager(new MemoryStorage(), sessions)
   const { id } = value(await chats.create())
   let resolved = 0, generated = 0, selected = "two"
   const smith = new Smith({ sessions, currentModel: () => {
@@ -68,7 +68,7 @@ test("a stale route is rejected before recording input and the exact verified bi
 })
 
 test("truncated streamed text survives reopen, cannot dispatch partial calls and is present on continuation", async () => {
-  const sessions = new MemorySessions(), chats = new ChatSessionManager(new MemoryStorage(), sessions)
+  const sessions = new MemorySessions(), chats = new SessionManager(new MemoryStorage(), sessions)
   const { id } = value(await chats.create())
   let attempts = 0, toolCalls = 0
   const smith = new Smith({ sessions, currentModel: () => binding(async (request, _signal, emit) => {

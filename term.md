@@ -23,6 +23,9 @@
 | 窗口、标签页 | 宿主界面；内核没有用来授权的 `windowId` | 说用户在哪里操作时用“窗口”。讨论权限时进一步说明是按标签页、会话还是项目隔离。 |
 | 宿主 | 调用 `new Smith(...)` 和 `smith.open(...)` 的应用，例如 Web 端 | 它选择模型、仓库和工具授权，也负责显示问题与审批预览。 |
 | 会话 | `sessionId` 是仓库查找键；`SessionMeta` 存标题等目录信息，`Session` 存历史和执行进度 | 说“重新打开昨天那段对话”时，找的是这个 ID。在同一仓库内，两个窗口可以打开同一会话。 |
+| 项目 | `Project`，会话用可选的 `projectId` 加入 | 统一设置成员会话共享的目录和权限。 |
+| 工作区 | `WorkspaceRecord.id` 即关联里的 `workspaceId` | 一个可以被项目或会话引用的文件空间。删除会话后仍可使用。 |
+| 工作区关联 | `WorkspaceMount.id` 即工具使用的 `mountId` | 记录哪个目录在这段会话或这个项目中可读或可写。 |
 | 会话控制器 | `smith.open(...)` 返回的 `AgentRuntime` 实例 | 宿主通过它发送、补充、回答或批准。每次打开都会创建控制器，重新打开已有会话可沿用原来的会话 ID。 |
 | 会话输入队列 | 宿主调用 `agent.inputQueue`，由 `sessions.inputQueue` 保存条目 | 按 Enter 新增一条带独立 ID 的输入，`taskId` 初始为 `null`。编辑、删除和立即发送都用这个输入 ID。立即发送还需传入界面看到的任务 ID，成功后在同一轮继续。 |
 | 任务 | `Session.taskId` 和快照中的 `active`、待办等字段 | 一次执行可以请求模型多次，也可以挂起后继续。执行状态存在会话快照里。对工具传入的 `ExecutionScope.executionId` 与当前 `taskId` 是同一个值。 |

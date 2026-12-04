@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { z } from "zod"
 import {
-  createOpenAIAdapter, createSummarizingContextBuilder, buildContext, ChatSessionManager, MemoryStorage, MemorySessions, OpenAICompatibleAdapter,
+  createOpenAIAdapter, createSummarizingContextBuilder, buildContext, SessionManager, MemoryStorage, MemorySessions, OpenAICompatibleAdapter,
   OpenAIResponsesAdapter, resolveOpenAIProtocol, Smith, success, type Message, type ModelBinding
 } from "../src/index.js"
 
@@ -59,7 +59,7 @@ test("a real Smith turn replays encrypted reasoning and tool outputs with no ser
   assert.equal(JSON.parse(output.output).data, "hello")
   assert.ok(second.input.some((item: any) => item.type === "reasoning" && item.encrypted_content === encrypted))
   assert.equal(second.previous_response_id, undefined)
-  const transcript = await new ChatSessionManager(new MemoryStorage(), sessions).getHistory("chat")
+  const transcript = await new SessionManager(new MemoryStorage(), sessions).getHistory("chat")
   assert.ok(transcript.ok, transcript.msg)
   assert.ok(!JSON.stringify(transcript.data).includes(encrypted))
   const resumed = await open().run("continue")

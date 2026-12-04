@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import {
-  ChatSessionManager, EventBus, MemoryOwnership, MemoryStorage, Smith, StoredSessions,
+  SessionManager, EventBus, MemoryOwnership, MemoryStorage, Smith, StoredSessions,
   failure, getSessionContextUsage, getSessionStatus, success, type AgentEvent, type Budget,
   type ContextUsageSnapshot, type ModelBinding, type ModelRequest, type Result, type Session
 } from "../src/index.js"
@@ -20,7 +20,7 @@ test("context usage tracks the request in flight and persists the last attempt a
       return super.save(id, state)
     }
   }(storage, bus, owner)
-  const manager = new ChatSessionManager(storage, sessions)
+  const manager = new SessionManager(storage, sessions)
   const chat = value(await manager.create({ systemPrompt: "HIDDEN_PROMPT" }))
   const other = value(await manager.create())
   let unblock!: () => void, entered!: () => void

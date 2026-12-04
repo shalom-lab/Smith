@@ -3,7 +3,7 @@
 <title>Smith browser persistence test</title>
 <script type="importmap">{"imports":{"zod":"/node_modules/zod/index.js"}}</script>
 <script type="module">
-  import { BrowserOwnership, ChatSessionManager, IndexedDBStorage, Smith, StoredSessions, getSessionStatus, success } from "/dist/src/index.js"
+  import { BrowserOwnership, SessionManager, IndexedDBStorage, Smith, StoredSessions, getSessionStatus, success } from "/dist/src/index.js"
   import { StorageWorkspaceFiles } from "/dist/src/workspace/storage.js"
   import { BrowserDirectoryWorkspaceFiles } from "/dist/src/workspace/browser-directory.js"
 
@@ -17,7 +17,7 @@
     const storage = value(await IndexedDBStorage.open({ name: "smith-browser-test" }))
     const owner = new BrowserOwnership("smith-browser-test")
     const sessions = new StoredSessions(storage, undefined, owner)
-    const chats = new ChatSessionManager(storage, sessions)
+    const chats = new SessionManager(storage, sessions)
     const id = resumeId ?? value(await chats.create({ systemPrompt: "test" })).id
     const channel = new BroadcastChannel("smith-browser-test")
     const fileStore = value(await IndexedDBStorage.open({ name: "smith-browser-workspace" }))

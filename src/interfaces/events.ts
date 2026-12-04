@@ -4,13 +4,13 @@ import type { ContextUsageSnapshot } from "./session.js"
 /** 内核发给宿主的一次通知。先看 type，再读这个事件携带的字段，例如工具结果有 callId。 */
 export type AgentEvent =
   | { type: "tool_registered" | "tool_unregistered"; detail: string }
-  | { type: "workspace_files_changed"; workspaceId: string; detail: string }
+  | { type: "workspace_files_changed" | "workspaces_changed"; workspaceId: string; detail: string }
   | { type: "config_changed" | "prompts_changed" | "providers_changed" | "default_model_changed" | "projects_changed"; detail: string }
   | { sessionId: string; type: "context_ready"; detail: string; contextUsage?: ContextUsageSnapshot | null }
   | { sessionId: string; type: "model_end"; detail: string; usage?: TokenUsage }
   | { sessionId: string; type: "waiting_user_reply" | "waiting_approval" | "done" | "output_truncated" | "model_capabilities" | "model_start" | "model_delta" | "error" | "stopped"; detail: string }
   | { sessionId: string; type: "session_loaded" | "session_saved" | "session_error" | "session_model_changed" | "input_queue_changed"
-      | "session_created" | "session_renamed" | "session_cleared" | "session_deleted"; detail: string }
+      | "session_project_changed" | "session_workspaces_changed" | "session_created" | "session_renamed" | "session_cleared" | "session_deleted"; detail: string }
   | { sessionId: string; type: "notes_changed"; detail: "saved" | "cleared" }
   | { sessionId: string; type: "tool_call" | "tool_progress"; callId: string; detail: string }
   | { sessionId: string; type: "tool_result"; callId: string; detail: string; code: number }

@@ -1,29 +1,37 @@
 import { z } from "zod"
 import type { Result } from "./result.js"
 
-export const projectNameSchema = z.string().trim().min(1)
-
-const identity = z.string().min(1)
-const version = z.number().int().positive()
-
-export const projectRootModeSchema = z.enum(["read-only", "read-write"])
-
-export const primaryRootInputSchema = z.strictObject({ workspaceId: identity, label: projectNameSchema })
-
-export const extraRootInputSchema = primaryRootInputSchema.extend({ mode: projectRootModeSchema })
-
-export const projectRootSchema = extraRootInputSchema.extend({ id: identity })
-export const projectSchema = z.object({
-  id: identity, name: projectNameSchema, version, archived: z.boolean(),
-  primaryRootId: identity, roots: z.array(projectRootSchema).nonempty()
+export const workspaceMountInputSchema = z.strictObject({
+  workspaceId: z.string().min(1).regex(/\S/), label: z.string().trim().min(1), mode: z.enum(["read-only", "read-write"])
 })
+export const workspaceMountSchema = workspaceMountInputSchema.extend({ id: z.string().min(1) })
+/** 项目或会话对一个工作区的关联。id 标识关联，workspaceId 标识文件空间。 */
+export type WorkspaceMount = z.infer<typeof workspaceMountSchema>
 
-/** 一个项目目录允许的操作范围：只读或可读写。 */
-export type ProjectRootMode = z.infer<typeof projectRootModeSchema>
-/** 项目中挂载的一个目录，包含工作区标识、供人阅读的名称以及访问权限。 */
-export type ProjectRoot = z.infer<typeof projectRootSchema>
-/** 一个项目的公开资料，包括主目录和其他挂载目录。多个会话可引用同一项目。 */
-export type Project = z.infer<typeof projectSchema>
+/** 一份工作区登记记录。binding 是宿主重开目录所需的定位信息，权限在打开时检查。 */
+export interface WorkspaceRecord<Binding> { id: string; name: string; binding: Binding }
+
+/** 打开后的工作区。connected 表示本次检查能否访问，写入时仍须核对写权限。 */
+export interface Workspace {
+  readonly id: string
+  readonly name: string
+  readonly connected: boolean
+  readonly files: WorkspaceFiles
+}
+export interface WorkspaceStore<Binding> {
+  list(): Promise<Result<WorkspaceRecord<Binding>[]>>
+  get(id: string): Promise<Result<WorkspaceRecord<Binding> | null>>
+  /** 首次登记，ID 冲突时返回 409。 */
+  add(record: WorkspaceRecord<Binding>): Promise<Result<void>>
+  /** 原子更新登记名称，保留 ID 和目录绑定。缺少记录时返回 404。 */
+  update(id: string, patch: { name: string }): Promise<Result<void>>
+  /** 仅移除登记记录。缺少记录时返回 404。 */
+  delete(id: string): Promise<Result<void>>
+}
+/** 管理工作区清单。get 读取一份完整记录，list 只列名称和 ID，两者都不访问目录。 */
+export interface WorkspaceManager<Binding> extends Omit<WorkspaceStore<Binding>, "list"> {
+  list(): Promise<Result<Pick<WorkspaceRecord<Binding>, "id" | "name">[]>>
+}
 
 /** 读取文件得到的正文和版本凭据。准备修改时应保存这次读到的 revision。 */
 export interface WorkspaceText { text: string; revision: string }
@@ -43,9 +51,6 @@ export interface WorkspaceFiles extends Partial<WorkspaceDirectoryListing> {
   /** 新建时传 null，修改时传上次读到的 revision。目标不符合预期时返回 409，并保留现有内容。 */
   writeText(path: string, text: string, expectedRevision: string | null, signal: AbortSignal): Promise<Result<WorkspaceWrite>>
 }
-
-/** 随任务保存的项目权限版本。任务开始后新增的授权对这次任务不可见。 */
-export interface ProjectAccessSnapshot { readonly id: string; readonly version: number }
 
 interface FileInfo {
   isFile: boolean

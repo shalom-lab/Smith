@@ -2,9 +2,21 @@
 
 > **通俗解释**：会话保存聊天记录和任务进度。用持久存储后，关掉网页或程序再回来还能接上。
 
-一段会话有三种需要分别管理的数据：目录信息（标题、模型选择和项目关联）、执行快照（历史、任务状态和等待记录）、等待消费的输入。宿主用 `ChatSessionManager` 管理目录，运行时通过 `SessionStore` 装载和保存快照，`StoredSessionInputQueue` 负责输入队列。
+一段会话有三种需要分别管理的数据：目录信息（标题、模型选择、所属项目和直接关联的工作区）、执行快照（历史、任务状态和等待记录）、等待消费的输入。宿主用 `SessionManager` 管理目录，运行时通过 `SessionStore` 装载和保存快照，`StoredSessionInputQueue` 负责输入队列。
+
+纯聊天会话可以没有工作区。添加或移除会话目录用 `chats.workspaces`。项目提供的共享目录会随项目配置更新。[项目与工作区](./workspace)
+
+## 已有会话怎样加入或移出项目
+
+> 昨天在独立会话里聊的书稿，今天可以归到「写作」项目。打开的仍是那段对话，项目共享目录会随归属一起切换。
+
+用 `chats.setProject(sessionId, projectId)` 加入或切换到有效项目，传 `null` 恢复为独立会话。会话 ID、历史和直接关联的目录保留。可以从已归档项目移出。目标不存在或已归档时，调用失败，原归属保留。
+
+侧栏按 `SessionMeta.projectId` 分组，收到 `session_project_changed` 后重读目录。使用会话文件工具时，变更前已获授权的单次文件操作会先完成，旧任务后续文件访问和待审批写入会被拒绝。下一任务按新归属取得目录权限。
 
 ## 会话仓库
+
+`SessionManager` 的契约和 `SessionStore` 都定义在 `interfaces/session.ts`。管理器可注入 `StoredSessionDirectory` 保存轻量元数据，注入 `StoredSessions` 读写执行快照。两者可以共用同一个存储驱动。
 
 > **通俗解释**：会话仓库像一本对话记录本，既存聊天内容，也存还没完成的工作。
 

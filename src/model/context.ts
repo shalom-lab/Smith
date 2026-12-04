@@ -63,9 +63,10 @@ function compactToolTurn(turn: readonly Message[]): Message[] | undefined {
       const { ok, code, data } = row.result
       if (ok && data && typeof data === "object" && "path" in data && typeof data.path === "string") {
         const revision = "revision" in data && typeof data.revision === "string" ? data.revision : undefined
-        if (!("rootId" in data)) receipts.push({ name, ok, path: data.path, revision })
-        else if (typeof data.rootId === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(data.rootId))
-          receipts.push({ name, ok, rootId: data.rootId, path: data.path, revision })
+        const mountId = "mountId" in data ? data.mountId : "rootId" in data ? data.rootId : undefined
+        if (mountId === undefined) receipts.push({ name, ok, path: data.path, revision })
+        else if (typeof mountId === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(mountId))
+          receipts.push({ name, ok, mountId, path: data.path, revision })
         else receipts.push({ name, ok })
       } else {
         receipts.push(ok ? { name, ok } : { name, ok, code })

@@ -9,7 +9,7 @@ import { Smith } from "../src/smith.js"
 import type { AgentRuntime } from "../src/runtime/agent.js"
 import { validateAnswers, type Answer, type Ask } from "../src/tools/questions.js"
 import { EventBus } from "../src/core/events.js"
-import { ChatSessionManager } from "../src/session/manager.js"
+import { SessionManager } from "../src/session/manager.js"
 import { MemorySessions } from "../src/session/store.js"
 import { MemoryStorage } from "../src/storage/storage.js"
 import { SessionNotes } from "../src/session/notes.js"
@@ -154,7 +154,7 @@ async function main() {
   const storage = new MemoryStorage()
   const notes = new SessionNotes(storage, sessions.ownership, events)
   const plans = new PlanStore(storage, sessions.ownership!)
-  const chats = new ChatSessionManager(storage, sessions, presets.system, [notes, plans], events)
+  const chats = new SessionManager(storage, sessions, presets.system, [notes, plans], events)
   const input = createInterface({ input: process.stdin, output: process.stdout, crlfDelay: Infinity })
   const lines = input[Symbol.asyncIterator]()
   const controller = new AbortController()

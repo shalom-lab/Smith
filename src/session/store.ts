@@ -1,4 +1,8 @@
 import { emitSafely } from "../core/events.js"
+import { z } from "zod"
+import { Catalog } from "../config/catalog.js"
+import { sessionMetaSchema, type SessionMeta, type SessionDirectoryStore, type ManagedSessionStore } from "../interfaces/session.js"
+import type { IStorage } from "../interfaces/storage.js"
 import { MemoryStorage, WebStorage, WebStorageReaderWriter } from "../storage/storage.js"
 import { SessionHistoryPages, type SessionStorage } from "./history-pages.js"
 import { BrowserOwnership, MemoryOwnership } from "./ownership.js"
@@ -15,7 +19,22 @@ export function isPagedSessionStore(store: SessionStore): store is PagedSessionS
     typeof store.prependHistory === "function" && typeof store.archivedCallIds === "function"
 }
 const localAccess = new MemoryOwnership()
-export class StoredSessions implements PagedSessionStore {
+// Older directories stored one direct link. Derive its ID so repeated reads agree before the next write.
+const directoryEntry = z.preprocess(row => {
+  if (row && typeof row === "object" && !("workspaces" in row) && !("projectId" in row) &&
+      "workspaceId" in row && "id" in row && typeof row.workspaceId === "string") {
+    return { ...row, workspaces: [{ id: "session-" + row.id, workspaceId: row.workspaceId,
+      label: row.workspaceId, mode: "read-write" }] }
+  }
+  return row
+}, sessionMetaSchema)
+export class StoredSessionDirectory extends Catalog<SessionMeta[]> implements SessionDirectoryStore {
+  constructor(storage: IStorage, ownership?: SessionOwnership) {
+    super(storage, "smith:session-directory", z.array(directoryEntry), () => [], ownership)
+  }
+}
+
+export class StoredSessions implements PagedSessionStore, ManagedSessionStore {
   readonly inputQueue: StoredSessionInputQueue
   private readonly pages: SessionHistoryPages
   private readonly incremental = new WeakSet<Session>()

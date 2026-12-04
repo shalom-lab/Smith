@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { success, type Result } from "../src/core/result.js"
 import { SessionHistoryReader } from "../src/session/history-reader.js"
-import { ChatSessionManager } from "../src/session/manager.js"
+import { SessionManager } from "../src/session/manager.js"
 import { MemoryOwnership } from "../src/session/ownership.js"
 import { MemorySessions, StoredSessions, type Session } from "../src/session/store.js"
 import { Smith } from "../src/smith.js"
@@ -149,7 +149,7 @@ test("legacy ID migration never waits on the active turn lease and reuses host h
   const busy = await owner.runExclusive("old", () => reader.search("old", { query: "legacy" }))
   assert.equal(busy.code, 409)
   const id = value(await reader.search("old", { query: "legacy" })).items[0].messageId
-  assert.equal(value(await new ChatSessionManager(storage, sessions).getHistory("old"))[0].id, id)
+  assert.equal(value(await new SessionManager(storage, sessions).getHistory("old"))[0].id, id)
   assert.equal(value(await owner.runExclusive("old", () => reader.readMessage("old", { messageId: id }))).text, "legacy")
 })
 

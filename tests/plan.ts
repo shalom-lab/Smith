@@ -1,7 +1,7 @@
 import { MemoryOwnership } from "../src/session/ownership.js"
 import { MemoryStorage } from "../src/storage/storage.js"
 import { PlanStore, registerPlanTool } from "../src/tools/plan.js"
-import { ChatSessionManager } from "../src/session/manager.js"
+import { SessionManager } from "../src/session/manager.js"
 import { MemorySessions } from "../src/session/store.js"
 import { ToolRegistry } from "../src/tools/registry.js"
 import { failure } from "../src/core/result.js"
@@ -38,7 +38,7 @@ const rejected = await plans.execute("direct", "task", { action: "replace", expe
 check(!rejected.ok && rejected.code === 400, "无效步骤应在写入前被拒绝")
 const intact = await plans.execute("direct", "task", { action: "read" }, signal)
 check(intact.ok && JSON.stringify(intact.data) === JSON.stringify(initialPlan.data), "失败写入改变了旧计划或版本")
-const directory = new ChatSessionManager(storage, new MemorySessions(), undefined, [plans])
+const directory = new SessionManager(storage, new MemorySessions(), undefined, [plans])
 const chat = await directory.create()
 check(chat.ok, "无法创建带计划的会话")
 const legacyKey = JSON.stringify(["smith:plan", chat.data.id, "legacy"])
@@ -64,7 +64,7 @@ const oldDriver: IStorage = {
   }
 }
 const openPlans = () => new PlanStore(oldDriver, ownership)
-const openDirectory = () => new ChatSessionManager(metadata, sessions, undefined, [openPlans()])
+const openDirectory = () => new SessionManager(metadata, sessions, undefined, [openPlans()])
 const first = await openDirectory().create(), second = await openDirectory().create()
 check(first.ok && second.ok, "cannot create test sessions")
 const planId = (sessionId: string, id: string) => JSON.stringify(["smith:plan", sessionId, id])

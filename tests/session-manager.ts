@@ -1,6 +1,6 @@
 import { PromptManager } from "../src/config/prompts.js"
 import { failure, success, type Result } from "../src/core/result.js"
-import { ChatSessionManager, countConversationProgress } from "../src/session/manager.js"
+import { SessionManager, countConversationProgress } from "../src/session/manager.js"
 import { MemoryOwnership } from "../src/session/ownership.js"
 import { BrowserSessions, StoredSessions } from "../src/session/store.js"
 import { MemoryStorage, type JsonValue } from "../src/storage/storage.js"
@@ -29,15 +29,15 @@ const directory = new FailingStorage()
 const storage = new FailingStorage()
 const sessions = new StoredSessions(storage, undefined, new MemoryOwnership())
 const prompts = new PromptManager(directory)
-const manager = new ChatSessionManager(directory, sessions, prompts)
+const manager = new SessionManager(directory, sessions, prompts)
 const prompt = data(await prompts.create({ name: "P", content: "initial", isDefault: true }))
-const meta = data(await manager.create({ title: "session", providerId: "test", modelName: "m", workspaceId: "project-A" }))
+const meta = data(await manager.create({ title: "session", providerId: "test", modelName: "m", workspaces: [{ workspaceId: "project-A", label: "A", mode: "read-write" }] }))
 const id = meta.id
-assert(data(await new ChatSessionManager(directory, sessions).get(id))?.workspaceId === "project-A", "lost the workspace after reopening")
+assert(data(await new SessionManager(directory, sessions).get(id))?.workspaces[0]?.workspaceId === "project-A", "lost the workspace after reopening")
 // A JavaScript host can supply valid JSON that violates the directory contract.
 const originalDirectory = JSON.stringify(data(await directory.get("smith:session-directory")))
 assert(!(await manager.create({ providerId: 3 as unknown as string })).ok, "malformed metadata entered the directory")
-assert(!(await manager.create({ workspaceId: "   " })).ok, "invalid workspace entered the directory")
+assert(!(await manager.create({ workspaces: [{ workspaceId: "   ", label: "A", mode: "read-only" }] })).ok, "invalid workspace entered the directory")
 assert(!(await manager.create({ title: 3 as unknown as string })).ok && !(await manager.rename(id, null as unknown as string)).ok,
   "malformed host input must return a failed Result")
 assert(JSON.stringify(data(await directory.get("smith:session-directory"))) === originalDirectory &&
@@ -68,7 +68,7 @@ data(await manager.addMessages(id, [{ role: "assistant", content: "", calls },
   ...calls.map(call => ({ role: "tool" as const, callId: call.id, result: success(null) }))]))
 data(await manager.addMessage(id, { role: "assistant", content: "Final" }))
 const before = data(await manager.getHistory(id))
-const restarted = new ChatSessionManager(directory, sessions)
+const restarted = new SessionManager(directory, sessions)
 assert(data(await restarted.getHistory(id))[4].id === before[4].id, "message identifiers not stable")
 data(await manager.deleteMessage(id, before[4].id))
 const after = data(await manager.getHistory(id))
@@ -130,7 +130,7 @@ const start = () => new Smith({ sessions: reopen(), currentModel: () => ({
 const accepting = start()
 assert((await accepting.inputQueue.add("durable job")).ok, "queue should acknowledge acceptance")
 assert(!(await accepting.inputQueue.drain()).ok && data(await reopen().load(queueId)) === null, "must exercise an absent snapshot")
-const clean = () => new ChatSessionManager(directory, reopen()).delete(queueId)
+const clean = () => new SessionManager(directory, reopen()).delete(queueId)
 assert(!(await clean()).ok && data(await reopen().inputQueue.read(queueId)).length === 1, "deleted a queue awaiting its first checkpoint")
 data(await start().inputQueue.drain())
 assert(generated === 1, "durable input lost or duplicated")
@@ -146,7 +146,7 @@ for (const removable of [true, false]) {
     getItem: key => records.get(key) ?? null, setItem: (key, value) => records.set(key, value),
     ...(removable && { removeItem: (key: string) => { records.delete(key) } })
   }, undefined, owner)
-  const chats = new ChatSessionManager(directory, browser)
+  const chats = new SessionManager(directory, browser)
   const created = data(await chats.create())
   data(await browser.inputQueue.append(created.id, "consumed", null))
   const item = data(await browser.inputQueue.read(created.id))[0]

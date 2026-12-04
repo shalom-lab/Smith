@@ -25,7 +25,7 @@ test("delegated responders and their nested workers share the granting task's pr
     }
     return success({ role: "assistant", content: "done" })
   })
-  const grants = new Map<string, Grant>([["list_roots", "resident"]])
+  const grants = new Map<string, Grant>([["list_mounts", "resident"]])
   const smith = new Smith({ currentModel: () => root })
   const files = new StorageWorkspaceFiles(store, "test")
   value(registerProjectFileTools(smith.registry, projects, project.id, () => files))
@@ -38,7 +38,7 @@ test("delegated responders and their nested workers share the granting task's pr
     ["reader", { grants, maxModelRequests: 2, systemPrompt: "read",
       currentModel: () => model(async ({ messages }) => {
         const last = messages.at(-1)
-        if (last?.role !== "tool") return call("list_roots", {})
+        if (last?.role !== "tool") return call("list_mounts", {})
         observed = value(last.result)
         return success({ role: "assistant", content: "read" })
       }) }]

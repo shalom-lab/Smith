@@ -21,9 +21,9 @@
 
 ### 项目与任务授权
 
-项目只保存名称、稳定 ID 和目录授权。每个 `ProjectRoot` 包含 `id`、`workspaceId`、`label`、`mode`。创建会话时可指定 `projectId` 或独立工作区的 `workspaceId`，也可都省略。项目会话的创建需要向 `ChatSessionManager` 注入项目管理器。独立对话可在创建时附加 `privateWorkspace: true` 以独占该 `workspaceId`。目录已有冲突绑定时返回 `409`。
+项目保存共享目录与授权。会话可独立存在，也可通过 `projectId` 继承这些目录。同时传入的 `workspaces` 保存会话直接关联的目录，每项包含 `workspaceId`、`label`、`mode`，由内核生成关联 ID。宿主通过 `chats.workspaces.list(sessionId)` 取得合并后的目录及来源，用 `attach` 和 `detach` 修改会话直接关联。项目会话需要向 `SessionManager` 注入项目管理器。删除会话保留共享文件。
 
-`smith.open({ captureToolScope })` 可为新任务提供 `Promise<Result<ToolScope>>`。项目宿主传入 `() => projects.snapshot(projectId)`，运行时将返回的 `{ id, version }` 存入任务快照，并通过 `ExecutionScope.toolScope` 传给工具。授权在每次实际访问时复核。宿主自己的文件编辑器也可调用 `projects.withRoot(scope, rootId, "write", callback)`，让界面保存和模型写入使用同一条授权规则。跨标签页或跨进程写同一个项目的宿主需使用同一套 `SessionOwnership`。[项目管理接口](../src/workspace/projects.ts) · [接入示例](创建与运行Agent.md#让多个对话共用一个项目)
+`smith.open({ captureToolScope })` 可为新任务提供 `Promise<Result<ToolScope>>`。项目宿主传入 `() => projects.snapshot(projectId)`，运行时将返回的 `{ id, version }` 存入任务快照，并通过 `ExecutionScope.toolScope` 传给工具。授权在每次实际访问时复核。宿主自己的文件编辑器也可调用 `projects.withMount(scope, mountId, "write", callback)`，让界面保存和模型写入使用同一条授权规则。跨标签页或跨进程写同一个项目的宿主需使用同一套 `SessionOwnership`。[项目管理接口](../src/workspace/projects.ts) · [接入示例](创建与运行Agent.md#让多个对话共用一个项目)
 
 `WorkspaceFiles.writeText(path, text, expectedRevision, signal)` 是文件修改的统一提交入口。宿主可共享 `withWorkspaceEvents(files, workspaceId, events): WorkspaceFiles`，订阅成功提交后的 `workspace_files_changed` 事件。`edit_file` 在工具层要求已有版本和唯一的字面匹配，再通过同一个端口按版本写入。已有存储、浏览器目录、Node 或 Tauri 驱动都能复用这项能力。[端口定义](../src/workspace/files.ts) · [工具定义](../src/tools/workspace.ts)
 
@@ -65,7 +65,7 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 
 当预算计数器保证插入消息后计数单调不减时，宿主可声明 `Budget.monotonic: true`。默认上下文构建器据此在确定窗口后结束读取。未声明该性质的计数器保留全量选取语义；宿主注入的 `ContextBuilder`（包括摘要器）获得完整历史的独立副本。[预算与分页选取](../src/model/context.ts)
 
-`ChatSessionManager(metadataStorage, sessions, prompts?, resources?, events?)` 管理目录，`StoredSessions` 校验并保存运行快照。新建会话时将系统模板文本复制入 `Session.prompt`。修改模板只影响后续创建或显式 `applyPrompt(sessionId, templateId)` 的会话。修改提示词或编辑消息要求会话空闲。宿主可以把 `PlanStore` 等 `SessionResource` 加入 `resources`，会话删除时在共享锁内先清理关联数据。[会话管理](../src/session/manager.ts)
+`SessionManager(metadataStorage, sessions, prompts?, resources?, events?)` 管理目录，`StoredSessions` 校验并保存运行快照。新建会话时将系统模板文本复制入 `Session.prompt`。修改模板只影响后续创建或显式 `applyPrompt(sessionId, templateId)` 的会话。修改提示词或编辑消息要求会话空闲。宿主可以把 `PlanStore` 等 `SessionResource` 加入 `resources`，会话删除时在共享锁内先清理关联数据。[会话管理](../src/session/manager.ts)
 
 `setModel(id, providerId, modelName)` 在目录中保存当前聊天的模型覆盖，`setModel(id, null)` 清除覆盖，两者均可在执行期间使用。`getModel(id)` 返回 `Result<ProviderSelection | null>`。目录中缺少完整选择时返回 `null`。实际变更成功后，经注入的事件总线发出带 `sessionId` 的 `session_model_changed`。`getSessionStatus(sessions, id)` 只读最新检查点并返回待办或执行状态，供宿主重建交互界面。[状态接口](../src/session/status.ts)
 

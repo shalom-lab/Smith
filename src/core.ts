@@ -19,6 +19,12 @@ export type { AgentApprovals, AgentContext, AgentInputQueue, AgentOperations } f
 export type { Outcome } from "./runtime/types.js"
 export * from "./smith.js"
 export * from "./session/manager.js"
+export * from "./workspace/manager.js"
+export * from "./workspace/store.js"
+export * from "./workspace/project-store.js"
+export * from "./workspace/projects.js"
+export type { Workspace, WorkspaceMount, WorkspaceRecord, WorkspaceStore } from "./interfaces/workspace.js"
+export type { ProjectStore } from "./interfaces/project.js"
 export * from "./session/input-queue.js"
 export { SessionHistoryReader, type HistorySearch, type MessageRead, type HistoryMatch,
   type HistorySearchPage, type MessageExcerpt } from "./session/history-reader.js"

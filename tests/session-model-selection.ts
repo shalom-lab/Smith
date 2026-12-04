@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { ChatSessionManager, EventBus, MemoryOwnership, MemoryStorage, PromptManager, ProviderManager,
+import { SessionManager, EventBus, MemoryOwnership, MemoryStorage, PromptManager, ProviderManager,
   StoredSessions, failure, success, type JsonValue, type Result } from "../src/index.js"
 
 function value<T>(result: Result<T>): T {
@@ -15,7 +15,7 @@ function fixture(metadata = new MemoryStorage()) {
   const events = new EventBus()
   function open() {
     const sessions = new StoredSessions(records, undefined, owner)
-    const chats = new ChatSessionManager(metadata, sessions, prompts, [], events)
+    const chats = new SessionManager(metadata, sessions, prompts, [], events)
     return { sessions, chats }
   }
   return { ...open(), open, metadata, prompts, owner, events }

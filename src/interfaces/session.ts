@@ -1,8 +1,9 @@
 import { z } from "zod"
 import type { EventOrigin } from "./events.js"
 import type { Result } from "./result.js"
-import { askSchema, type ToolScope } from "./tools.js"
-import { contextUsageSchema, type ToolCall, type Message } from "./model.js"
+import { workspaceMountInputSchema, workspaceMountSchema, type WorkspaceMount } from "./workspace.js"
+import { askSchema, toolScopeSchema, type ToolScope } from "./tools.js"
+import { contextUsageSchema, type ToolCall, type Message, type ProviderSelection } from "./model.js"
 
 export const pendingQuestionSchema = askSchema.extend({ callId: z.string() })
 
@@ -12,21 +13,76 @@ export type Pending = z.infer<typeof pendingQuestionSchema>
 export const sessionMetaSchema = z.object({
   id: z.string().min(1), title: z.string(), createdAt: z.number(), updatedAt: z.number(),
   providerId: z.string().optional(), modelName: z.string().optional(),
-  workspaceId: z.string().min(1).max(256).regex(/\S/).optional(),
   projectId: z.string().min(1).max(256).regex(/\S/).optional(),
-  privateWorkspace: z.literal(true).optional()
+  membershipVersion: toolScopeSchema.shape.membershipVersion,
+  /** 只保存会话直接关联的目录。项目目录按 projectId 读取。 */
+  workspaces: z.array(workspaceMountSchema).refine(mounts =>
+    new Set(mounts.map(m => m.id)).size === mounts.length &&
+    new Set(mounts.map(m => m.workspaceId)).size === mounts.length).default([])
 })
 
 /** 显示在会话列表里的资料，例如标题、模型和所属项目。读取列表时无需加载整段历史。 */
 export type SessionMeta = z.infer<typeof sessionMetaSchema> & { unreadable?: true }
 
-export const newSessionSchema = sessionMetaSchema.pick({ title: true, providerId: true, modelName: true, workspaceId: true,
-  projectId: true, privateWorkspace: true }).partial().extend({
+/** 会话列表单独存放标题、归属等轻量元数据，更新时由存储协调并发。 */
+export interface SessionDirectoryStore {
+  read(): Promise<Result<SessionMeta[]>>
+  edit<T>(change: (entries: SessionMeta[]) => Result<T>, committed?: () => void): Promise<Result<T>>
+}
+
+export const newSessionSchema = sessionMetaSchema.pick({ title: true, providerId: true, modelName: true,
+  projectId: true }).partial().extend({
+  workspaces: z.array(workspaceMountInputSchema).optional(),
   systemPrompt: z.string().optional(), promptTemplateId: z.string().optional()
-})
+}).strict()
 
 /** 宿主新建会话时可填写的资料，例如标题、工作区、系统提示或模板 ID。 */
 export interface NewSession extends z.infer<typeof newSessionSchema> {}
+
+/** 一条当前可用的目录关联。source 说明由项目共享，还是由本会话直接添加。 */
+export type SessionWorkspace = WorkspaceMount & { source: "project" | "session" }
+
+/** 管理会话自己的关联，并为文件工具合并项目权限。解除关联保留底层文件。 */
+export interface SessionWorkspaces {
+  attach(sessionId: string, input: z.input<typeof workspaceMountInputSchema>): Promise<Result<WorkspaceMount>>
+  detach(sessionId: string, mountId: string): Promise<Result<void>>
+  /** 界面取得当前全部可用目录。 */
+  list(sessionId: string): Promise<Result<SessionWorkspace[]>>
+  /** 新任务开始时调用一次，恢复任务时沿用已保存的范围。 */
+  snapshot(sessionId: string): Promise<Result<ToolScope>>
+  listMounts(scope: ToolScope): Promise<Result<SessionWorkspace[]>>
+  withMount<T>(scope: ToolScope, mountId: string | undefined, access: "read" | "write",
+    work: (mount: SessionWorkspace) => Promise<Result<T>>): Promise<Result<T>>
+}
+
+/** 宿主管理会话目录和历史。模型执行只依赖 SessionStore。 */
+export interface SessionManager {
+  readonly requireExisting: boolean
+  create(input?: NewSession): Promise<Result<SessionMeta>>
+  list(): Promise<Result<SessionMeta[]>>
+  get(id: string): Promise<Result<SessionMeta | null>>
+  rename(id: string, title: string): Promise<Result<void>>
+  /** 传目标项目 ID 可加入或切换项目，传 null 可移出。保留历史和会话直接关联的工作区。 */
+  setProject(id: string, projectId: string | null): Promise<Result<void>>
+  delete(id: string): Promise<Result<void>>
+  readonly workspaces: SessionWorkspaces
+  getModel(id: string): Promise<Result<ProviderSelection | null>>
+  setModel(id: string, providerId: string, modelName: string): Promise<Result<void>>
+  setModel(id: string, selection: null): Promise<Result<void>>
+  applyPrompt(id: string, templateId: string): Promise<Result<void>>
+  getHistory(id: string): Promise<Result<StoredMessage[]>>
+  addMessage(id: string, message: Message): Promise<Result<void>>
+  addMessages(id: string, messages: readonly Message[]): Promise<Result<void>>
+  deleteMessage(id: string, messageId: string): Promise<Result<void>>
+  clearMessages(id: string): Promise<Result<void>>
+}
+
+/** 目录管理比执行循环多用到删除和可选的活动时间索引。 */
+export interface ManagedSessionStore extends SessionStore {
+  remove(id: string): Promise<Result<void>>
+  activityIndex?(): Promise<Result<Map<string, number>>>
+  indexActivity?(id: string): Promise<Result<number | null>>
+}
 
 export const expectedModelSchema = z.object({ providerId: z.string(), modelName: z.string(), routeKey: z.string().optional() })
 

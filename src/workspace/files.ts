@@ -2,10 +2,12 @@ import { failure, success } from "../core/result.js"
 import { emitSafely } from "../core/events.js"
 import type { Result } from "../interfaces/result.js"
 import type { EventSink } from "../interfaces/events.js"
-import type { WorkspaceFiles } from "../interfaces/workspace.js"
+import type { WorkspaceDirectoryListing, WorkspaceFiles } from "../interfaces/workspace.js"
 export type { WorkspaceText, WorkspaceWrite, WorkspaceEntry, WorkspaceDirectoryListing, WorkspaceFiles } from "../interfaces/workspace.js"
 
 /** Share this port with tools and editors to publish one invalidation after each committed write. */
+export function withWorkspaceEvents(files: WorkspaceFiles & WorkspaceDirectoryListing, workspaceId: string, events: EventSink): WorkspaceFiles & WorkspaceDirectoryListing
+export function withWorkspaceEvents(files: WorkspaceFiles, workspaceId: string, events: EventSink): WorkspaceFiles
 export function withWorkspaceEvents(files: WorkspaceFiles, workspaceId: string, events: EventSink): WorkspaceFiles {
   return {
     ...(files.listDirectory && { listDirectory: files.listDirectory.bind(files) }),

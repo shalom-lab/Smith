@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { z } from "zod"
 import {
-  ChatSessionManager, EventBus, MemorySessions, MemoryStorage, Smith, createSummarizingContextBuilder,
+  SessionManager, EventBus, MemorySessions, MemoryStorage, Smith, createSummarizingContextBuilder,
   success, type Grant, type ModelBinding, type Result, type Session
 } from "../src/index.js"
 
@@ -73,7 +73,7 @@ test("previewing a paged conversation reads the needed pages and leaves the pers
 })
 
 test("managed previews honor model changes, read cancellation, and deleted sessions", async () => {
-  const sessions = new MemorySessions(), chats = new ChatSessionManager(new MemoryStorage(), sessions)
+  const sessions = new MemorySessions(), chats = new SessionManager(new MemoryStorage(), sessions)
   const chat = value(await chats.create({ providerId: "fixture", modelName: "alpha" }))
   const model = (name: string) => binding(name, name === "alpha" ? 16_000 : 64_000, async () => { throw Error("unexpected generate") })
   let entered!: () => void, unblock!: () => void, blocking = false

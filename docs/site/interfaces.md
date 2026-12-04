@@ -41,6 +41,7 @@ import type { LLMAdapter, SessionStore, WorkspaceFiles } from 'smith-agent-harne
 | [模型与上下文](./models) | `ModelBinding`、`LLMAdapter`、`ContextBuilder`、`Budget` | 把历史和工具组成请求，再交给选中的模型。 |
 | [会话与输入](./sessions) | `SessionStore`、`SessionOwnership`、`SessionInputQueue` | 用户在生成期间又发一句话，由队列协调它和当前轮次的保存顺序。 |
 | [工具与审批](./tools) | `ToolGrants`、`ScopedTools`、`GuardedTool` | 宿主授予本轮可用的工具，受控写入在执行前校验用户看过的预览。 |
+| [会话工作区](./workspace) | `SessionWorkspaces`、`WorkspaceMount` | 管理会话直接关联的目录，为界面和工具合并项目授权。 |
 | [工作区](./workspace) | `WorkspaceFiles`、`WorkspaceDirectoryListing` | 工具按相对路径读写文件，驱动负责检查版本并保存。 |
 | [存储](./sessions) | `IStorage`、`StorageChange` | 将会话和配置所用的 JSON 数据写入宿主选择的后端。 |
 | [MCP](./tools) | `McpToolClient`、`McpCatalogOptions`、`McpSessionHost` | 接入远端工具时由宿主提供已连接的客户端。向外提供会话时由宿主选定会话和权限。 |
@@ -72,6 +73,10 @@ import type { LLMAdapter, SessionStore, WorkspaceFiles } from 'smith-agent-harne
 
 ::: details 工作区 · workspace.ts
 <<< ../../src/interfaces/workspace.ts
+:::
+
+::: details 项目 · project.ts
+<<< ../../src/interfaces/project.ts
 :::
 
 ::: details 存储 · storage.ts

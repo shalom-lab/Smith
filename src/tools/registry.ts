@@ -105,7 +105,9 @@ function targetToken(tool: InstalledTool, registryId: string, token: string, exe
     if (saved.execution?.sessionId !== execution?.sessionId || saved.execution?.executionId !== execution?.executionId)
       return undefined
     if (saved.execution?.toolScope?.id !== execution?.toolScope?.id ||
-        saved.execution?.toolScope?.version !== execution?.toolScope?.version) return undefined
+        saved.execution?.toolScope?.version !== execution?.toolScope?.version ||
+        saved.execution?.toolScope?.membershipVersion !== execution?.toolScope?.membershipVersion ||
+        JSON.stringify(saved.execution?.toolScope?.sessionMounts) !== JSON.stringify(execution?.toolScope?.sessionMounts)) return undefined
     if (saved.tool !== toolIdentity(tool) || saved.revision !== (tool.revision ?? null)) return undefined
     // A different registry must explicitly attest to a stable release to resume a saved approval.
     if (saved.registry === registryId ? saved.registration !== tool.registrationId : !tool.revision) return undefined

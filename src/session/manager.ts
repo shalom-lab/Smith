@@ -1,5 +1,6 @@
 import { z } from "zod"
-import { Catalog } from "../config/catalog.js"
+import { StoredSessionDirectory } from "./store.js"
+import { ManagedSessionWorkspaces, sessionWorkspaceLock } from "./workspaces.js"
 import type { PromptManager } from "../config/prompts.js"
 import { emitSafely } from "../core/events.js"
 import { failure, success } from "../core/result.js"
@@ -7,17 +8,17 @@ import { forContinuationScope } from "../model/continuation.js"
 import { toJsonValue } from "../storage/storage.js"
 import { storedMessageSchema } from "./codec.js"
 import { loadIndexedHistory } from "./history-reader.js"
-import type { ProjectManager } from "../workspace/projects.js"
+import type { ProjectManager } from "../interfaces/project.js"
 import type { EventSink } from "../interfaces/events.js"
 import type { Result } from "../interfaces/result.js"
 import type { IStorage } from "../interfaces/storage.js"
 import {
-  type SessionMeta, sessionMetaSchema, type NewSession, newSessionSchema, type StoredMessage,
-  type SessionResource, type Session, type SessionStore
+  type SessionMeta, type NewSession, newSessionSchema, sessionMetaSchema, type StoredMessage, type SessionDirectoryStore,
+  type SessionResource, type Session, type ManagedSessionStore, type SessionManager as Manager
 } from "../interfaces/session.js"
 import type { ProviderSelection, Message } from "../interfaces/model.js"
 
-export type { SessionMeta, NewSession, StoredMessage, SessionResource } from "../interfaces/session.js"
+export type { SessionMeta, SessionWorkspace, SessionWorkspaces, NewSession, StoredMessage, SessionResource } from "../interfaces/session.js"
 
 /** Conversation totals over the saved transcript, independent of the current task's request budget. */
 export function countConversationProgress(history: readonly Message[]) {
@@ -28,11 +29,6 @@ export function countConversationProgress(history: readonly Message[]) {
     else if (message.role === "assistant") steps++
   }
   return { turns, steps }
-}
-type ManagedStore = SessionStore & {
-  remove(id: string): Promise<Result<void>>
-  activityIndex?(): Promise<Result<Map<string, number>>>
-  indexActivity?(id: string): Promise<Result<number | null>>
 }
 
 function editable(state: Session) {
@@ -56,16 +52,18 @@ function checkExchanges(messages: readonly Message[]): Result<void> {
 }
 
 /** The directory stores metadata. StoredSessions owns execution state and formal history. */
-export class ChatSessionManager {
+export class SessionManager implements Manager {
   /** Directory-owned sessions must be created explicitly before a runtime may write them. */
   readonly requireExisting = true
-  private readonly directory: Catalog<SessionMeta[]>
+  readonly workspaces: Manager["workspaces"]
+  private readonly directory: SessionDirectoryStore
   private readonly unreadable = new Set<string>()
-  constructor(metadata: IStorage, private readonly sessions: ManagedStore,
+  constructor(metadata: SessionDirectoryStore | IStorage, private readonly sessions: ManagedSessionStore,
     private readonly prompts?: Pick<PromptManager, "get" | "getDefault"> & Partial<Pick<PromptManager, "kind">>,
     private readonly resources: readonly SessionResource[] = [], private readonly events?: EventSink,
-    private readonly projects?: Pick<ProjectManager, "withActive">) {
-    this.directory = new Catalog(metadata, "smith:session-directory", z.array(sessionMetaSchema), () => [], sessions.ownership)
+    private readonly projects?: Pick<ProjectManager, "withActive" | "listMounts">) {
+    this.directory = "edit" in metadata ? metadata : new StoredSessionDirectory(metadata, sessions.ownership)
+    this.workspaces = new ManagedSessionWorkspaces(this.directory, sessions.ownership, projects, events)
   }
 
   private async promptFor(input: NewSession): Promise<Result<string>> {
@@ -85,11 +83,12 @@ export class ChatSessionManager {
     const parsed = newSessionSchema.safeParse(input)
     if (!parsed.success) return failure("新会话参数格式无效")
     const spec = parsed.data
-    if (spec.privateWorkspace && !spec.workspaceId) return failure("独占工作区需要 workspaceId", 400)
-    if (spec.projectId !== undefined && spec.workspaceId !== undefined) return failure("项目会话由项目提供目录，请只指定 projectId", 400)
+    const direct = new Set(spec.workspaces?.map(mount => mount.workspaceId))
+    if (direct.size !== (spec.workspaces?.length ?? 0)) return failure("会话工作区重复", 409)
     if (spec.projectId !== undefined) {
       if (!this.projects) return failure("创建项目会话需要项目目录", 400)
-      return this.projects.withActive(spec.projectId, () => this.createEntry(spec))
+      return this.projects.withActive(spec.projectId, async project => project.workspaces.some(mount => direct.has(mount.workspaceId))
+        ? failure("会话已经继承这个项目工作区", 409) : this.createEntry(spec))
     }
     return this.createEntry(spec)
   }
@@ -100,11 +99,10 @@ export class ChatSessionManager {
     if (!this.sessions.ownership) return failure("会话管理需要与运行时共享会话锁")
     const id = crypto.randomUUID()
     const now = Date.now()
-    const meta: SessionMeta = { id, title: spec.title?.trim() || "新会话", createdAt: now, updatedAt: now }
+    const meta: SessionMeta = { id, title: spec.title?.trim() || "新会话", createdAt: now, updatedAt: now,
+      workspaces: (spec.workspaces ?? []).map(mount => ({ ...mount, id: crypto.randomUUID() })) }
     if (spec.providerId !== undefined) meta.providerId = spec.providerId
     if (spec.modelName !== undefined) meta.modelName = spec.modelName
-    if (spec.workspaceId !== undefined) meta.workspaceId = spec.workspaceId
-    if (spec.privateWorkspace) meta.privateWorkspace = true
     if (spec.projectId !== undefined) meta.projectId = spec.projectId
     return this.sessions.ownership.runExclusive(id, async () => {
       const prior = await this.sessions.load(id)
@@ -112,8 +110,6 @@ export class ChatSessionManager {
       if (prior.data) return failure("会话标识已存在")
       // Reserve discovery before creating the snapshot. Readers skip incomplete reservations.
       const reserved = await this.directory.edit(items => {
-        if (meta.workspaceId && items.some(item => item.workspaceId === meta.workspaceId && (item.privateWorkspace || meta.privateWorkspace)))
-          return failure("此独立工作区已被另一段对话使用，请在新的工作区重试", 409)
         items.push(meta)
         return success(undefined)
       })
@@ -140,12 +136,6 @@ export class ChatSessionManager {
 
   private readRecent(id: string) {
     return this.sessions.loadRecent?.(id) ?? this.sessions.load(id)
-  }
-
-  /** Includes reservations while another host is creating a chat. No transcript IO. */
-  async isWorkspaceAssigned(workspaceId: string): Promise<Result<boolean>> {
-    const rows = await this.directory.read()
-    return rows.ok ? success(rows.data.some(item => item.workspaceId === workspaceId)) : rows
   }
 
   async list(): Promise<Result<SessionMeta[]>> {
@@ -229,6 +219,36 @@ export class ChatSessionManager {
     })
   }
 
+  async setProject(id: string, projectId: string | null): Promise<Result<void>> {
+    if (!sessionMetaSchema.shape.id.safeParse(id).success || !id.trim()) return failure("会话标识不能为空", 400)
+    if (projectId !== null && !sessionMetaSchema.shape.projectId.unwrap().safeParse(projectId).success)
+      return failure("项目标识无效", 400)
+    const owner = this.sessions.ownership
+    if (!owner) return failure("修改归属需要与文件工具共享会话锁")
+    return owner.runExclusive(sessionWorkspaceLock(id), async () => {
+      const state = await (this.sessions.inspectRecent?.(id) ?? this.readRecent(id))
+      if (!state.ok) return state
+      if (!state.data) return failure("会话不存在", 404)
+      let changed = false
+      const commit = () => this.directory.edit(items => {
+        const item = items.find(entry => entry.id === id)
+        if (!item) return failure("会话不存在", 404)
+        if ((item.projectId ?? null) === projectId) return success(undefined)
+        if (projectId === null) delete item.projectId
+        else item.projectId = projectId
+        item.membershipVersion = (item.membershipVersion ?? 0) + 1
+        item.updatedAt = Date.now()
+        changed = true
+        return success(undefined)
+      }, () => {
+        if (changed) emitSafely(this.events, { type: "session_project_changed", sessionId: id, detail: "会话所属项目已更新" })
+      })
+      if (projectId === null) return commit()
+      if (!this.projects) return failure("设置会话所属项目需要项目管理器", 400)
+      return this.projects.withActive(projectId, commit)
+    })
+  }
+
   async rename(id: string, title: string): Promise<Result<void>> {
     if (typeof title !== "string" || !title.trim()) return failure("会话标题不能为空")
     return this.directory.edit(items => {
@@ -273,7 +293,7 @@ export class ChatSessionManager {
     })
     // If directory cleanup fails after deletion, reads already hide the absent snapshot.
     if (!removed.ok) return removed
-    const forgotten = await this.forget(id)
+    const forgotten = await this.sessions.ownership!.runExclusive(sessionWorkspaceLock(id), () => this.forget(id))
     if (forgotten.ok) {
       this.unreadable.delete(id)
       emitSafely(this.events, { type: "session_deleted", sessionId: id, detail: "会话已删除" })

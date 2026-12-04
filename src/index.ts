@@ -18,7 +18,7 @@ export { TauriWorkspaceFiles, type TauriWorkspaceFS } from "./workspace/tauri.js
 // Host helpers — optional product wiring (slash commands, workers, config, orchestration)
 export * from "./config/index.js"
 export * from "./logging/logger.js"
-export { registerFileTools, registerProjectFileTools } from "./tools/workspace.js"
+export { registerFileTools, registerProjectFileTools, registerSessionFileTools } from "./tools/workspace.js"
 export * from "./tools/mcp.js"
 export * from "./tools/mcp-host.js"
 export * from "./tools/plan.js"

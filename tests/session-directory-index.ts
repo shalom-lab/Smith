@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { IDBFactory } from "fake-indexeddb"
-import { ChatSessionManager, EventBus, IndexedDBStorage, MemoryOwnership, MemoryStorage, PromptManager, StoredSessions,
+import { SessionManager, EventBus, IndexedDBStorage, MemoryOwnership, MemoryStorage, PromptManager, StoredSessions,
   type AgentEvent, type IStorage, type Result } from "../src/index.js"
 
 function value<T>(r: Result<T>): T { assert.ok(r.ok, r.msg); return r.data }
@@ -41,7 +41,7 @@ test("the sidebar loads only metadata, isolates broken snapshots, and recovers a
   }
   const store = new CountReads()
   const sessions = new StoredSessions(store, undefined, new MemoryOwnership())
-  const chats = new ChatSessionManager(store, sessions)
+  const chats = new SessionManager(store, sessions)
   const rows = []
   for (let i = 0; i < 40; i++) rows.push(value(await chats.create({ title: String(i) })))
   const id = rows[0].id
@@ -75,20 +75,21 @@ test("existing IndexedDB directories backfill activity once and remove the index
       history: [], expanded: [], active: false, rounds: 0, pending: null, prompt: "", remaining: [], updatedAt: 12
     }))
     value(await db.set("smith:session:bad", { historyFormat: -1 }))
-    const open = () => new ChatSessionManager(db, new StoredSessions(db, undefined, new MemoryOwnership()))
-    assert.deepEqual(value(await open().list()), [{ ...rows[0], updatedAt: 12 }, { ...rows[1], unreadable: true }])
+    const open = () => new SessionManager(db, new StoredSessions(db, undefined, new MemoryOwnership()))
+    assert.deepEqual(value(await open().list()), [{ ...rows[0], updatedAt: 12, workspaces: [] },
+      { ...rows[1], unreadable: true, workspaces: [] }])
     const index = value(await db.keys("smith:session-activity:"))
     assert.equal(index.length, 1)
     value(await open().delete("old"))
     assert.deepEqual(value(await db.keys("smith:session-activity:")), [])
-    assert.deepEqual(value(await open().list()), [{ ...rows[1], unreadable: true }])
+    assert.deepEqual(value(await open().list()), [{ ...rows[1], unreadable: true, workspaces: [] }])
   } finally { db.close() }
 })
 
 test("appending and changing the prompt preserve sealed pages and existing message IDs", async () => {
   const store = new CountPageReads(), sessions = new StoredSessions(store, undefined, new MemoryOwnership())
   const prompts = new PromptManager(store)
-  const chats = new ChatSessionManager(store, sessions, prompts)
+  const chats = new SessionManager(store, sessions, prompts)
   const { id } = value(await chats.create())
   const template = value(await prompts.create({ name: "Review", content: "Review this." }))
   value(await chats.addMessages(id, Array.from({ length: 96 }, (_, i) => ({ role: "user", content: String(i) }))))
@@ -111,7 +112,7 @@ test("appending and changing the prompt preserve sealed pages and existing messa
 test("clearing or deleting a paged chat needs only a healthy idle checkpoint, even when an older page is unreadable", async () => {
   const store = new CountPageReads()
   const sessions = new StoredSessions(store, undefined, new MemoryOwnership())
-  const chats = new ChatSessionManager(store, sessions)
+  const chats = new SessionManager(store, sessions)
   for (const action of ["clear", "delete"]) {
     const { id } = value(await chats.create({ title: "研究记录", providerId: "p", modelName: "m", systemPrompt: "记录出处" }))
     value(await chats.addMessages(id, Array.from({ length: 80 }, (_, i) => ({ role: "user", content: String(i) }))))
@@ -149,7 +150,7 @@ test("a throwing persistence observer cannot change a committed Result; lifecycl
   const observed: AgentEvent[] = []
   events.subscribe(e => observed.push(e))
   const sessions = new StoredSessions(store, { emit() { throw Error("unavailable observer") } }, new MemoryOwnership())
-  const chats = new ChatSessionManager(store, sessions, undefined, [], events)
+  const chats = new SessionManager(store, sessions, undefined, [], events)
   const { id } = value(await chats.create())
   value(await chats.rename(id, "new name"))
   value(await chats.clearMessages(id))

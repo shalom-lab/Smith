@@ -25,7 +25,7 @@ export function registerStatusTool(registry: ToolRegistry): Result<void> {
 }
 
 const diagnosticPhases: ReadonlySet<string> = new Set<AgentEvent["type"]>([
-  "session_loaded", "session_saved", "session_model_changed", "session_error", "notes_changed",
+  "session_loaded", "session_saved", "session_model_changed", "session_project_changed", "session_workspaces_changed", "session_error", "notes_changed",
   "context_ready", "model_capabilities", "model_start", "model_end", "waiting_user_reply",
   "waiting_approval", "tool_call", "tool_progress", "tool_result", "error", "stopped", "done", "output_truncated"
 ])

@@ -9,7 +9,13 @@ export const toolCategorySchema = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/, "�
 export type ToolCategory = z.infer<typeof toolCategorySchema>
 
 /** 校验宿主记录的任务授权范围，包含标识和版本。 */
-export const toolScopeSchema = z.object({ id: z.string().min(1), version: z.int().nonnegative() })
+export const toolScopeSchema = z.object({
+  id: z.string().min(1), version: z.int().nonnegative(),
+  /** 会话每次变更项目归属时递增。首次变更前省略。 */
+  membershipVersion: z.int().positive().optional(),
+  /** 会话范围保存任务开始时直接关联的挂载 ID。项目继承的权限由 version 限定。 */
+  sessionMounts: z.array(z.string().min(1)).readonly().optional()
+})
 
 /** 宿主在任务开始时记录的授权范围和版本。恢复同一任务时沿用这份范围。 */
 export type ToolScope = Readonly<z.infer<typeof toolScopeSchema>>

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { z } from "zod"
-import { ChatSessionManager, MemorySessions, MemoryStorage, ProviderManager, Smith, failure, success,
+import { SessionManager, MemorySessions, MemoryStorage, ProviderManager, Smith, failure, success,
   type LLMAdapter, type ModelBinding, type Result } from "../src/index.js"
 
 function value<T>(result: Result<T>): T {
@@ -16,7 +16,7 @@ function binding(modelName: string, generate: LLMAdapter["generate"], supportsTo
 
 test("a switch during generation applies after the outstanding tool returns, in the same session", { timeout: 5000 }, async () => {
   const sessions = new MemorySessions()
-  const chats = new ChatSessionManager(new MemoryStorage(), sessions)
+  const chats = new SessionManager(new MemoryStorage(), sessions)
   const { id } = value(await chats.create())
   const requests: string[] = []
   let executions = 0
@@ -46,7 +46,7 @@ test("a switch during generation applies after the outstanding tool returns, in 
 })
 
 test("failure to resolve the selected model does not send history to a fallback", async () => {
-  const sessions = new MemorySessions(), chats = new ChatSessionManager(new MemoryStorage(), sessions)
+  const sessions = new MemorySessions(), chats = new SessionManager(new MemoryStorage(), sessions)
   const { id } = value(await chats.create({ providerId: "fixture", modelName: "selected" }))
   let generated = 0
   const other = binding("other", async () => { generated++; return success({ role: "assistant", content: "ok" }) })
@@ -68,7 +68,7 @@ test("failure to resolve the selected model does not send history to a fallback"
 
 test("stopping during credential resolution prevents a late adapter from receiving the conversation", { timeout: 5000 }, async () => {
   const storage = new MemoryStorage(), sessions = new MemorySessions()
-  const chats = new ChatSessionManager(storage, sessions)
+  const chats = new SessionManager(storage, sessions)
   let started!: () => void, release!: () => void
   const waiting = new Promise<void>(resolve => { started = resolve })
   const gate = new Promise<void>(resolve => { release = resolve })

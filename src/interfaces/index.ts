@@ -20,8 +20,8 @@ export type {
 } from "./runtime.js"
 export type {
   SessionOwnership, Pending, PendingApproval, Session, SessionPending, HistoryPage, SessionInputQueue,
-  SessionStore, PagedSessionStore, StoredMessage, SessionResource, SessionStatus, SessionNote,
-  SessionNotePage, HistoryMatch, HistorySearchPage, MessageExcerpt, NewSession, SessionMeta, InputQueueEntry,
+  SessionManager, SessionDirectoryStore, ManagedSessionStore, SessionStore, PagedSessionStore, StoredMessage, SessionResource, SessionStatus, SessionNote,
+  SessionNotePage, HistoryMatch, HistorySearchPage, MessageExcerpt, NewSession, SessionMeta, SessionWorkspace, SessionWorkspaces, InputQueueEntry,
   InputRoute, ContextUsageSnapshot, SessionNoteInput, SessionNoteSummary, HistorySearch, MessageRead
 } from "./session.js"
 export type {
@@ -35,5 +35,6 @@ export type {
 } from "./tools.js"
 export type {
   WorkspaceText, WorkspaceWrite, WorkspaceEntry, WorkspaceDirectoryListing, WorkspaceFiles,
-  ProjectAccessSnapshot, TauriWorkspaceFS, Project, ProjectRoot, ProjectRootMode
+  TauriWorkspaceFS, Workspace, WorkspaceMount, WorkspaceRecord, WorkspaceStore, WorkspaceManager
 } from "./workspace.js"
+export type { ProjectAccessSnapshot, Project, ProjectWorkspace, ProjectWorkspaceMode, StoredProject, ProjectManager, ProjectStore } from "./project.js"

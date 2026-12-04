@@ -7,8 +7,9 @@ import { validateWorkspacePath, validateWorkspaceText } from "../workspace/files
 import { boundGuardRevision, STALE_APPROVAL, type ToolRegistry } from "./registry.js"
 import type { Result } from "../interfaces/result.js"
 import type { ApprovalBinding, ExecutionScope, GuardedTool } from "../interfaces/tools.js"
-import type { ProjectRoot, WorkspaceEntry, WorkspaceFiles, WorkspaceText } from "../interfaces/workspace.js"
-import type { ProjectManager } from "../workspace/projects.js"
+import type { WorkspaceEntry, WorkspaceFiles, WorkspaceText } from "../interfaces/workspace.js"
+import type { SessionWorkspaces } from "../interfaces/session.js"
+import type { ProjectManager, ProjectWorkspace } from "../interfaces/project.js"
 
 const pathSchema = z.string().min(1).describe("Path relative to the host workspace. Use / between components.")
   .transform((path, ctx) => {
@@ -88,59 +89,66 @@ function previewChange(path: string, current: WorkspaceText | null, text: string
     fragment(before.slice(start, before.length - suffix)) + "\n新文 " + fragment(text.slice(start, text.length - suffix))
 }
 
-async function targetToken(input: FileChange, revision: string | null, project?: RootTarget) {
+async function targetToken(input: FileChange, revision: string | null, target?: MountTarget) {
   const content = "text" in input ? { text: input.text } : { oldText: input.oldText, newText: input.newText }
   // Keep the serialized field order for outstanding smith.write_file/1 approvals.
   const payload = JSON.stringify({ path: input.path, ...content, expectedRevision: input.expectedRevision, revision,
-    ...(project && { destination: [project.projectId, project.root.id, project.root.workspaceId] }) })
+    ...(target && { destination: [target.scopeId, target.mount.id, target.mount.workspaceId] }) })
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload))
   const digest = Array.from(new Uint8Array(bytes), value => value.toString(16).padStart(2, "0")).join("")
   return JSON.stringify([revision, digest])
 }
 
-const rootSelector = { rootId: z.string().min(1).optional()
-  .describe("Directory ID from list_roots. Omit for the primary root. Paths are relative to this root.") }
-const rootsInput = z.strictObject({
+const mountSelector = { mountId: z.string().min(1).optional()
+  .describe("Directory ID from list_mounts. Omit for the default workspace. Paths are relative to this workspace.") }
+const mountsInput = z.strictObject({
   cursor: z.string().min(1).optional(),
   limit: z.number().int().min(1).max(64).default(16)
 })
-type ProjectFiles = {
-  projects: ProjectManager
-  projectId: string
+type ScopedFiles = {
+  kind: "session" | "project"
+  mounts: Pick<ProjectManager, "withMount" | "listMounts">
+  scopeId: string
   resolveWorkspace: (workspaceId: string) => WorkspaceFiles
 }
-type RootTarget = { projectId: string; root: ProjectRoot }
-type SelectedRoot = { rootId?: string }
+type MountTarget = { scopeId: string; mount: ProjectWorkspace }
+type SelectedMount = { mountId?: string }
 
 /** A single workspace retains its original schemas, result shapes and persisted write approvals. */
 export function registerFileTools(registry: ToolRegistry, files: WorkspaceFiles, binding?: ApprovalBinding): Result<void> {
   return installFiles(registry, { files }, binding)
 }
 
-/** Bind a registry to one project and resolve only roots authorized for the current task. */
-export function registerProjectFileTools(registry: ToolRegistry, projects: ProjectManager, projectId: string,
+/** Bind a registry to one project and resolve only mounts authorized for the current task. */
+export function registerProjectFileTools(registry: ToolRegistry, projects: ScopedFiles["mounts"], projectId: string,
   resolveWorkspace: (workspaceId: string) => WorkspaceFiles, binding?: ApprovalBinding): Result<void> {
-  return installFiles(registry, { projects, projectId, resolveWorkspace }, binding)
+  return installFiles(registry, { kind: "project", mounts: projects, scopeId: projectId, resolveWorkspace }, binding)
 }
 
-function installFiles(registry: ToolRegistry, source: { files: WorkspaceFiles } | ProjectFiles, binding?: ApprovalBinding) {
-  const project = "projects" in source ? source : undefined
-  const accessDenied = () => failure("本次任务没有此项目的目录授权", 403)
-  async function withFiles<T>(rootId: string | undefined, execution: ExecutionScope | undefined, access: "read" | "write",
-    run: (files: WorkspaceFiles, target?: RootTarget) => Promise<Result<T>>): Promise<Result<T>> {
+/** Install file tools for the combined project and session workspace grants. */
+export function registerSessionFileTools(registry: ToolRegistry, mounts: Pick<SessionWorkspaces, "listMounts" | "withMount">,
+  sessionId: string, resolveWorkspace: (workspaceId: string) => WorkspaceFiles, binding?: ApprovalBinding): Result<void> {
+  return installFiles(registry, { kind: "session", mounts, scopeId: sessionId, resolveWorkspace }, binding)
+}
+
+function installFiles(registry: ToolRegistry, source: { files: WorkspaceFiles } | ScopedFiles, binding?: ApprovalBinding) {
+  const scoped = "mounts" in source ? source : undefined
+  const accessDenied = () => failure("本次任务没有对应的目录授权", 403)
+  async function withFiles<T>(mountId: string | undefined, execution: ExecutionScope | undefined, access: "read" | "write",
+    run: (files: WorkspaceFiles, target?: MountTarget) => Promise<Result<T>>): Promise<Result<T>> {
     if ("files" in source) return run(source.files)
     const scope = execution?.toolScope
-    if (!scope || scope.id !== source.projectId) return accessDenied()
-    return source.projects.withRoot(scope, rootId, access, root =>
-      run(source.resolveWorkspace(root.workspaceId), { projectId: source.projectId, root }))
+    if (!scope || scope.id !== source.scopeId || (source.kind === "session") !== !!scope.sessionMounts) return accessDenied()
+    return source.mounts.withMount(scope, mountId, access, mount =>
+      run(source.resolveWorkspace(mount.workspaceId), { scopeId: source.scopeId, mount }))
   }
 
-  function fileGuard(name: "write_file" | "edit_file"): GuardedTool<FileChange & SelectedRoot,
-    { path: string; revision: string; rootId?: string }> {
+  function fileGuard(name: "write_file" | "edit_file"): GuardedTool<FileChange & SelectedMount,
+    { path: string; revision: string; mountId?: string }> {
     return {
-      revision: boundGuardRevision((project ? "smith.project." : "smith.") + name + "/1", binding),
+      revision: boundGuardRevision((scoped ? "smith." + scoped.kind + "." : "smith.") + name + "/1", binding),
       prepare(input, signal, execution) {
-        return withFiles(input.rootId, execution, "write", async (files, target) => {
+        return withFiles(input.mountId, execution, "write", async (files, target) => {
           const file = await waitWithSignal(signal, () => files.readText(input.path, signal))
           if (!file.ok && file.code !== 404) return file
           const revision = file.data?.revision ?? null
@@ -155,13 +163,13 @@ function installFiles(registry: ToolRegistry, source: { files: WorkspaceFiles } 
             if (!edit.ok) return edit
             text = edit.data
           }
-          const heading = target ? "项目目录 " + quoted(target.root.label) + " (" + quoted(target.root.id) + ")\n" : ""
+          const heading = target ? "工作区目录 " + quoted(target.mount.label) + " (" + quoted(target.mount.id) + ")\n" : ""
           return success({ preview: heading + previewChange(input.path, file.data, text),
             preconditionToken: await targetToken(input, revision, target) })
         })
       },
       executeApproved(input, token, signal, _progress, { execution }) {
-        return withFiles(input.rootId, execution, "write", async (files, target) => {
+        return withFiles(input.mountId, execution, "write", async (files, target) => {
           let parsed
           try { parsed = targetSchema.parse(JSON.parse(token)) }
           catch { return failure("文件审批标记无效，请重新预览", STALE_APPROVAL) }
@@ -179,7 +187,7 @@ function installFiles(registry: ToolRegistry, source: { files: WorkspaceFiles } 
           }
           signal.throwIfAborted()
           const written = await files.writeText(input.path, text, revision, signal)
-          return written.ok ? { ...written, data: { ...(target && { rootId: target.root.id }), path: input.path,
+          return written.ok ? { ...written, data: { ...(target && { mountId: target.mount.id }), path: input.path,
             revision: written.data.revision } } : written
         })
       }
@@ -187,27 +195,29 @@ function installFiles(registry: ToolRegistry, source: { files: WorkspaceFiles } 
   }
 
   return registry.registerBuiltinGroup(smithToolCategories.file, group => {
-    if (project) {
-      const roots = group.register("list_roots", "列出本次任务可用的项目目录、稳定 ID 和读写权限。Omit rootId in file tools to use the primary root.",
-        rootsInput, async ({ cursor = "", limit }, signal, _progress, { execution }) => {
+    if (scoped) {
+      const mounts = group.register("list_mounts", "列出本次任务可用的工作区目录、稳定 ID 和读写权限。Omit mountId in file tools to use the default workspace.",
+        mountsInput, async ({ cursor = "", limit }, signal, _progress, { execution }) => {
           const scope = execution?.toolScope
-          if (!scope || scope.id !== project.projectId) return accessDenied()
-          const available = await waitWithSignal(signal, () => project.projects.listRoots(scope))
+          if (!scope || scope.id !== scoped.scopeId || (scoped.kind === "session") !== !!scope.sessionMounts) return accessDenied()
+          const available = await waitWithSignal(signal, () => scoped.mounts.listMounts(scope))
           if (!available.ok) return available
-          const primaryRootId = available.data[0]?.id
-          const ordered = available.data.filter(root => root.id > cursor)
+          const first = available.data[0]?.id
+          const primaryMountId = scope.sessionMounts && scope.version === 0 && first !== scope.sessionMounts[0] ? undefined : first
+          const ordered = available.data.filter(mount => mount.id > cursor)
             .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
-          const items = ordered.slice(0, limit).map(({ id, label, mode }) => ({ rootId: id, label, mode }))
+          const items = ordered.slice(0, limit).map(mount => ({ mountId: mount.id, label: mount.label, mode: mount.mode,
+            ...("source" in mount && { source: mount.source }) }))
           const hasMore = ordered.length > limit
-          return success({ primaryRootId, items, hasMore, ...(hasMore && { nextCursor: ordered[limit - 1].id }) })
+          return success({ ...(primaryMountId && { primaryMountId }), items, hasMore, ...(hasMore && { nextCursor: ordered[limit - 1].id }) })
         })
-      if (!roots.ok) return roots
+      if (!mounts.ok) return mounts
     }
     if (!("files" in source) || source.files.listDirectory) {
       const listed = group.register("list_files", "列出工作区目录的直接子项。Browse file or directory names; continue with the same directory and nextCursor.",
-        project ? listInput.extend(rootSelector) : listInput,
-        (input: z.output<typeof listInput> & SelectedRoot, signal, _progress, { execution }) =>
-          withFiles(input.rootId, execution, "read", async (files, target) => {
+        scoped ? listInput.extend(mountSelector) : listInput,
+        (input: z.output<typeof listInput> & SelectedMount, signal, _progress, { execution }) =>
+          withFiles(input.mountId, execution, "read", async (files, target) => {
             if (!files.listDirectory) return failure("此目录未提供浏览能力", 501)
             const { directory, cursor = "", limit } = input
             const result = await waitWithSignal(signal, () => files.listDirectory!(directory, signal))
@@ -216,15 +226,15 @@ function installFiles(registry: ToolRegistry, source: { files: WorkspaceFiles } 
               .filter(row => row.key > cursor).sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
             const items = ordered.slice(0, limit).map(({ entry }) => ({ path: entry.path, kind: entry.kind }))
             const hasMore = ordered.length > limit
-            return success({ ...(target && { rootId: target.root.id }), items, hasMore,
+            return success({ ...(target && { mountId: target.mount.id }), items, hasMore,
               ...(hasMore && { nextCursor: ordered[limit - 1].key }) })
           }))
       if (!listed.ok) return listed
     }
     const read = group.register("read_file", "分段读取工作区文本文件。Read text, then continue with nextOffset and revision.",
-      project ? readInput.extend(rootSelector) : readInput,
-      (input: z.output<typeof readInput> & SelectedRoot, signal, _progress, { execution }) =>
-        withFiles(input.rootId, execution, "read", async (files, target) => {
+      scoped ? readInput.extend(mountSelector) : readInput,
+      (input: z.output<typeof readInput> & SelectedMount, signal, _progress, { execution }) =>
+        withFiles(input.mountId, execution, "read", async (files, target) => {
           const { path, offset, length, revision } = input
           const file = await waitWithSignal(signal, () => files.readText(path, signal))
           if (!file.ok) return file
@@ -233,14 +243,14 @@ function installFiles(registry: ToolRegistry, source: { files: WorkspaceFiles } 
           if (offset > text.length || splitsCharacter(text, offset)) return failure("文件偏移量超出范围或位于字符中间", 400)
           let end = Math.min(offset + length, text.length)
           if (splitsCharacter(text, end)) end--
-          return success({ ...(target && { rootId: target.root.id }), path, text: text.slice(offset, end),
+          return success({ ...(target && { mountId: target.mount.id }), path, text: text.slice(offset, end),
             revision: file.data.revision, offset, totalLength: text.length, nextOffset: end < text.length ? end : null })
         }))
     if (!read.ok) return read
     const write = group.registerGuarded("write_file", "新建或替换工作区文本文件。Write complete file text; use expectedRevision for edits.",
-      project ? writeInput.extend(rootSelector) : writeInput, fileGuard("write_file"))
+      scoped ? writeInput.extend(mountSelector) : writeInput, fileGuard("write_file"))
     if (!write.ok) return write
     return group.registerGuarded("edit_file", "局部编辑已有工作区文件。Use read_file first, then replace one unique literal match at its revision.",
-      project ? editInput.extend(rootSelector) : editInput, fileGuard("edit_file"))
+      scoped ? editInput.extend(mountSelector) : editInput, fileGuard("edit_file"))
   })
 }
