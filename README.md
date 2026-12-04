@@ -2,6 +2,8 @@
 
 ![Smith · TypeScript Agent Harness](assets/brand/smith-banner.png)
 
+[内核技术文档](https://shalom-lab.github.io/Smith/) · [接口索引](https://shalom-lab.github.io/Smith/interfaces.html)
+
 Smith 是一个可嵌入终端、浏览器和桌面应用的 TypeScript Agent 内核。宿主选择模型、存储和工具，Smith 负责维护对话并执行工具调用。遇到信息不足或需要授权的操作时，Smith 会保存进度，等用户回答或批准后继续。
 
 ## 快速开始

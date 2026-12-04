@@ -1,0 +1,25 @@
+# 会话与持久化
+
+一段会话有三种需要分别管理的数据：目录信息（标题、模型选择和项目关联）、执行快照（历史、任务状态和等待记录）、等待消费的输入。宿主用 `ChatSessionManager` 管理目录，运行时通过 `SessionStore` 装载和保存快照，`SessionInbox` 负责收件箱。
+
+## 会话仓库
+
+实现 `SessionStore.load(id, origin?)` 和 `save(id, session)`。加载一个尚未创建的普通会话返回成功的 `null`；受管会话设置 `requireExisting` 后，已删除的会话返回 404。一个快照里的历史、待执行调用和审批记录必须对应同一进度，否则重新打开时会重复或跳过动作。
+
+`PagedSessionStore` 增加 `loadRecent`、`saveRecent`、`prependHistory`、`archivedCallIds`。运行时检查这组方法是否齐全，决定使用分页或完整快照。增量保存适用于尾部追加与执行元数据。修改旧消息时要完整加载并保存。[会话仓库](https://github.com/shalom-lab/Smith/blob/83b3636/src/session/store.ts)
+
+## 存储驱动与执行权
+
+| 契约 | 关键约定 |
+| --- | --- |
+| `IStorage` | 必须实现 JSON 值的 `get/set/remove`。键不存在时 `get` 返回成功的 `null` |
+| `keys(prefix)?` | 按区分大小写的字面前缀枚举键 |
+| `applyBatch(changes)?` | 一次提交主记录和索引。若任意一项失败，整批键保持提交前的值 |
+| `SessionOwnership.runExclusive(id, action)` | 所有访问同一后端的协作写入方须共享同一锁域 |
+| `tryRunExclusive?` | 已有所有者时立即返回 `undefined`，调用方可以推迟执行 |
+
+单进程演示可以用内存实现；浏览器持久化可以选 IndexedDB，Node 宿主可以选 SQLite。后端存储和并发协调是两个独立契约。[存储签名](https://github.com/shalom-lab/Smith/blob/83b3636/src/storage/storage.ts) · [会话所有权](https://github.com/shalom-lab/Smith/blob/83b3636/src/session/ownership.ts)
+
+## 历史、笔记与排队输入
+
+`SessionHistoryReader` 按页搜索或读取历史消息，`SessionNotes` 按会话保存显式笔记。需补充当前任务的输入携带任务身份，排队输入等待后续任务。使用持久化收件箱时，要让消费回执和执行快照相互对应，重启后才能判断同一条输入是否已经消费。[输入收件箱](https://github.com/shalom-lab/Smith/blob/83b3636/src/session/inbox.ts) · [历史分页](https://github.com/shalom-lab/Smith/blob/83b3636/src/session/history-pages.ts) · [重启测试](https://github.com/shalom-lab/Smith/blob/83b3636/tests/sqlite-restart.ts)

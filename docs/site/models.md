@@ -1,0 +1,32 @@
+# 模型与上下文
+
+运行时处理统一的消息结构，宿主选择供应商和模型，协议适配器处理 HTTP 请求与回复。新增供应商时，从模型绑定和下面的生成接口开始。
+
+## 从会话选到模型
+
+`ModelBinding` 将 `model`（提供方和模型名）、`adapter`、`supportsTools` 和 `budget` 绑定在一起。`routeKey` 可区分相同模型名指向的不同连接，内容应排除密钥。`ModelCatalogAdapter.listModels(signal)` 是独立的可选能力，适合宿主的模型选择器。
+
+## 请求构建与预算
+
+```ts
+type ContextBuilder = (
+  prompt: string, history: readonly Message[], tools: readonly ToolSpec[],
+  selection: ModelBinding, signal: AbortSignal
+) => Result<ModelRequest> | Promise<Result<ModelRequest>>
+```
+
+`Budget.window`、`reserve` 和 `count(request)` 必须使用同一计量单位。预算包含工具声明，并为输出预留空间。裁剪历史时要把 assistant 的工具调用和对应结果一起保留。分页历史允许从最近一页向前扩展。宿主可用 `previewContextUsage(draft)` 在用户发送前估算请求大小。[上下文选择](https://github.com/shalom-lab/Smith/blob/83b3636/src/model/context.ts) · [分页预算测试](https://github.com/shalom-lab/Smith/blob/83b3636/tests/paged-context.ts)
+
+## 生成契约与协议路由
+
+```ts
+interface LLMAdapter {
+  generate(request: ModelRequest, signal: AbortSignal,
+    onTextDelta?: (text: string) => void): Promise<Result<Reply>>
+  continuationScope?(model?: ModelConfig): string
+}
+```
+
+`ModelRequest` 携带消息、工具描述和可选模型配置。流式回调交付新增的文本片段。最终 `Reply` 是完整 assistant 消息，可包含 `calls`。每个工具调用有 `id/name/args`；后续 tool 消息通过 `callId` 与它配对。生成被长度限制截断时，适配器设置 `stopReason: 'length'`。供应商的私有续传数据应绑定到原连接作用域。
+
+`createOpenAIAdapter(options, protocol?)` 接受 `responses` 或 `chat-completions`。显式协议优先；默认仅对官方 `https://api.openai.com/v1` 使用 Responses，其他兼容端点默认 Chat Completions。宿主解析每模型的协议设置后将协议交给工厂。适配器负责将同一段历史编码为各自的输入格式，并还原工具回执。[模型类型](https://github.com/shalom-lab/Smith/blob/83b3636/src/model/adapter.ts) · [协议路由](https://github.com/shalom-lab/Smith/blob/83b3636/src/model/openai-protocol.ts) · [Responses 回放测试](https://github.com/shalom-lab/Smith/blob/83b3636/tests/responses-replay.ts)

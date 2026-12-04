@@ -1,0 +1,39 @@
+# 宿主接入
+
+`Smith` 持有可跨会话复用的模型选择器、事件总线、会话仓库和工具注册表。`open()` 为给定的会话创建一个 `AgentRuntime` 控制器。多轮对话要保留同一个仓库和 `sessionId`。
+
+## 跑通第一次对话 {#first-run}
+
+在内核仓库执行 `npm ci`，再运行 `npm run smith`。参考 CLI 可以离线运行。以下是把同一套内核接到自己宿主中的最小示例。这个模型返回固定文本，便于先验证装配。
+
+```ts
+import { Smith, success, type ModelBinding } from 'smith-agent-harness'
+
+const binding: ModelBinding = {
+  model: { providerId: 'local', modelName: 'demo' },
+  supportsTools: false,
+  budget: { window: 4096, reserve: 256, count: r => JSON.stringify(r).length },
+  adapter: { async generate() {
+    return success({ role: 'assistant' as const, content: '已收到' })
+  } }
+}
+const smith = new Smith({ currentModel: () => binding })
+const chat = smith.open({ sessionId: 'demo', systemPrompt: '用中文回答。' })
+const result = await chat.send('你好')
+if (result.ok && result.data.status === 'done') console.log(result.data.text)
+```
+
+## 装配契约
+
+| 接口 | 宿主提供 | Smith 的行为 |
+| --- | --- | --- |
+| `SmithOptions` | 必填 `currentModel()`；可注入 `sessions`、`events`、`registry`、`logger` | 默认创建内存会话、事件总线和工具注册表 |
+| `SmithSessionOptions` | 必填 `sessionId` 和 `systemPrompt`；可传授权、模型请求预算、取消信号 | `open()` 将授权收窄为当前会话可用的工具集合。默认模型请求上限为 16 |
+| `SessionModels` | `directory.getModel(sessionId)` 和 `resolve(selection, signal)` | 根据会话所选提供方和模型解析绑定，核对返回的身份。打开会话时显式提供的 `currentModel` 优先 |
+| `Result<T>` | 调用方先检查 `ok` | 成功时读取 `data`；失败时读取 `code`、`msg` 和 `notifyType` |
+
+## 观察执行
+
+`smith.events.subscribe((event, standard) => …)` 返回取消订阅函数。用 `event.type` 区分模型增量、工具结果和等待事件；用 `standard.traceId` 关联执行链。工具事件带有 `callId`。关闭界面组件时取消订阅，关闭宿主时调用 `smith.close()` 解绑日志器。
+
+[装配实现](https://github.com/shalom-lab/Smith/blob/83b3636/src/smith.ts) · [事件定义](https://github.com/shalom-lab/Smith/blob/83b3636/src/core/events.ts) · [CLI 接入示例](https://github.com/shalom-lab/Smith/blob/83b3636/examples/smith.ts)

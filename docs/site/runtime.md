@@ -1,0 +1,31 @@
+# 一次任务如何执行
+
+在当前公开版本中，`AgentRuntime` 持有取消控制器、会话执行权和模型循环。一次用户输入可能要调用多次模型，期间可以暂停等待人类决定。
+
+## 输入与恢复入口
+
+| 当前状态 | 调用 | 调用方应处理什么 |
+| --- | --- | --- |
+| 会话空闲 | `send(text)` 或 `run(input)` | 读取 `Result`，再按 `Outcome.status` 分支 |
+| 正在执行，需要补充要求 | `steer(text)`；`send(text)` 也可以转成补充输入 | `send` 返回 `steered` 表示已接收补充，界面继续观察原任务 |
+| 后面还有独立任务 | `queue(text)`、`runQueued()` | 输入存入收件箱；排队成功和任务完成是两个时间点 |
+| `waiting_user_reply` | `resume(callId, answers)` | 使用待回答记录的调用 ID 和结构化答案 |
+| `waiting_approval` | `approve(approvalId)` 或 `deny(approvalId)` | 显示保存的预览，并回传同一审批 ID |
+| 操作结果待核实 | `checkOperation(operationId)` | 先确认副作用，再决定是否调用 `retryOperation` |
+| 需要停止 | `stop()` | 处理取消结果；已提交的外部操作仍可能需要核实 |
+
+`done` 返回最终文本。`truncated` 返回被截断的文本，宿主应显示截断状态。模型请求预算耗尽会走失败分支。等待回答和等待审批都属于成功返回的运行状态。
+
+## 轮、任务与调用怎样对应
+
+| 标识或计数 | 含义 |
+| --- | --- |
+| `sessionId` | 持续对话的身份，多次用户输入可以复用 |
+| `Session.taskId` | 当前任务；工具读到的 `ExecutionScope.executionId` 与之相同 |
+| `traceId`、`subTraceId` | 关联执行事件以及子 Agent 的链路 |
+| `rounds` | 当前任务的模型轮次计数；一次模型回复可以提出多个工具调用 |
+| `callId`、`approvalId`、`operationId` | 分别配对工具调用与结果、某次审批、需要核实的副作用 |
+
+统计界面的“步数”时应声明采用模型轮次还是工具调用次数。用于恢复追问的参数是 `callId`，审批入口使用 `approvalId`。本页所依据的版本没有公开的 `resumeTask(taskId)` 方法。
+
+[运行控制器](https://github.com/shalom-lab/Smith/blob/83b3636/src/runtime/agent.ts) · [Outcome 定义](https://github.com/shalom-lab/Smith/blob/83b3636/src/runtime/types.ts) · [审批与副作用核实](https://github.com/shalom-lab/Smith/blob/83b3636/src/runtime/approval.ts)
