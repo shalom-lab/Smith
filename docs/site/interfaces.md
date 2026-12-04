@@ -25,4 +25,24 @@
 | `smith-agent-harness/adapters/storage` | 存储驱动与宿主存储工厂 |
 | `smith-agent-harness/workspace/node` | Node 本地目录驱动 |
 
+## Promise 和失败值
+
+供宿主直接调用的异步门面通常返回 `Promise<Result<T>>`。`Result` 是判别联合，必须先判断 `ok` 才能读取 `data`。失败分支的 `data` 固定为 `null`，`code` 是非零数字，`notifyType` 提示默认使用 toast 还是需要阻断操作的 alert。
+
+```ts
+const result = await chat.send('整理这份草稿')
+if (!result.ok) {
+  if (result.notifyType === 'alert') await showBlockingError(result.msg)
+  else showError(result.msg)
+} else if (result.data.status === 'waiting_approval') {
+  showApproval(result.data.pending)
+}
+```
+
+模型或存储适配器可以在内部抛异常；进入内核边界时会转换为 `Result`。`AbortSignal` 取消以失败值报告，提交后发生的文件或网络副作用需要单独核实。
+
+## 对外入口的边界
+
+包只声明四个子路径：根入口、`/core`、`/adapters/openai`、`/adapters/storage` 与 `/workspace/node`。根入口包含完整导出，以维持嵌入式宿主接入；`/core` 是稳定运行契约；adapter 子路径用于替换模型或存储实现；Node 工作区子路径包含需要 Node 平台的文件驱动。浏览器、Tauri 和 config、MCP、编排能力目前由根入口导出。新增导出必须同时更新 package.json 的 exports 和本页索引，避免消费者导入到未发布的源码内部路径。
+
 [公共导出](https://github.com/shalom-lab/Smith/blob/83b3636/src/index.ts) · [包入口清单](https://github.com/shalom-lab/Smith/blob/83b3636/package.json) · [内部模块交接点](./internals)

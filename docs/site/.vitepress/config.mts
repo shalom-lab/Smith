@@ -16,6 +16,7 @@ export default defineConfig({
         { text: '总览', link: '/' },
         { text: '宿主接入', link: '/host' },
         { text: '任务执行', link: '/runtime' },
+        { text: '源码模块地图', link: '/module-map' },
         { text: '会话与持久化', link: '/sessions' },
         { text: '模型与上下文', link: '/models' },
         { text: '工具与权限', link: '/tools' },
