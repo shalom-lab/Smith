@@ -2,7 +2,7 @@
 
 > **通俗解释**：这一页带你从文件夹一路找到具体代码，看看每个模块接哪一棒。
 
-以仓库的 src/ 为准。本页回答「一个职责落在哪些文件」，[内部协作接口](./internals)解释这些文件如何交接。
+读这页不需要先懂代码。我们只跟一件事：用户请 Smith 改文件时，消息从哪里进，最后由谁保存。
 
 ## 模块依赖关系
 
@@ -10,42 +10,38 @@
 
 宿主只需面向内核定义的接口装配具体实现。核心运行路径由 Smith 组合根建立，会话控制器持有任务执行权，持久化、模型和工具通过契约接入。
 
-```mermaid
-flowchart LR
-  Host[宿主应用] --> Facade[smith.ts 装配]
-  Facade --> Runtime[runtime AgentRuntime]
-  Runtime --> Model[model 上下文和 LLMAdapter]
-  Runtime --> Store[session SessionStore]
-  Runtime --> Tools[tools ScopedTools]
-  Tools --> FS[workspace 文件能力]
-  Store --> Storage[storage IStorage]
-  Runtime --> Events[core EventSink]
-  Facade --> Adapters[平台与协议适配器]
-  Adapters --> Storage
-  Adapters --> FS
-  Runtime -. optional .-> Orchestration[orchestration Delegation]
-  Host -. optional .-> Workers[host Worker 和 slash]
+把「把草稿标题改成周报」按实际顺序读一遍：
+
+```text
+宿主收到用户消息
+  └─ smith.ts 准备会话、模型和工具
+      └─ runtime/agent.ts 判断接下来做什么
+          ├─ model/ 组织上下文并请求模型
+          ├─ tools/ 按权限执行模型请求的工具
+          │   └─ workspace/ 读取或修改文件
+          ├─ session/ 保存聊天和任务进度
+          │   └─ storage/ 把数据写入数据库或浏览器存储
+          └─ core/ 发出状态变化，宿主更新界面
 ```
 
-箭头表示调用或装配关系。model/、session/、tools/ 的契约由内核定义，Node、浏览器、SQLite、IndexedDB 和模型 HTTP 协议的具体实现沿接口注入。config/、MCP、日志及编排是宿主按需加入的能力。
+这只是调用顺序，不代表每条消息都会走到文件写入。用户只问问题时，模型回答后运行就结束。运行在 Node、浏览器或 Tauri 时，宿主提供对应的文件和存储实现。
 
 ## 运行时子模块
 
 > **通俗解释**：运行时是任务的领班。下面每个文件负责一段小工作，合起来让任务能执行、等待、保存和恢复。
 
-| 文件 | 单一职责 | 与相邻模块的交接 |
+| 文件 | 通俗说法 | 实际接手的工作 |
 | --- | --- | --- |
-| agent.ts | 会话级控制器和执行循环，协调输入、停止、队列及模型调用 | 创建模型请求、传递回执，并处理多步运行 |
-| approval.ts | 管理等待审批、批准、拒绝和操作结果记录 | 通过服务 facade 读写快照和有授权的工具 |
-| ask-user.ts | 把结构化问题交给用户或可用委派 | 保存 callId 对应的问题与恢复上下文 |
-| inbox-queue.ts | 原子追加、读取、消费排队输入 | 与会话收件箱核对 task ID 和模型路由 |
-| session-io.ts | 封装近期读取、完整快照读取及增量保存 | 依据仓库能力选择存取路径 |
-| interruption.ts | 保存被打断状态和操作核实所需的记录 | 交给运行时重新载入；核实实现由工具注册时提供 |
-| approval.ts | 保存工具操作结果并核实待定副作用 | 用注册的 outcome check 判断是否执行过 |
-| tool-builtins.ts | 为运行循环装配内核工具 | 将执行工具转交给授权工具作用域 |
-| services.ts | 供提问、审批、队列等内部模块复用的窄依赖出口 | 访问会话和工具，不反向依赖运行时具体类 |
+| agent.ts | 任务的调度员 | 接收消息，调用模型或工具，并决定继续、等待还是结束 |
+| approval.ts | 处理需要人点头的操作 | 显示预览、接收批准或拒绝，并核对操作是否完成 |
+| ask-user.ts | 向用户补问缺少的信息 | 保存问题，等宿主传回答案 |
+| inbox-queue.ts | 暂存还没处理的消息 | 按顺序取出输入，确认它对应哪个会话和任务 |
+| session-io.ts | 会话进度的读写入口 | 选择读最近记录还是完整记录，并保存检查点 |
+| interruption.ts | 处理任务被打断的现场 | 记下哪些步骤已经发生，让下次可以接着查 |
+| tool-builtins.ts | 装配 Smith 自带的工具 | 把计划、历史等工具交给当前会话使用 |
+| services.ts | 共享给辅助模块的公用工具箱 | 提供会话读写、事件发送和授权工具，不负责调度任务 |
 
-当前公开版本把核心循环保留在 agent.ts，职责清晰的辅助逻辑放在相邻文件。任务动作使用内部类型统一进入同一个状态推进路径；会话快照是等待和中断恢复的持久化来源。
+例如，审批逻辑需要保存状态时会请求会话读写能力。它不直接接管整个运行循环，等结果记好后再把控制权交回 agent.ts。当前公开版本把核心循环保留在 agent.ts，辅助文件处理可独立说明的工作。
 
 ## 横向模块
 
