@@ -27,6 +27,18 @@ interface LLMAdapter {
 }
 ```
 
+### 同一次工具调用怎样发给两种协议
+
+假设模型提出 `rename_draft`，调用 ID 是 `rename-1`。工具执行完毕后，下一次生成必须同时看到原调用与对应结果。下表列出 Smith 两个适配器使用的实际字段。
+
+| 交接点 | Chat Completions | Responses |
+| --- | --- | --- |
+| 对话输入 | 请求体的 `messages` 数组 | 请求体的 `input` 数组 |
+| 模型提出工具调用 | assistant 消息的 `tool_calls[]`，包含 `id`、`function.name`、`function.arguments` | `type: "function_call"` 条目，包含 `call_id`、`name`、`arguments` |
+| 工具回执 | `role: "tool"`，以 `tool_call_id` 配对，`content` 为序列化的 Smith 结果 | `type: "function_call_output"`，以 `call_id` 配对，`output` 为序列化的 Smith 结果 |
+
+两列中的关联值都是 `rename-1`。Responses 返回的条目还可能有自己的 `id`；将它误用为 `call_id` 会破坏工具回执的配对。[Chat 编码](https://github.com/shalom-lab/Smith/blob/83b3636/src/model/openai-compatible.ts) · [Responses 编码](https://github.com/shalom-lab/Smith/blob/83b3636/src/model/openai-responses.ts)
+
 `ModelRequest` 携带消息、工具描述和可选模型配置。流式回调交付新增的文本片段。最终 `Reply` 是完整 assistant 消息，可包含 `calls`。每个工具调用有 `id/name/args`；后续 tool 消息通过 `callId` 与它配对。生成被长度限制截断时，适配器设置 `stopReason: 'length'`。供应商的私有续传数据应绑定到原连接作用域。
 
 `createOpenAIAdapter(options, protocol?)` 接受 `responses` 或 `chat-completions`。显式协议优先；默认仅对官方 `https://api.openai.com/v1` 使用 Responses，其他兼容端点默认 Chat Completions。宿主解析每模型的协议设置后将协议交给工厂。适配器负责将同一段历史编码为各自的输入格式，并还原工具回执。[模型类型](https://github.com/shalom-lab/Smith/blob/83b3636/src/model/adapter.ts) · [协议路由](https://github.com/shalom-lab/Smith/blob/83b3636/src/model/openai-protocol.ts) · [Responses 回放测试](https://github.com/shalom-lab/Smith/blob/83b3636/tests/responses-replay.ts)

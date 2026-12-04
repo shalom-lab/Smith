@@ -21,6 +21,10 @@ export default defineConfig({
         { text: '工具与权限', link: '/tools' },
         { text: '项目与工作区', link: '/workspace' }
       ] },
+      { text: '接入实作', items: [
+        { text: '给工具接入审批', link: '/approval-walkthrough' },
+        { text: '刷新与中断恢复', link: '/recovery' }
+      ] },
       { text: '参考', items: [
         { text: '接口索引', link: '/interfaces' },
         { text: '内部协作接口', link: '/internals' },

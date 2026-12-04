@@ -16,6 +16,8 @@
 
 ## 导入路径
 
+宿主需要读取某个会话当前的等待记录时，使用 `getSessionStatus(sessions, sessionId, options?)`。它返回 `Result<SessionStatus | null>`，各分支及后续调用见[检查点与恢复](./recovery)。编写需要人类审批的工具时，可对照[完整运行示例](./approval-walkthrough)查看 `GuardedTool` 两个方法如何配合。
+
 | 包入口 | 主要用途 |
 | --- | --- |
 | `smith-agent-harness` | 内核、工具、项目与可选宿主组件的公共入口 |

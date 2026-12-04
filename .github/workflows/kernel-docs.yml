@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'docs/site/**'
+      - 'examples/approval-walkthrough.js'
       - '.github/workflows/kernel-docs.yml'
   workflow_dispatch:
 
@@ -25,7 +26,12 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: docs/site/package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            docs/site/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: node examples/approval-walkthrough.js
       - run: npm ci
         working-directory: docs/site
       - run: npm run build

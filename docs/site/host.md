@@ -4,7 +4,7 @@
 
 ## 跑通第一次对话 {#first-run}
 
-在内核仓库执行 `npm ci`，再运行 `npm run smith`。参考 CLI 可以离线运行。以下是把同一套内核接到自己宿主中的最小示例。这个模型返回固定文本，便于先验证装配。
+使用 Node.js 22.16 或更高版本，在内核仓库根目录执行 `npm ci`，再运行 `npm run smith`。参考 CLI 可以离线运行。下方 TypeScript 片段展示宿主装配；想从命令行跑一个带工具调用和审批的完整脚本，可直接使用[审批实作](./approval-walkthrough)。
 
 ```ts
 import { Smith, success, type ModelBinding } from 'smith-agent-harness'
