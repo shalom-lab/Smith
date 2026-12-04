@@ -33,6 +33,8 @@ test("a host can recover questions and approval previews and act on their persis
   assert.equal(awaitingQuestion.data?.status, "waiting_user_reply")
   const question = (await getSessionStatus(openStore(), "s")).data
   assert.ok(question?.status === "waiting_user_reply")
+  assert.ok(question.taskId)
+  assert.deepEqual(await open().resumeTask(question.taskId), awaitingQuestion)
   assert.deepEqual(question.pending.questions, [{ id: "text", kind: "text", prompt: "What should we save?" }])
   assert.equal(requests, 1)
   const answer = await open().resume(question.pending.callId, [{ questionId: "text", text: "example" }])
@@ -42,9 +44,10 @@ test("a host can recover questions and approval previews and act on their persis
   assert.deepEqual(approval.pending, { approvalId: approval.pending.approvalId, preview: "Append one note",
     call: { id: "append", name: "append" } })
   assert.equal(approval.taskId, question.taskId)
+  assert.deepEqual(await open().resumeTask(question.taskId), answer)
   assert.equal(writes, 0)
   assert.equal(requests, 2)
-  const done = await open().approve(approval.pending.approvalId)
+  const done = await open().approvals.approve(approval.pending.approvalId)
   assert.equal(done.data?.status, "done")
   assert.equal(writes, 1)
   const latest = await getSessionContextUsage(openStore(), "s")
@@ -78,4 +81,60 @@ test("an idle checkpoint exposes just the handles for verifying unresolved tool 
   assert.ok(saved.ok)
   const checkpoint = await getSessionStatus(sessions, "s")
   assert.deepEqual(checkpoint, success({ status: "idle", unresolvedOperations: [{ operationId, toolName: "append" }] }))
+})
+
+test("conflicting checkpoints cannot replace a valid head or be resumed after restart", async () => {
+  const storage = new MemoryStorage()
+  const sessions = new StoredSessions(storage)
+  const idle = { active: false, prompt: "", history: [], pending: null, remaining: [], expanded: [], rounds: 0 }
+  const pending = { callId: "q", questions: [{ id: "q1", kind: "text" as const, prompt: "Which?" }] }
+  const call = { id: "write", name: "append", args: {} }
+  const approval = { approvalId: "a", call, preview: "Append", preconditionToken: "v1" }
+  assert.ok((await sessions.save("s", idle)).ok)
+  const good = await storage.get("smith:session:s")
+  for (const fields of [{ pending, approval, inFlight: null }, { pending, approval: null, inFlight: call }, { pending: null, approval, inFlight: call }]) {
+    const invalid = { ...idle, active: true, ...fields }
+    // A JS host or an older database can supply records outside the TypeScript contract.
+    // @ts-expect-error The public Session type must reject every conflicting pair.
+    const unchecked: Session = invalid
+    assert.equal((await sessions.save("s", unchecked)).code, 409)
+    assert.deepEqual(await storage.get("smith:session:s"), good)
+    assert.ok((await storage.set("smith:session:legacy", invalid)).ok)
+    assert.equal((await new StoredSessions(storage).loadRecent("legacy")).code, 409)
+
+    let saves = 0, requests = 0
+    const custom = { load: async () => success(unchecked), save: async () => { saves++; return success(undefined) } }
+    const runtime = new AgentRuntime({ sessions: custom, sessionId: "custom", systemPrompt: "",
+      ...currentTestModel({ async generate() { requests++; return failure("unexpected model request") } }),
+      tools: new ToolRegistry().scope(new Map()), maxModelRequests: 1 })
+    assert.equal((await getSessionStatus(custom, "custom")).code, 409)
+    assert.equal((await runtime.resume("q", [{ questionId: "q1", text: "x" }])).code, 409)
+    assert.equal((await runtime.approvals.approve("a")).code, 409)
+    assert.equal(requests, 0)
+    assert.equal(saves, 0)
+  }
+})
+
+test("idle snapshots reject outstanding questions, approvals and in-flight calls", async () => {
+  const storage = new MemoryStorage()
+  const sessions = new StoredSessions(storage)
+  const idle = { active: false, prompt: "", history: [], pending: null, remaining: [], expanded: [], rounds: 0 }
+  const call = { id: "c", name: "append", args: {} }
+  const pending = { callId: "q", questions: [{ id: "q", kind: "text" as const, prompt: "Which?" }] }
+  const approval = { approvalId: "a", call, preview: "Append", preconditionToken: "v1" }
+  assert.ok((await sessions.save("s", idle)).ok)
+  const original = await storage.get("smith:session:s")
+  const runtime = new AgentRuntime({ sessions, sessionId: "legacy", systemPrompt: "",
+    ...currentTestModel({ async generate() { throw Error("unexpected model request") } }),
+    tools: new ToolRegistry().scope(new Map()), maxModelRequests: 1 })
+  for (const fields of [{ pending, approval: null, inFlight: null }, { pending: null, approval, inFlight: null },
+    { pending: null, approval: null, inFlight: call }]) {
+    const invalid = { ...idle, ...fields }
+    assert.equal((await sessions.save("s", invalid)).code, 409)
+    assert.deepEqual(await storage.get("smith:session:s"), original)
+    assert.ok((await storage.set("smith:session:legacy", invalid)).ok)
+    assert.equal((await getSessionStatus(sessions, "legacy")).code, 409)
+    assert.equal((await runtime.stop()).code, 409)
+    assert.deepEqual(await storage.get("smith:session:legacy"), success(invalid))
+  }
 })

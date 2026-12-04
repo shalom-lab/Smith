@@ -1,5 +1,6 @@
 import { z } from "zod"
-import { failure, type Result } from "./result.js"
+import { failure } from "./result.js"
+import type { Result } from "../interfaces/result.js"
 
 export const failedResultSchema = z.object({
   ok: z.literal(false), code: z.number().refine(code => code !== 0),

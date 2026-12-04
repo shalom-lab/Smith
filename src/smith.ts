@@ -1,52 +1,13 @@
 import { EventBus } from "./core/events.js"
-import type { ModelBinding } from "./model/adapter.js"
-import { AgentRuntime, type RuntimeOptions } from "./runtime/agent.js"
-import { MemorySessions, type SessionStore } from "./session/store.js"
-import type { InputRoute } from "./session/inbox.js"
-import { ToolRegistry, type ToolGrants } from "./tools/registry.js"
-import { attachLogger, type Logger } from "./logging/logger.js"
-import { failure, success, type Result } from "./core/result.js"
-import type { ChatSessionManager } from "./session/manager.js"
-import type { ProviderSelection } from "./config/providers.js"
+import { AgentRuntime } from "./runtime/agent.js"
+import { MemorySessions } from "./session/store.js"
+import { ToolRegistry } from "./tools/registry.js"
+import { attachLogger } from "./logging/logger.js"
+import { failure, success } from "./core/result.js"
+import type { SmithOptions, SmithSessionOptions } from "./interfaces/runtime.js"
+import type { SessionStore } from "./interfaces/session.js"
 
-/** Host-owned adapters for the model IDs kept by a session directory. */
-export interface SessionModels {
-  directory: Pick<ChatSessionManager, "getModel"> & { readonly requireExisting?: boolean }
-  resolve(selection: ProviderSelection, signal: AbortSignal): Result<ModelBinding> | Promise<Result<ModelBinding>>
-}
-
-export interface SmithOptions {
-  currentModel(): ModelBinding
-  sessionModels?: SessionModels
-  sessions?: SessionStore
-  events?: EventBus
-  registry?: ToolRegistry
-  logger?: Logger
-  onLogFailure?: (message: string) => void
-}
-
-export interface SmithSessionOptions {
-  sessionId: string
-  systemPrompt: string
-  /** Open a previously created session. A deleted snapshot cannot be recreated by this handle. */
-  requireExisting?: boolean
-  /** The provider and model shown by the host when the user authorized this action. */
-  expectedModel?: InputRoute
-  grants?: ToolGrants
-  allowNetwork?: boolean
-  allowDelete?: boolean
-  buildContext?: RuntimeOptions["buildContext"]
-  contextSections?: RuntimeOptions["contextSections"]
-  captureToolScope?: RuntimeOptions["captureToolScope"]
-  maxModelRequests?: number
-  currentModel?: () => ModelBinding
-  agentId?: string
-  traceId?: string
-  subTraceId?: string
-  abortSignal?: AbortSignal
-  allowAskUser?: boolean
-  delegation?: RuntimeOptions["delegation"]
-}
+export type { SessionModels, SmithOptions, SmithSessionOptions } from "./interfaces/runtime.js"
 
 /** One composition root per host. Each open call creates an independent execution controller. */
 export class Smith {

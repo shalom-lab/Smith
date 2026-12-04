@@ -2,7 +2,7 @@
 
 > **通俗解释**：会话保存聊天记录和任务进度。用持久存储后，关掉网页或程序再回来还能接上。
 
-一段会话有三种需要分别管理的数据：目录信息（标题、模型选择和项目关联）、执行快照（历史、任务状态和等待记录）、等待消费的输入。宿主用 `ChatSessionManager` 管理目录，运行时通过 `SessionStore` 装载和保存快照，`SessionInbox` 负责收件箱。
+一段会话有三种需要分别管理的数据：目录信息（标题、模型选择和项目关联）、执行快照（历史、任务状态和等待记录）、等待消费的输入。宿主用 `ChatSessionManager` 管理目录，运行时通过 `SessionStore` 装载和保存快照，`StoredSessionInputQueue` 负责输入队列。
 
 ## 会话仓库
 
@@ -28,6 +28,6 @@
 
 ## 历史、笔记与排队输入
 
-> **通俗解释**：历史用来回看、搜索，笔记用来记住重要信息，收件箱用来暂存还没轮到处理的消息。
+> **通俗解释**：历史用来回看、搜索，笔记用来记住重要信息，输入队列用来暂存还没轮到处理的消息。
 
-`SessionHistoryReader` 按页搜索或读取历史消息，`SessionNotes` 按会话保存显式笔记。需补充当前任务的输入携带任务身份，排队输入等待后续任务。使用持久化收件箱时，要让消费回执和执行快照相互对应，重启后才能判断同一条输入是否已经消费。[输入收件箱](https://github.com/shalom-lab/Smith/blob/83b3636/src/session/inbox.ts) · [历史分页](https://github.com/shalom-lab/Smith/blob/83b3636/src/session/history-pages.ts) · [重启测试](https://github.com/shalom-lab/Smith/blob/83b3636/tests/sqlite-restart.ts)
+`SessionHistoryReader` 按页搜索或读取历史消息，`SessionNotes` 按会话保存显式笔记。需补充当前任务的输入携带任务身份，排队输入等待后续任务。使用持久化输入队列时，要让消费回执和执行快照相互对应，重启后才能判断同一条输入是否已经消费。[输入队列](https://github.com/shalom-lab/Smith/blob/83b3636/src/session/inbox.ts) · [历史分页](https://github.com/shalom-lab/Smith/blob/83b3636/src/session/history-pages.ts) · [重启测试](https://github.com/shalom-lab/Smith/blob/83b3636/tests/sqlite-restart.ts)

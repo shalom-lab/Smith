@@ -1,7 +1,8 @@
 import { waitWithSignal } from "../core/abort.js"
-import { failure, success, type Result } from "../core/result.js"
-import type { ModelBinding } from "./adapter.js"
+import { failure, success } from "../core/result.js"
 import { parseModelReply } from "./reply.js"
+import type { Result } from "../interfaces/result.js"
+import type { ModelBinding } from "../interfaces/model.js"
 
 /** An explicit text-generation probe. It sends one request without session history or tools. */
 export async function testModel(binding: Pick<ModelBinding, "model" | "adapter">, signal: AbortSignal): Promise<Result<void>> {

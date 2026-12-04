@@ -1,23 +1,22 @@
 import { z } from "zod"
-import type { AgentEvent, AgentStandardEvent, EventBus } from "../core/events.js"
-import { describe, failure, type Result } from "../core/result.js"
+import type { EventBus } from "../core/events.js"
+import { describe, failure } from "../core/result.js"
 import { createResultParser } from "../core/result-schema.js"
 import type { AgentRuntime } from "../runtime/agent.js"
-import type { Outcome } from "../runtime/types.js"
-import { pendingApprovalSchema, pendingQuestionSchema } from "../session/codec.js"
-import type { Answer } from "../tools/questions.js"
+import type { WorkerPort } from "../interfaces/host.js"
+import type { AgentEvent, AgentStandardEvent } from "../interfaces/events.js"
+import type { Result } from "../interfaces/result.js"
+import type { Outcome } from "../interfaces/runtime.js"
+import { answerSchema, type Answer } from "../interfaces/tools.js"
+import { pendingQuestionSchema } from "../interfaces/session.js"
+import { pendingApprovalSchema } from "../session/codec.js"
 
-/** Browser Worker, dedicated worker global scope, or a Web/Node MessagePort. */
-export interface WorkerPort extends EventTarget {
-  postMessage(message: unknown): void
-  start?(): void
-}
+export type { WorkerPort } from "../interfaces/host.js"
 
-const answer = z.strictObject({ questionId: z.string(), text: z.string().optional(),
-  optionIds: z.array(z.string()).optional(), otherText: z.string().optional() })
 const command = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("run"), input: z.string() }),
-  z.strictObject({ action: z.literal("resume"), callId: z.string(), answers: z.array(answer) }),
+  z.strictObject({ action: z.literal("resumeTask"), taskId: z.string().min(1) }),
+  z.strictObject({ action: z.literal("resume"), callId: z.string(), answers: z.array(answerSchema.strict()) }),
   z.strictObject({ action: z.literal("approve"), approvalId: z.string() }),
   z.strictObject({ action: z.literal("deny"), approvalId: z.string() }),
   z.strictObject({ action: z.literal("stop") })
@@ -60,9 +59,10 @@ export function bindWorkerAgent(port: WorkerPort, runtime: AgentRuntime, events?
   function execute(input: Command) {
     switch (input.action) {
       case "run": return runtime.run(input.input)
+      case "resumeTask": return runtime.resumeTask(input.taskId)
       case "resume": return runtime.resume(input.callId, input.answers)
-      case "approve": return runtime.approve(input.approvalId)
-      case "deny": return runtime.deny(input.approvalId)
+      case "approve": return runtime.approvals.approve(input.approvalId)
+      case "deny": return runtime.approvals.deny(input.approvalId)
       case "stop": return runtime.stop()
     }
   }
@@ -113,6 +113,7 @@ export class WorkerAgentClient {
   }
 
   run(input: string) { return this.request({ action: "run", input }) }
+  resumeTask(taskId: string) { return this.request({ action: "resumeTask", taskId }) }
   resume(callId: string, answers: Answer[]) { return this.request({ action: "resume", callId, answers }) }
   approve(approvalId: string) { return this.request({ action: "approve", approvalId }) }
   deny(approvalId: string) { return this.request({ action: "deny", approvalId }) }

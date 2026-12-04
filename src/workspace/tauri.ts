@@ -1,37 +1,14 @@
-import { failure, success, type Result } from "../core/result.js"
-import { MAX_WORKSPACE_BYTES, validateWorkspaceText, type WorkspaceDirectoryListing, type WorkspaceEntry,
-  type WorkspaceFiles, type WorkspaceText, type WorkspaceWrite } from "./files.js"
+import { failure, success } from "../core/result.js"
+import { MAX_WORKSPACE_BYTES, validateWorkspaceText } from "./files.js"
 import { validateNativeWorkspacePath, withWorkspaceCleanup } from "./native-policy.js"
+import type {
+  TauriWorkspaceFS, WorkspaceDirectoryListing, WorkspaceEntry, WorkspaceFiles, WorkspaceText,
+  WorkspaceWrite
+} from "../interfaces/workspace.js"
+import type { Result } from "../interfaces/result.js"
 
-interface FileInfo {
-  isFile: boolean
-  isDirectory: boolean
-  isSymlink: boolean
-  size: number
-  mode: number | null
-  nlink: number | null
-  fileAttributes: number | null
-  readonly?: boolean
-  mtime: Date | null
-  birthtime?: Date | null
-  ino: number | null
-  dev: number | null
-}
-
-/** The subset of @tauri-apps/plugin-fs v2 supplied by the desktop host. */
-export interface TauriWorkspaceFS {
-  exists(path: string): Promise<boolean>
-  lstat(path: string): Promise<FileInfo>
-  readDir?(path: string): Promise<readonly { name: string; isFile: boolean; isDirectory: boolean; isSymlink: boolean }[]>
-  open(path: string, options: { read?: boolean; write?: boolean; createNew?: boolean; mode?: number }): Promise<{
-    stat(): Promise<FileInfo>
-    read(buffer: Uint8Array): Promise<number | null>
-    write(buffer: Uint8Array): Promise<number>
-    close(): Promise<void>
-  }>
-  rename(from: string, to: string): Promise<void>
-  remove(path: string): Promise<void>
-}
+export type { TauriWorkspaceFS } from "../interfaces/workspace.js"
+type FileInfo = Awaited<ReturnType<TauriWorkspaceFS["lstat"]>>
 
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 const encoder = new TextEncoder()

@@ -1,39 +1,38 @@
 import { z } from "zod"
 import { Catalog } from "../config/catalog.js"
 import type { PromptManager } from "../config/prompts.js"
-import type { ProviderSelection } from "../config/providers.js"
-import { emitSafely, type EventSink } from "../core/events.js"
-import { failure, success, type Result } from "../core/result.js"
-import type { Message } from "../model/adapter.js"
+import { emitSafely } from "../core/events.js"
+import { failure, success } from "../core/result.js"
 import { forContinuationScope } from "../model/continuation.js"
-import { toJsonValue, type IStorage } from "../storage/storage.js"
+import { toJsonValue } from "../storage/storage.js"
 import { storedMessageSchema } from "./codec.js"
 import { loadIndexedHistory } from "./history-reader.js"
-import type { Session, SessionStore } from "./store.js"
 import type { ProjectManager } from "../workspace/projects.js"
+import type { EventSink } from "../interfaces/events.js"
+import type { Result } from "../interfaces/result.js"
+import type { IStorage } from "../interfaces/storage.js"
+import {
+  type SessionMeta, sessionMetaSchema, type NewSession, newSessionSchema, type StoredMessage,
+  type SessionResource, type Session, type SessionStore
+} from "../interfaces/session.js"
+import type { ProviderSelection, Message } from "../interfaces/model.js"
 
-const metaSchema = z.object({
-  id: z.string().min(1), title: z.string(), createdAt: z.number(), updatedAt: z.number(),
-  providerId: z.string().optional(), modelName: z.string().optional(),
-  workspaceId: z.string().min(1).max(256).regex(/\S/).optional(),
-  projectId: z.string().min(1).max(256).regex(/\S/).optional(),
-  privateWorkspace: z.literal(true).optional()
-})
-export type SessionMeta = z.infer<typeof metaSchema> & { unreadable?: true }
-export type StoredMessage = Message & { id: string }
-const newSessionSchema = metaSchema.pick({ title: true, providerId: true, modelName: true, workspaceId: true,
-  projectId: true, privateWorkspace: true }).partial().extend({
-  systemPrompt: z.string().optional(), promptTemplateId: z.string().optional()
-})
-export interface NewSession extends z.infer<typeof newSessionSchema> {}
+export type { SessionMeta, NewSession, StoredMessage, SessionResource } from "../interfaces/session.js"
+
+/** Conversation totals over the saved transcript, independent of the current task's request budget. */
+export function countConversationProgress(history: readonly Message[]) {
+  let turns = 0
+  let steps = 0
+  for (const message of history) {
+    if (message.role === "user" && !message.steer) turns++
+    else if (message.role === "assistant") steps++
+  }
+  return { turns, steps }
+}
 type ManagedStore = SessionStore & {
   remove(id: string): Promise<Result<void>>
   activityIndex?(): Promise<Result<Map<string, number>>>
   indexActivity?(id: string): Promise<Result<number | null>>
-}
-/** Optional data owned by a session, such as plans stored in another driver. Cleanup must be retryable. */
-export interface SessionResource {
-  removeSession(sessionId: string, lastExecution?: string): Promise<Result<void>>
 }
 
 function editable(state: Session) {
@@ -66,7 +65,7 @@ export class ChatSessionManager {
     private readonly prompts?: Pick<PromptManager, "get" | "getDefault"> & Partial<Pick<PromptManager, "kind">>,
     private readonly resources: readonly SessionResource[] = [], private readonly events?: EventSink,
     private readonly projects?: Pick<ProjectManager, "withActive">) {
-    this.directory = new Catalog(metadata, "smith:session-directory", z.array(metaSchema), () => [], sessions.ownership)
+    this.directory = new Catalog(metadata, "smith:session-directory", z.array(sessionMetaSchema), () => [], sessions.ownership)
   }
 
   private async promptFor(input: NewSession): Promise<Result<string>> {
@@ -269,8 +268,8 @@ export class ChatSessionManager {
         // A paged store can still have staged pages after an interrupted first write or deletion.
         return state || this.sessions.saveRecent ? this.sessions.remove(id) : success(undefined)
       }
-      return this.sessions.inbox
-        ? this.sessions.inbox.removeSession(id, state?.consumedInputIds ?? [], remove) : remove()
+      return this.sessions.inputQueue
+        ? this.sessions.inputQueue.removeSession(id, state?.consumedInputIds ?? [], remove) : remove()
     })
     // If directory cleanup fails after deletion, reads already hide the absent snapshot.
     if (!removed.ok) return removed

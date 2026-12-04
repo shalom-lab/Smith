@@ -1,5 +1,6 @@
-import { failure, type Result } from "../core/result.js"
+import { failure } from "../core/result.js"
 import { validateWorkspacePath } from "./files.js"
+import type { Result } from "../interfaces/result.js"
 
 const privateNames = new Set([".git", ".hg", ".svn", ".ssh", ".aws", ".gnupg", ".codex",
   ".npmrc", ".netrc", "_netrc", ".pypirc", ".git-credentials", ".env"])

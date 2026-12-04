@@ -1,4 +1,5 @@
-import { emitSafely, type EventSink } from "../core/events.js"
+import { emitSafely } from "../core/events.js"
+import type { EventSink } from "../interfaces/events.js"
 
 const details = {
   config_changed: "应用配置已更新", prompts_changed: "提示词模板已更新",

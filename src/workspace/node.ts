@@ -2,11 +2,12 @@ import { createHash, randomUUID } from "node:crypto"
 import { constants, realpathSync, statSync, type BigIntStats } from "node:fs"
 import { access, link, lstat, open, opendir, realpath, rename, unlink, type FileHandle } from "node:fs/promises"
 import { join, relative, resolve } from "node:path"
-import { failure, success, type Result } from "../core/result.js"
+import { failure, success } from "../core/result.js"
 import { MemoryOwnership } from "../session/ownership.js"
-import { MAX_WORKSPACE_BYTES, validateWorkspaceText,
-  type WorkspaceEntry, type WorkspaceFiles, type WorkspaceText, type WorkspaceWrite } from "./files.js"
+import { MAX_WORKSPACE_BYTES, validateWorkspaceText } from "./files.js"
 import { validateNativeWorkspacePath, withWorkspaceCleanup } from "./native-policy.js"
+import type { Result } from "../interfaces/result.js"
+import type { WorkspaceEntry, WorkspaceFiles, WorkspaceText, WorkspaceWrite } from "../interfaces/workspace.js"
 
 const localWriters = new MemoryOwnership()
 const lockName = ".smith-workspace.lock"

@@ -2,11 +2,12 @@ import { smithToolCategories } from "./categories.js"
 import { z } from "zod"
 import type { ProviderManager } from "../config/providers.js"
 import { waitWithSignal } from "../core/abort.js"
-import type { AgentEvent } from "../core/events.js"
-import { failure, success, type Result } from "../core/result.js"
-import type { LogEntry, LogStore } from "../logging/logger.js"
+import { failure, success } from "../core/result.js"
 import { redactText } from "../logging/redact.js"
 import type { ToolRegistry } from "./registry.js"
+import type { AgentEvent } from "../interfaces/events.js"
+import type { Result } from "../interfaces/result.js"
+import type { LogEntry, LogStore } from "../interfaces/logging.js"
 
 const page = {
   cursor: z.number().int().nonnegative().optional(),

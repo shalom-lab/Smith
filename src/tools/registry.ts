@@ -1,66 +1,35 @@
 import { z } from "zod"
-import { emitSafely, type EventSink } from "../core/events.js"
-import { describe, failure, success, type Result } from "../core/result.js"
-import type { ToolSpec } from "../model/adapter.js"
+import { emitSafely } from "../core/events.js"
+import { describe, failure, success } from "../core/result.js"
 import { builtinSpecs } from "./builtins.js"
-import { builtinToolCategory, smithToolCategories, toolCategorySchema, type ToolCategory } from "./categories.js"
 import { parseOutcomeResult, parsePreHookResult, parsePreviewResult, parseToolResult } from "./results.js"
+import type { EventSink } from "../interfaces/events.js"
+import type { Result } from "../interfaces/result.js"
+import type { ToolSpec } from "../interfaces/model.js"
+import {
+  type ToolCategory, toolScopeSchema, toolCategorySchema, type Permission, type ToolCapability,
+  type ToolSource, type ToolInfo, type ToolSearchPage, type ToolPolicy, type ToolGrants,
+  type ExecutionScope, type OperationContext, type OperationOutcome, type ToolPreview,
+  type ApprovalBinding, type GuardedTool, type ToolRegistrationOptions, type ScopedTools
+} from "../interfaces/tools.js"
+import { builtinToolCategory, smithToolCategories } from "./categories.js"
 
-export type Visibility = "resident" | "discoverable" | "internal"
-export type Permission = "allow" | "ask" | "deny"
-export type ToolCapability = "network" | "delete"
-export type ToolSource = { readonly kind: "builtin" } | { readonly kind: "local" }
-  | { readonly kind: "mcp"; readonly namespace: string; readonly remoteName: string }
-export interface ToolInfo {
-  name: string
-  description: string
-  category: ToolCategory
-  source: ToolSource
-  supportsApproval: boolean
-}
-export interface ToolSearchPage {
-  items: ToolInfo[]
-  hasMore: boolean
-  nextCursor?: string
-}
-export interface ToolPolicy { readonly allowNetwork?: boolean; readonly allowDelete?: boolean }
-/** Shorthand visibility values grant direct execution, as in the original API. */
-export type Grant = Visibility | { visibility: Visibility; permission: Permission }
-/** A plain map grants by name. A registry-bound lookup can also verify the target installation. */
-export interface ToolGrants { get(name: string, registrationId?: string): Grant | undefined }
+export {
+  toolScopeSchema, type ToolScope, type Visibility, type Permission, type ToolCapability,
+  type ToolSource, type ToolInfo, type ToolSearchPage, type ToolPolicy, type Grant, type ToolGrants,
+  type ExecutionScope, type OperationContext, type OperationOutcome, type ToolPreview,
+  type ApprovalBinding, type GuardedTool, type ToolRegistrationOptions, type ScopedTools
+} from "../interfaces/tools.js"
+
 export const STALE_APPROVAL = 409
-/** A host-owned policy boundary captured for the lifetime of a task. */
-export const toolScopeSchema = z.object({ id: z.string().min(1), version: z.int().nonnegative() })
-export type ToolScope = Readonly<z.infer<typeof toolScopeSchema>>
-export interface ExecutionScope {
-  readonly sessionId: string
-  /** Same value as Session.taskId for the active turn (tool-layer name). */
-  readonly executionId: string
-  readonly toolScope?: ToolScope
-}
 function snapshotExecution(execution?: ExecutionScope): ExecutionScope | undefined {
   return execution && Object.freeze({ sessionId: execution.sessionId, executionId: execution.executionId,
     ...(execution.toolScope && { toolScope: Object.freeze({ ...execution.toolScope }) }) })
 }
-export interface OperationContext {
-  operationId: string
-  readonly execution?: ExecutionScope
-  invoke(name: string, args: unknown): Promise<Result<unknown>>
-}
-export type OperationOutcome =
-  | { status: "completed"; result: Result<unknown> }
-  | { status: "not_completed" }
-  | { status: "unknown" }
 type OutcomeCheck = (args: unknown, operationId: string, signal: AbortSignal,
   execution?: ExecutionScope) => Promise<Result<OperationOutcome>>
 type Progress = (text: string) => void
 type Handler<A, R> = (args: A, signal: AbortSignal, reportProgress: Progress, context: OperationContext) => Promise<Result<R>>
-export interface ToolPreview {
-  preview: string
-  preconditionToken: string
-}
-/** The host attests that this resource binding survives restart. Change it when the destination changes. */
-export interface ApprovalBinding { readonly approvalScope: string }
 
 export function boundGuardRevision(release: string, binding?: ApprovalBinding): string | undefined {
   if (!binding) return undefined
@@ -69,19 +38,6 @@ export function boundGuardRevision(release: string, binding?: ApprovalBinding): 
   return JSON.stringify([release, binding.approvalScope])
 }
 
-export interface GuardedTool<A, R> {
-  /** Host-controlled release identifier. Change it whenever approval semantics or destination change. */
-  readonly revision?: string
-  /** Read-only. The token identifies the target state used to generate this exact preview. */
-  prepare(args: A, signal: AbortSignal, execution?: ExecutionScope): Promise<Result<ToolPreview>>
-  /** Compare the token atomically at commit; on mismatch return STALE_APPROVAL without applying the write. */
-  executeApproved(args: A, expectedToken: string, signal: AbortSignal,
-    reportProgress: Progress, context: OperationContext): Promise<Result<R>>
-}
-export interface ToolRegistrationOptions {
-  category?: ToolCategory
-  capabilities?: readonly ToolCapability[]
-}
 interface Entry extends ToolSpec, ToolRegistrationOptions {
   source?: ToolSource
   execute(args: unknown, signal: AbortSignal, reportProgress: (text: string) => void,
@@ -416,13 +372,6 @@ export class ToolRegistry {
         reportProgress: Progress = () => {}, operationId: string = crypto.randomUUID(), execution?: ExecutionScope) {
         return dispatch(name, args, expanded, signal, reportProgress, operationId, [], () => true, undefined, snapshotExecution(execution))
       }
-    }
+    } satisfies ScopedTools
   }
-}
-type RegistryScope = ReturnType<ToolRegistry["scope"]>
-type ScopedInfo = Omit<ToolInfo, "category"> & { category?: ToolCategory }
-/** A custom host scope can opt into inventory and paging without changing its execution contract. */
-export type ScopedTools = Omit<RegistryScope, "list" | "searchPage"> & {
-  list?(category?: ToolCategory): ScopedInfo[]
-  searchPage?(...args: Parameters<RegistryScope["searchPage"]>): Result<Omit<ToolSearchPage, "items"> & { items: ScopedInfo[] }>
 }

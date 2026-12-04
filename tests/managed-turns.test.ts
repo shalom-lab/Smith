@@ -25,8 +25,8 @@ test("old managed handles cannot run or leave queued input after deletion; direc
   value(await stale.run("first"))
   value(await chats.delete(chat.id))
   assert.equal((await stale.run("old tab")).code, 404)
-  assert.equal((await stale.queue("queued from old tab")).code, 404)
-  assert.deepEqual(value(await sessions.inbox.read(chat.id)), [])
+  assert.equal((await stale.inputQueue.add("queued from old tab")).code, 404)
+  assert.deepEqual(value(await sessions.inputQueue.read(chat.id)), [])
   assert.equal(value(await sessions.load(chat.id)), null)
   assert.equal(generated, 1)
   value(await new Smith({ sessions, currentModel }).open({ sessionId: "standalone", systemPrompt: "" }).run("new"))
@@ -101,10 +101,10 @@ test("guarded retry rechecks under the session lock and retires the original whe
     { role: "assistant", content: "", calls: [call] }, { role: "tool", callId: call.id, result: failure("unknown") }
   ], expanded: [], pending: null, remaining: [], rounds: 0, pendingOperations: [{ operationId: "receipt", call, historyIndex: 1 }] }))
   const agent = smith.open({ sessionId: "s", systemPrompt: "", grants: new Map([["touch", "resident"]]) })
-  assert.equal((await agent.retryOperation("receipt", { requireNotCompleted: true })).code, 409)
+  assert.equal((await agent.operations.retry("receipt", { requireNotCompleted: true })).code, 409)
   assert.equal(writes, 0)
   checked = "not_completed"
-  value(await agent.retryOperation("receipt", { requireNotCompleted: true }))
+  value(await agent.operations.retry("receipt", { requireNotCompleted: true }))
   assert.equal(writes, 1)
   assert.equal(value(await getSessionStatus(sessions, "s"))?.unresolvedOperations, undefined)
 })

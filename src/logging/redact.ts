@@ -1,4 +1,4 @@
-import type { JsonValue } from "../storage/storage.js"
+import type { JsonValue } from "../interfaces/storage.js"
 
 const hidden = "[REDACTED]"
 const privateFields = new Set(["authorization", "proxyauthorization", "apikey", "xapikey", "accesstoken",

@@ -9,7 +9,7 @@
 | 业务边界 | 所依赖的契约 | 可替换的部分 |
 | --- | --- | --- |
 | Runtime → 模型 | `LLMAdapter.generate`、`ModelBinding` | Provider 协议、是否支持工具、窗口、计数器、采样参数 |
-| Runtime → 会话 | `SessionStore.load/save`、`SessionOwnership`、可选 inbox | 消息持久化、所有权和并发输入 |
+| Runtime → 会话 | `SessionStore.load/save`、`SessionOwnership`、可选的 `SessionStore.inputQueue` | 消息持久化、所有权和并发输入 |
 | Runtime → 工具 | `ScopedTools` | 注册来源、可见性、当前授权、校验及实际 handler |
 | Runtime → 上下文 | 可注入 `ContextBuilder(prompt, history, tools, selection, signal)`，支持同步或异步 Result | 消息选取、摘要与预算策略 |
 | 业务 Manager → 存储 | `IStorage` | 各管理器分别注入内存、Web Storage、IndexedDB、SQLite 或宿主驱动 |
@@ -59,7 +59,7 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 
 ## 正式会话与消息
 
-`Budget.unit` 可为 `tokens`、`bytes` 或 `units`。现有未声明单位的计数器显示为宿主计量单位。`ContextUsage` 给出 `used/window/usedPercent/reserved/remaining/breakdown`，`estimated` 标记本地估算。运行中订阅 `context_ready` 即可接收快照，重开实例后用 `getContextUsage()` 查询同一会话。宿主可用 `contextSections` 提供可信任务指导或带来源分类的参考材料。[用量接口与草稿预估](创建与运行Agent.md#查看发给模型的上下文占用)
+`Budget.unit` 可为 `tokens`、`bytes` 或 `units`。现有未声明单位的计数器显示为宿主计量单位。`ContextUsage` 给出 `used/window/usedPercent/reserved/remaining/breakdown`，`estimated` 标记本地估算。运行中订阅 `context_ready` 即可接收快照，重开实例后用 `context.getUsage()` 查询同一会话。宿主可用 `contextSections` 提供可信任务指导或带来源分类的参考材料。[用量接口与草稿预估](创建与运行Agent.md#查看发给模型的上下文占用)
 
 `SessionStore.load/save` 是完整会话的读写接口。宿主可以另外实现一组分页方法。`loadRecent` 读取带 `historyOffset` 的消息后缀，`prependHistory` 在同一对象上补入上一页，`saveRecent` 提交运行状态和追加消息，`archivedCallIds` 提供跨页去重所需的工具调用标识。Runtime 在这四个方法都可用时启用增量路径。历史检索还可使用 `readPreviousHistoryPage(id, snapshot, beforeOffset)` 逐页读取同一快照，释放已经扫描的正文。修改旧消息使用完整读写接口。[会话契约](../src/session/store.ts)
 
@@ -113,11 +113,11 @@ export function submitAnswers(runtime: AgentRuntime, callId: string, answers: An
 }
 ```
 
-- `run(input)` 启动一次执行。`send(input)` 是 UI 的普通发送入口，忙时返回 `{status: "steered"}`。旧快照标为运行中时，通过共享会话锁区分正在执行和已经中断的任务，保持待答、待批状态。`SessionOwnership.tryRunExclusive?` 可无等待地判断当前锁能否取得。`queue(input)` 将新任务持久化，`runQueued()` 取得执行权后处理遗留状态及队列。
+- `run(input)` 启动一次执行。`send(input)` 按运行状态选择启动或补充，忙时返回 `{status: "steered"}`。旧快照标为运行中时，通过共享会话锁区分正在执行和已经中断的任务，保持待答、待批状态。`SessionOwnership.tryRunExclusive?` 可无等待地判断当前锁能否取得。`inputQueue.add(input)` 接受单条文本或一批非空文本。内置输入队列按数组顺序一次写入整批，各条输入作为独立任务消费。自定义输入队列可实现 `appendBatch`；缺少该能力时多条入队返回 501。Web 的普通发送使用这个入口。修改和撤回通过 `inputQueue.update(inputId, text)` 和 `inputQueue.delete(inputId)`。立即发送调用 `inputQueue.steer(inputId, taskId)`，沿用原条目 ID。添加方法在输入持久入队后返回，后台消费可继续运行。`await inputQueue.drain()` 可显式等待当前可执行的队列工作；同一控制器上的并发调用共享消费任务，待答或待审批时返回。
 - `ask_user` 接受一组题目。文本答案为 `{questionId, text}`，选择答案为 `{questionId, optionIds, otherText?}`。人类回答和角色回答共用结构及选项校验，未填写的可选字段在保存前移除。单选自填可替代已有选项，多选自填可补充选项。问题用 callId 恢复，每题按 questionId 核对。
 - `Outcome` 区分 `done`、`truncated`、`waiting_user_reply` 和 `waiting_approval`。截断且已有正文时，历史消息带有 `stopReason: "length"`，工具调用会被丢弃。提交答案调用 `resume`，审批用 `approve/deny`。保存待办后才发布等待事件。
-- `stop()` 会结束对上下文构造器和模型回复的等待，保留正式历史和已接收的输入。排队任务使用新的运行信号。`runQueued()` 遇到已持久化并结束的失败任务时继续后续独立任务，并向调用方返回首个错误。存储拒绝记下输入时，原项留下待恢复。宿主传入的外部 `abortSignal` 取消该实例的后续工作，包括新的补充和排队输入。
-- Runtime 在向 handler 派发前保存 `operationId` 与调用快照。中断后通过 `checkOperation(id)` 只读核实。`completed` 回填历史，`not_completed` 与 `unknown` 保留记录供用户决定。`retryOperation(id)` 显式发起一次新调用，保留旧操作的核实入口，并关联重试调用和实际派发 ID。等待重试审批时若原操作已核实完成，旧预览失效。[恢复回归](../tests/interaction.ts)
+- `stop()` 会结束对上下文构造器和模型回复的等待，保留正式历史和已接收的输入。排队任务使用新的运行信号。`inputQueue.drain()` 遇到已持久化并结束的失败任务时继续后续独立任务，并向调用方返回首个错误。存储拒绝记下输入时，原项留下待恢复。宿主传入的外部 `abortSignal` 取消该实例的后续工作，包括新的补充和排队输入。
+- Runtime 在向 handler 派发前保存 `operationId` 与调用快照。中断后通过 `operations.check(id)` 只读核实。`completed` 回填历史，`not_completed` 与 `unknown` 保留记录供用户决定。`operations.retry(id)` 显式发起一次新调用，保留旧操作的核实入口，并关联重试调用和实际派发 ID。等待重试审批时若原操作已核实完成，旧预览失效。[恢复回归](../tests/interaction.ts)
 
 ## 事件、日志与多 Agent 扩展
 

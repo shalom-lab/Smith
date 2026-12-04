@@ -1,8 +1,10 @@
 import { z } from "zod"
-import { failure, success, type Result } from "../core/result.js"
-import { toJsonValue, type IStorage, type JsonValue, type StorageChange } from "../storage/storage.js"
+import { failure, success } from "../core/result.js"
+import { toJsonValue } from "../storage/storage.js"
 import { decodeSession, storedMessageSchema } from "./codec.js"
-import type { HistoryPage, Session } from "./store.js"
+import type { Result } from "../interfaces/result.js"
+import type { IStorage, JsonValue, StorageChange } from "../interfaces/storage.js"
+import type { HistoryPage, Session } from "../interfaces/session.js"
 
 export type SessionStorage = Pick<IStorage, "get" | "set"> & Partial<Pick<IStorage, "remove" | "coordinationId" | "applyBatch" | "keys">>
 const pageSize = 32

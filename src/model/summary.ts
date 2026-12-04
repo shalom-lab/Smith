@@ -1,10 +1,11 @@
-import { failure, success, type Result } from "../core/result.js"
-import type { Message, ModelBinding, ModelRequest, ToolSpec } from "./adapter.js"
+import { failure, success } from "../core/result.js"
 import { buildContext } from "./context.js"
 import { forContinuationScope } from "./continuation.js"
 import { countRequest, outputReserve } from "./context-budget.js"
+import type { HistorySummarizer, Message, ModelBinding, ModelRequest, ToolSpec } from "../interfaces/model.js"
+import type { Result } from "../interfaces/result.js"
 
-export type HistorySummarizer = (omitted: readonly Message[], signal: AbortSignal) => Promise<Result<string>>
+export type { HistorySummarizer } from "../interfaces/model.js"
 
 // Older/interrupted snapshots can include unpaired tool messages. Skip that entire turn.
 function completeTurn(turn: readonly Message[]): boolean {

@@ -1,10 +1,7 @@
-import { describe, failure, type Result } from "../core/result.js"
-
-export interface SessionOwnership {
-  runExclusive<T>(sessionId: string, action: () => Promise<Result<T>>): Promise<Result<T>>
-  /** Return undefined immediately when another writer owns this key. */
-  tryRunExclusive?<T>(sessionId: string, action: () => Promise<Result<T>>): Promise<Result<T> | undefined>
-}
+import { describe, failure } from "../core/result.js"
+import type { Result } from "../interfaces/result.js"
+import type { SessionOwnership } from "../interfaces/session.js"
+export type { SessionOwnership } from "../interfaces/session.js"
 
 /** Share this owner between all writers for the same in-memory store. */
 export class MemoryOwnership implements SessionOwnership {

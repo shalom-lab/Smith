@@ -31,7 +31,7 @@ test("context usage tracks the request in flight and persists the last attempt a
     adapter: { async generate(next) { request = next; entered(); await gate; return success({ role: "assistant", content: "ok" }) } } }
   const smith = new Smith({ sessions, events: bus, currentModel: () => model })
   const open = () => smith.open({ sessionId: chat.id, systemPrompt: "", requireExisting: true })
-  assert.equal(value(await open().getContextUsage()), null)
+  assert.equal(value(await open().context.getUsage()), null)
   let emitted: ContextUsageSnapshot | null | undefined
   bus.subscribe(raw => {
     // Subscribers receive detached public metadata. A renderer can mutate its own copy.
@@ -45,7 +45,7 @@ test("context usage tracks the request in flight and persists the last attempt a
   await started
   try {
     assert.ok(request)
-    const live = value(await open().getContextUsage())
+    const live = value(await open().context.getUsage())
     assert.ok(live)
     assert.equal(live.modelName, "alpha")
     assert.equal(live.usage.used, budget.count(request))
@@ -55,7 +55,7 @@ test("context usage tracks the request in flight and persists the last attempt a
     assert.deepEqual(value(await getSessionStatus(sessions, chat.id))?.contextUsage, live)
     assert.ok(!JSON.stringify(live).includes("HIDDEN"))
     live.usage.breakdown.splice(0)
-    assert.ok(value(await open().getContextUsage())?.usage.breakdown.length)
+    assert.ok(value(await open().context.getUsage())?.usage.breakdown.length)
     assert.equal(value(await getSessionContextUsage(sessions, other.id)), null)
     assert.equal(sessions.writes, before + 1, "metering may not insert a checkpoint before dispatch")
   } finally { unblock() }
@@ -68,7 +68,7 @@ test("context usage tracks the request in flight and persists the last attempt a
   value(await manager.clearMessages(chat.id))
   assert.equal(value(await getSessionContextUsage(restored, chat.id)), null)
   value(await manager.delete(chat.id))
-  assert.equal(value(await open().getContextUsage()), null)
+  assert.equal(value(await open().context.getUsage()), null)
 })
 
 test("adapter errors checkpoint usage and failed metering does not break custom model requests", async () => {
@@ -92,7 +92,7 @@ test("adapter errors checkpoint usage and failed metering does not break custom 
   assert.ok(value(await getSessionContextUsage(new StoredSessions(storage, undefined, owner), "a")))
   meterFails = true
   assert.deepEqual(value(await agent.run("second")), { status: "done", text: "normal reply" })
-  assert.equal(value(await agent.getContextUsage()), null)
+  assert.equal(value(await agent.context.getUsage()), null)
   assert.equal(events.length, 2)
   const latest = events.at(-1)!
   assert.ok(latest.type === "context_ready" && latest.contextUsage === null)

@@ -1,19 +1,10 @@
 import { z } from "zod"
-import { failure, success, type Result } from "../core/result.js"
+import { failure, success } from "../core/result.js"
 import { maxTimerMs, waitWithSignal } from "../core/abort.js"
-import type { ModelCatalogAdapter, DiscoveredModel } from "./adapter.js"
+import type { OpenAICompatibleOptions, ModelCatalogAdapter, DiscoveredModel } from "../interfaces/model.js"
+import type { Result } from "../interfaces/result.js"
 
-export interface OpenAICompatibleOptions {
-  /** API root, for example https://api.openai.com/v1. */
-  baseUrl: string
-  modelName?: string
-  getApiKey?: (signal: AbortSignal) => string | undefined | Promise<string | undefined>
-  fetch?: typeof fetch
-  timeoutMs?: number
-  /** Defaults to streaming when the caller requests text deltas. */
-  stream?: boolean
-  maxTokensField?: "max_completion_tokens" | "max_tokens"
-}
+export type { OpenAICompatibleOptions } from "../interfaces/model.js"
 
 const textField = z.string().nullish()
 const modelDirectory = z.object({ data: z.array(z.object({

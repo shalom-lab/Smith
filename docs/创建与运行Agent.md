@@ -84,20 +84,20 @@ const agent = smith.open({
   ],
 })
 
-const preview = await agent.previewContextUsage("请核对刚才那篇文章的引用")
+const preview = await agent.context.previewUsage("请核对刚才那篇文章的引用")
 if (preview.ok) {
   const { used, window, unit, usedPercent, reserved, remaining, breakdown } = preview.data
   console.log({ used, window, unit, usedPercent, reserved, remaining, breakdown })
 }
 
 await agent.run("请核对刚才那篇文章的引用")
-const last = await agent.getContextUsage()
+const last = await agent.context.getUsage()
 if (last.ok && last.data) console.log(last.data.modelName, last.data.usage)
 ```
 
 草稿预估适用于空闲会话和内置构建器。它从当前模型绑定、可见工具及会话历史重新选取材料，只在内存中计算。带外部摘要等副作用的自定义构建器可在实际运行后读取快照。动态材料函数会收到 `{ sessionId, taskId, mode, signal }`，请让预览分支只读取本地材料，并响应取消。
 
-每次实际模型请求的 `context_ready` 事件提供同一份统计。宿主重新打开会话时，可用 `getSessionContextUsage(smith.sessions, id)` 或 `agent.getContextUsage()` 读取最近快照。空会话或升级前从未记录用量的会话返回 `success(null)`。快照按会话保存；清空对话会清除它。回复预留与已用量分别计算，各分项百分比的分母均为该次请求的配置窗口。
+每次实际模型请求的 `context_ready` 事件提供同一份统计。宿主重新打开会话时，可用 `getSessionContextUsage(smith.sessions, id)` 或 `agent.context.getUsage()` 读取最近快照。空会话或升级前从未记录用量的会话返回 `success(null)`。快照按会话保存；清空对话会清除它。回复预留与已用量分别计算，各分项百分比的分母均为该次请求的配置窗口。
 
 ## 给 Agent 开放会话历史与笔记
 
@@ -262,13 +262,15 @@ export async function openWritingProject(currentModel: () => ModelBinding) {
 | `done` | 显示 `result.data.text`。要继续对话，可在同一实例上再次调用 `run("下一条消息")`。 |
 | `truncated` | 显示已保存的部分正文和「达到输出上限」。用户可以复制正文，或在同一会话发送续写请求。 |
 | `waiting_user_reply` | 展示 `pending.questions`，收集答案后调用 `agent.resume(pending.callId, answers)`。 |
-| `waiting_approval` | 展示 `pending.preview`，按用户选择调用 `agent.approve(pending.approvalId)` 或 `agent.deny(pending.approvalId)`。 |
+| `waiting_approval` | 展示 `pending.preview`，按用户选择调用 `agent.approvals.approve(pending.approvalId)` 或 `agent.approvals.deny(pending.approvalId)`。 |
 
 表中的 `pending` 是相应分支的 `result.data.pending`。恢复执行后，继续按同样的状态处理下一次结果。[运行时接口](../src/runtime/agent.ts)
 
 刷新页面或重新打开应用时，先用 `chats.getHistory(id)` 还原消息，再用 `getSessionStatus(smith.sessions, id)` 读取当前检查点。这两次读取各自返回读取时的状态。若状态为 `waiting_user_reply` 或 `waiting_approval`，用返回的 ID 接着处理。`unfinished` 表示上次保存时执行尚未结束，另一个标签页可能仍在处理。`idle` 表示当前没有活跃任务，会话不存在时返回 `success(null)`。[状态接口](../src/session/status.ts)
 
-若 `unresolvedOperations` 中有中断的工具写入，可用 `agent.checkOperation(operationId)` 核实结果。只有返回 `not_completed` 时才向用户展示重新执行按钮。用户确认后调用 `agent.retryOperation(operationId, { requireNotCompleted: true })`，内核会在持有会话锁时再核实一次，避免用户确认期间写入已经完成而被执行两次。
+进程重启后，若状态为 `unfinished` 且含有 `taskId`，宿主可在运行队列前调用 `agent.resumeTask(taskId)`。它在共享会话锁内接续原计划、轮数和工具范围。过期任务返回 409。同一任务若已转为等待回答或审批，入口返回原待办。若派发的工具缺少已完成回执，恢复会保留检查点；宿主可稍后再次恢复，或显式停止并核实该操作。
+
+若 `unresolvedOperations` 中有中断的工具写入，可用 `agent.operations.check(operationId)` 核实结果。只有返回 `not_completed` 时才向用户展示重新执行按钮。用户确认后调用 `agent.operations.retry(operationId, { requireNotCompleted: true })`，内核会在持有会话锁时再核实一次，避免用户确认期间写入已经完成而被执行两次。
 
 ## 获取提供方的模型清单
 

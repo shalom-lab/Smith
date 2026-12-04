@@ -1,34 +1,17 @@
-import { describe, failure, success, type Result } from "../core/result.js"
-import type { EventOrigin } from "../core/events.js"
-import type { ModelBinding } from "../model/adapter.js"
-import type { AgentRuntime, Outcome } from "../runtime/agent.js"
-import { Smith, type SmithSessionOptions } from "../smith.js"
-import { validateAnswers, type Answer } from "../tools/questions.js"
-import type { Grant, ToolScope } from "../tools/registry.js"
-import { spawnSchema, type AgentReport, type CallerPermissions, type Delegation, type SpawnRequest } from "./protocol.js"
+import { describe, failure, success } from "../core/result.js"
+import { Smith } from "../smith.js"
+import type { Result } from "../interfaces/result.js"
+import type { EventOrigin } from "../interfaces/events.js"
+import type { Outcome, SmithSessionOptions } from "../interfaces/runtime.js"
+import type { Answer, ToolScope, Grant } from "../interfaces/tools.js"
+import {
+  type SpawnRequest, spawnSchema, type OrchestratorOptions, type AgentReport, type CallerPermissions,
+  type Delegation
+} from "../interfaces/orchestration.js"
+import { validateAnswers } from "../tools/questions.js"
 
 type Grants = NonNullable<SmithSessionOptions["grants"]>
-export interface AgentRole {
-  systemPrompt: string
-  grants: Grants
-  maxModelRequests: number
-  currentModel?: () => ModelBinding
-  /** Names this role can delegate to. Omit for a leaf agent. */
-  delegates?: readonly string[]
-  allowAskUser?: boolean
-  allowNetwork?: boolean
-  allowDelete?: boolean
-}
-
-type Waiting = Extract<Outcome, { pending: unknown }>
-export interface OrchestratorOptions {
-  roles: ReadonlyMap<string, AgentRole>
-  concurrency: number
-  /** Maximum top-level delegations waiting for a slot. A full pool rejects nested waits. */
-  maxQueued?: number
-  maxDepth?: number
-  handleWaiting?: (runtime: AgentRuntime, outcome: Waiting, signal: AbortSignal) => Promise<Result<Outcome>>
-}
+export type { AgentRole, OrchestratorOptions } from "../interfaces/orchestration.js"
 
 class AgentPool {
   private active = 0

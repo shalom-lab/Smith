@@ -1,22 +1,23 @@
 import { z } from "zod"
 import { Catalog } from "../config/catalog.js"
-import { emitSafely, type EventSink } from "../core/events.js"
-import { failure, success, type Result } from "../core/result.js"
-import type { SessionOwnership } from "../session/ownership.js"
+import { emitSafely } from "../core/events.js"
+import { failure, success } from "../core/result.js"
 import { storageOwner } from "../storage/coordination.js"
-import type { IStorage } from "../storage/storage.js"
+import type { EventSink } from "../interfaces/events.js"
+import type { Result } from "../interfaces/result.js"
+import type { SessionOwnership } from "../interfaces/session.js"
+import type { IStorage } from "../interfaces/storage.js"
+import {
+  projectNameSchema, projectRootModeSchema, projectRootSchema, projectSchema, primaryRootInputSchema,
+  extraRootInputSchema, type ProjectRoot, type Project, type ProjectAccessSnapshot
+} from "../interfaces/workspace.js"
 
-const name = z.string().trim().min(1)
-const identity = z.string().min(1)
-const version = z.number().int().positive()
-const mode = z.enum(["read-only", "read-write"])
-const primaryInput = z.strictObject({ workspaceId: identity, label: name })
-const extraInput = primaryInput.extend({ mode })
-const rootPatch = z.strictObject({ label: name.optional(), mode: mode.optional() })
-const storedRoot = extraInput.extend({ id: identity, attachedAt: version, writeGrantedAt: version.nullable() })
-const storedProject = z.object({
-  id: identity, name, version, archived: z.boolean(), primaryRootId: identity, roots: z.array(storedRoot).nonempty()
-}).refine(project => {
+export type { ProjectRootMode, ProjectRoot, Project, ProjectAccessSnapshot } from "../interfaces/workspace.js"
+
+const rootPatch = z.strictObject({ label: projectNameSchema.optional(), mode: projectRootModeSchema.optional() })
+const version = projectSchema.shape.version
+const storedRootSchema = projectRootSchema.extend({ attachedAt: version, writeGrantedAt: version.nullable() })
+const storedProjectSchema = projectSchema.extend({ roots: z.array(storedRootSchema).nonempty() }).refine(project => {
   const roots = project.roots
   return roots[0].id === project.primaryRootId && roots[0].mode === "read-write" &&
     new Set(roots.map(root => root.id)).size === roots.length &&
@@ -25,15 +26,9 @@ const storedProject = z.object({
       ? root.writeGrantedAt === null
       : root.writeGrantedAt !== null && root.writeGrantedAt >= root.attachedAt && root.writeGrantedAt <= project.version))
 })
-const projectsSchema = z.array(storedProject).refine(items => new Set(items.map(p => p.id)).size === items.length)
-type StoredProject = z.infer<typeof storedProject>
-type StoredRoot = z.infer<typeof storedRoot>
-
-export type ProjectRootMode = z.infer<typeof mode>
-export type ProjectRoot = Omit<StoredRoot, "attachedAt" | "writeGrantedAt">
-export type Project = Omit<StoredProject, "roots"> & { roots: ProjectRoot[] }
-/** Persist this watermark with the task. Grants made after it are invisible to this task. */
-export interface ProjectAccessSnapshot { readonly id: string; readonly version: number }
+const projectsSchema = z.array(storedProjectSchema).refine(items => new Set(items.map(p => p.id)).size === items.length)
+type StoredProject = z.infer<typeof storedProjectSchema>
+type StoredRoot = z.infer<typeof storedRootSchema>
 
 function visibleRoot(root: StoredRoot, at: number): ProjectRoot {
   return {
@@ -76,10 +71,10 @@ export class ProjectManager {
     return project.ok ? success(projectView(project.data)) : project
   }
 
-  create(title: string, primary: z.input<typeof primaryInput>): Promise<Result<Project>> {
+  create(title: string, primary: z.input<typeof primaryRootInputSchema>): Promise<Result<Project>> {
     return this.catalog.edit(items => {
-      const parsedName = name.safeParse(title)
-      const input = primaryInput.safeParse(primary)
+      const parsedName = projectNameSchema.safeParse(title)
+      const input = primaryRootInputSchema.safeParse(primary)
       if (!parsedName.success || !input.success) return failure("项目需要名称和有效的主目录", 400)
       const root: StoredRoot = { ...input.data, id: crypto.randomUUID(), mode: "read-write", attachedAt: 1, writeGrantedAt: 1 }
       const project: StoredProject = { id: crypto.randomUUID(), name: parsedName.data, primaryRootId: root.id,
@@ -101,16 +96,16 @@ export class ProjectManager {
 
   rename(id: string, title: string) {
     return this.change(id, project => {
-      const parsed = name.safeParse(title)
+      const parsed = projectNameSchema.safeParse(title)
       if (!parsed.success) return failure("项目名称不能为空", 400)
       project.name = parsed.data
       return success(undefined)
     })
   }
 
-  attach(id: string, root: z.input<typeof extraInput>) {
+  attach(id: string, root: z.input<typeof extraRootInputSchema>) {
     return this.change(id, project => {
-      const input = extraInput.safeParse(root)
+      const input = extraRootInputSchema.safeParse(root)
       if (!input.success) return failure("附加目录配置无效", 400)
       if (project.roots.some(r => r.workspaceId === input.data.workspaceId)) return failure("目录已加入这个项目", 409)
       project.version++

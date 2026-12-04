@@ -1,21 +1,9 @@
-import { failure, success, type Result } from "../core/result.js"
-import { emitSafely, type EventSink } from "../core/events.js"
-
-export interface WorkspaceText { text: string; revision: string }
-export interface WorkspaceWrite { revision: string }
-export interface WorkspaceEntry { path: string; kind: "file" | "directory" }
-export interface WorkspaceDirectoryListing {
-  /** Direct children only. An empty path is the root. Returned paths are relative to the workspace. */
-  listDirectory(directory: string, signal: AbortSignal): Promise<Result<WorkspaceEntry[]>>
-}
-
-/** A host binds this capability to one workspace before installing its tools. */
-export interface WorkspaceFiles extends Partial<WorkspaceDirectoryListing> {
-  /** A missing file returns 404. Revisions are opaque and scoped to the bound workspace and path. */
-  readText(path: string, signal: AbortSignal): Promise<Result<WorkspaceText>>
-  /** null means create-only. A changed target returns 409 without applying the requested text. */
-  writeText(path: string, text: string, expectedRevision: string | null, signal: AbortSignal): Promise<Result<WorkspaceWrite>>
-}
+import { failure, success } from "../core/result.js"
+import { emitSafely } from "../core/events.js"
+import type { Result } from "../interfaces/result.js"
+import type { EventSink } from "../interfaces/events.js"
+import type { WorkspaceFiles } from "../interfaces/workspace.js"
+export type { WorkspaceText, WorkspaceWrite, WorkspaceEntry, WorkspaceDirectoryListing, WorkspaceFiles } from "../interfaces/workspace.js"
 
 /** Share this port with tools and editors to publish one invalidation after each committed write. */
 export function withWorkspaceEvents(files: WorkspaceFiles, workspaceId: string, events: EventSink): WorkspaceFiles {

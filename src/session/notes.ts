@@ -1,31 +1,27 @@
 import { z } from "zod"
-import { emitSafely, type EventSink } from "../core/events.js"
-import { describe, failure, success, type Result } from "../core/result.js"
+import { emitSafely } from "../core/events.js"
+import { describe, failure, success } from "../core/result.js"
 import { storageOwner } from "../storage/coordination.js"
 import { removeIfPresent } from "../storage/remove.js"
-import type { IStorage } from "../storage/storage.js"
-import type { SessionOwnership } from "./ownership.js"
+import type { EventSink } from "../interfaces/events.js"
+import type { Result } from "../interfaces/result.js"
+import type { IStorage } from "../interfaces/storage.js"
+import {
+  noteIdSchema, noteSummarySchema, noteInputSchema, type SessionNoteInput, type SessionNoteSummary,
+  type SessionNote, type SessionNotePage, type SessionOwnership
+} from "../interfaces/session.js"
 
-const idSchema = z.string().min(1).max(512)
-export const noteInputSchema = z.strictObject({
-  title: z.string().trim().min(1).max(120),
-  body: z.string().min(1).max(4096).refine(text => text.trim().length > 0)
-})
+export {
+  noteInputSchema, type SessionNoteInput, type SessionNoteSummary, type SessionNote,
+  type SessionNotePage
+} from "../interfaces/session.js"
+
 export const notePageSchema = z.strictObject({
   cursor: z.number().int().nonnegative().optional(), limit: z.number().int().min(1).max(32).optional()
 })
-export const noteLookupSchema = z.strictObject({ id: idSchema })
-const summarySchema = z.strictObject({
-  id: idSchema, sequence: z.number().int().positive(), title: noteInputSchema.shape.title,
-  createdAt: z.number().int().nonnegative()
-})
-const bodySchema = z.strictObject({ sequence: summarySchema.shape.sequence, body: noteInputSchema.shape.body })
+export const noteLookupSchema = z.strictObject({ id: noteIdSchema })
+const bodySchema = z.strictObject({ sequence: noteSummarySchema.shape.sequence, body: noteInputSchema.shape.body })
 const headerSchema = z.strictObject({ count: z.number().int().nonnegative(), deleting: z.boolean().optional() })
-
-export type SessionNoteInput = z.infer<typeof noteInputSchema>
-export type SessionNoteSummary = z.infer<typeof summarySchema>
-export interface SessionNote extends SessionNoteSummary { body: string }
-export interface SessionNotePage { items: SessionNoteSummary[]; nextCursor: number | null }
 
 // One extra directory slot can exist past count while an append is being committed.
 const key = (sessionId: string, ...path: (string | number)[]) => JSON.stringify(["smith:notes:v1", sessionId, ...path])
@@ -55,7 +51,7 @@ export class SessionNotes {
   }
 
   private async slot(sessionId: string, sequence: number) {
-    const row = await this.get(key(sessionId, sequence), summarySchema)
+    const row = await this.get(key(sessionId, sequence), noteSummarySchema)
     if (!row.ok || row.data === null || row.data.sequence === sequence) return row
     return failure("会话笔记目录序号不匹配")
   }
@@ -75,7 +71,7 @@ export class SessionNotes {
     const parsed = noteInputSchema.safeParse(input)
     if (!parsed.success) return Promise.resolve(failure(parsed.error.message))
     const id = options.operationId ?? crypto.randomUUID()
-    if (!idSchema.safeParse(id).success) return Promise.resolve(failure("笔记操作标识无效"))
+    if (!noteIdSchema.safeParse(id).success) return Promise.resolve(failure("笔记操作标识无效"))
     const { title, body } = parsed.data
     const { signal } = options
     return this.withSession(sessionId, async () => {
@@ -115,7 +111,7 @@ export class SessionNotes {
   }
 
   read(sessionId: string, id: string): Promise<Result<SessionNote | null>> {
-    if (!idSchema.safeParse(id).success) return Promise.resolve(failure("笔记标识无效"))
+    if (!noteIdSchema.safeParse(id).success) return Promise.resolve(failure("笔记标识无效"))
     return this.withSession(sessionId, async () => {
       const count = await this.count(sessionId)
       return count.ok ? this.find(sessionId, id, count.data) : count

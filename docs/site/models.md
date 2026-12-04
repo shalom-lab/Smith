@@ -21,7 +21,7 @@ type ContextBuilder = (
 ) => Result<ModelRequest> | Promise<Result<ModelRequest>>
 ```
 
-`Budget.window`、`reserve` 和 `count(request)` 必须使用同一计量单位。预算包含工具声明，并为输出预留空间。裁剪历史时要把 assistant 的工具调用和对应结果一起保留。分页历史允许从最近一页向前扩展。宿主可用 `previewContextUsage(draft)` 在用户发送前估算请求大小。[上下文选择](https://github.com/shalom-lab/Smith/blob/83b3636/src/model/context.ts) · [分页预算测试](https://github.com/shalom-lab/Smith/blob/83b3636/tests/paged-context.ts)
+`Budget.window`、`reserve` 和 `count(request)` 必须使用同一计量单位。预算包含工具声明，并为输出预留空间。裁剪历史时要把 assistant 的工具调用和对应结果一起保留。分页历史允许从最近一页向前扩展。宿主可用 `context.previewUsage(draft)` 在用户发送前估算请求大小。[上下文选择](https://github.com/shalom-lab/Smith/blob/83b3636/src/model/context.ts) · [分页预算测试](https://github.com/shalom-lab/Smith/blob/83b3636/tests/paged-context.ts)
 
 ## 生成契约与协议路由
 

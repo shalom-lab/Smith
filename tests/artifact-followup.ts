@@ -61,7 +61,7 @@ test("a follow-up in a reopened chat can locate the article from the previous la
   let outcome = value(await writer.run(subject))
   for (let i = 0; i < 2; i++) {
     assert.ok(outcome.status === "waiting_approval")
-    outcome = value(await writer.approve(outcome.pending.approvalId))
+    outcome = value(await writer.approvals.approve(outcome.pending.approvalId))
   }
   assert.equal(outcome.status, "done")
   assert.deepEqual(value(await host().run("就是你刚刚生成的那篇文章")), { status: "done", text: "已读到修订后的正文。" })

@@ -1,11 +1,14 @@
 import { smithToolCategories } from "./categories.js"
 import { z } from "zod"
 import { waitWithSignal } from "../core/abort.js"
-import { failure, success, type Result } from "../core/result.js"
+import { failure, success } from "../core/result.js"
 import { splitsCharacter } from "../core/text.js"
-import { validateWorkspacePath, validateWorkspaceText, type WorkspaceEntry, type WorkspaceFiles, type WorkspaceText } from "../workspace/files.js"
-import type { ProjectManager, ProjectRoot } from "../workspace/projects.js"
-import { boundGuardRevision, STALE_APPROVAL, type ApprovalBinding, type ExecutionScope, type GuardedTool, type ToolRegistry } from "./registry.js"
+import { validateWorkspacePath, validateWorkspaceText } from "../workspace/files.js"
+import { boundGuardRevision, STALE_APPROVAL, type ToolRegistry } from "./registry.js"
+import type { Result } from "../interfaces/result.js"
+import type { ApprovalBinding, ExecutionScope, GuardedTool } from "../interfaces/tools.js"
+import type { ProjectRoot, WorkspaceEntry, WorkspaceFiles, WorkspaceText } from "../interfaces/workspace.js"
+import type { ProjectManager } from "../workspace/projects.js"
 
 const pathSchema = z.string().min(1).describe("Path relative to the host workspace. Use / between components.")
   .transform((path, ctx) => {

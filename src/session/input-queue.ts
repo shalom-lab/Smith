@@ -1,47 +1,68 @@
 import { z } from "zod"
-import { describe, failure, success, type Result } from "../core/result.js"
-import type { IStorage } from "../storage/storage.js"
-import type { SessionOwnership } from "./ownership.js"
+import { describe, failure, success } from "../core/result.js"
+import type { Result } from "../interfaces/result.js"
+import type { IStorage } from "../interfaces/storage.js"
+import {
+  type InputRoute, inputQueueEntrySchema, type InputQueueEntry, type SessionInputQueue, type SessionOwnership
+} from "../interfaces/session.js"
 
-export const expectedModelSchema = z.object({ providerId: z.string(), modelName: z.string(), routeKey: z.string().optional() })
-export type InputRoute = z.infer<typeof expectedModelSchema>
+export { expectedModelSchema, type InputRoute, type InputQueueEntry } from "../interfaces/session.js"
+
 export function sameInputRoute(actual: InputRoute | undefined, expected: InputRoute | undefined): boolean {
   return !expected || (!!actual && actual.providerId === expected.providerId && actual.modelName === expected.modelName &&
     (expected.routeKey === undefined || expected.routeKey === actual.routeKey))
 }
-const input = z.object({ id: z.string(), text: z.string(), taskId: z.string().nullable(), expectedModel: expectedModelSchema.optional() })
-export type InboxInput = z.infer<typeof input>
+const storedInputs = z.array(inputQueueEntrySchema)
 
-/** A separate lock lets a host submit input while a model request holds the session lock. */
-export class SessionInbox {
+/** 用宿主存储保存每个会话的输入。队列使用独立的锁，模型运行期间仍可提交消息。 */
+export class StoredSessionInputQueue implements SessionInputQueue {
   constructor(private readonly storage: Pick<IStorage, "get" | "set"> & Partial<Pick<IStorage, "remove">>,
     private readonly owner: SessionOwnership) {}
 
+  // 已保存的输入和跨窗口的队列锁共用这个稳定的键。
   private key(id: string) { return "smith:inbox:" + id }
 
-  private async stored(id: string): Promise<Result<InboxInput[] | null>> {
+  private async stored(id: string): Promise<Result<InputQueueEntry[] | null>> {
     try {
       const result = await this.storage.get(this.key(id))
       if (!result.ok) return result
       if (result.data === null) return success(null)
-      const parsed = z.array(input).safeParse(result.data)
-      return parsed.success ? success(parsed.data) : failure("会话收件箱格式无效")
+      const parsed = storedInputs.safeParse(result.data)
+      return parsed.success ? success(parsed.data) : failure("会话输入队列格式无效")
     } catch (error) { return failure(describe(error)) }
   }
 
-  async read(id: string): Promise<Result<InboxInput[]>> {
+  async read(id: string): Promise<Result<InputQueueEntry[]>> {
     const items = await this.stored(id)
     return items.ok ? success(items.data ?? []) : items
   }
 
-  private update(id: string, change: (items: InboxInput[]) => InboxInput[], validate?: () => Promise<Result<void>>) {
+  updatePending(id: string, inputId: string, change: Parameters<SessionInputQueue["updatePending"]>[2]) {
+    return this.owner.runExclusive(this.key(id), async () => {
+      const read = await this.read(id)
+      if (!read.ok) return read
+      const index = read.data.findIndex(item => item.id === inputId && item.taskId === null)
+      if (index < 0) return success(false)
+      const entry = read.data[index]
+      const changed = await change(entry)
+      if (!changed.ok) return changed
+      if (changed.data === null) read.data.splice(index, 1)
+      else read.data[index] = { ...entry, text: changed.data.text, taskId: changed.data.taskId }
+      const saved = await this.storage.set(this.key(id), read.data)
+      return saved.ok ? success(true) : saved
+    })
+  }
+
+  private update(id: string, change: (items: InputQueueEntry[]) => InputQueueEntry[], validate?: () => Promise<Result<void>>) {
     return this.owner.runExclusive(this.key(id), async () => {
       if (validate) {
         const valid = await validate()
         if (!valid.ok) return valid
       }
       const result = await this.read(id)
-      return result.ok ? this.storage.set(this.key(id), change(result.data)) : result
+      if (!result.ok) return result
+      const changed = change(result.data)
+      return changed === result.data ? success(undefined) : this.storage.set(this.key(id), changed)
     })
   }
 
@@ -55,9 +76,26 @@ export class SessionInbox {
     return this.update(id, items => [...items, { id: crypto.randomUUID(), text, taskId, expectedModel: route }], validate)
   }
 
+  /** Commit independent queued turns together, preserving their submission order. */
+  appendBatch(id: string, texts: readonly string[], expectedModel?: InputRoute, validate?: () => Promise<Result<void>>) {
+    if (!Array.isArray(texts) || !texts.length) return Promise.resolve(failure("排队输入需要非空文本"))
+    const entries: InputQueueEntry[] = []
+    const route = expectedModel && { providerId: expectedModel.providerId, modelName: expectedModel.modelName,
+      ...(expectedModel.routeKey !== undefined && { routeKey: expectedModel.routeKey }) }
+    for (const text of texts) {
+      if (typeof text !== "string" || !text.trim()) return Promise.resolve(failure("排队输入需要非空文本"))
+      entries.push({ id: crypto.randomUUID(), text, taskId: null, ...(route && { expectedModel: route }) })
+    }
+    return this.update(id, items => items.concat(entries), validate)
+  }
+
   defer(id: string, receipts: readonly string[]) {
     const deferred = new Set(receipts)
-    return this.update(id, items => items.map(item => deferred.has(item.id) ? { ...item, taskId: null } : item))
+    if (!deferred.size) return Promise.resolve(success(undefined))
+    return this.update(id, items => {
+      const changed = items.map(item => item.taskId !== null && deferred.has(item.id) ? { ...item, taskId: null } : item)
+      return changed.some((item, index) => item !== items[index]) ? changed : items
+    })
   }
 
   finish(id: string, taskId: string | undefined, commit: () => Promise<Result<void>>, route?: InputRoute): Promise<Result<boolean>> {
@@ -78,10 +116,14 @@ export class SessionInbox {
 
   acknowledge(id: string, ids: readonly string[]) {
     const consumed = new Set(ids)
-    return this.update(id, items => items.filter(item => !consumed.has(item.id)))
+    if (!consumed.size) return Promise.resolve(success(undefined))
+    return this.update(id, items => {
+      const remaining = items.filter(item => !consumed.has(item.id))
+      return remaining.length === items.length ? items : remaining
+    })
   }
 
-  interrupt(id: string, taskId: string | undefined, commit: (inputs: InboxInput[]) => Promise<Result<void>>) {
+  interrupt(id: string, taskId: string | undefined, commit: (inputs: InputQueueEntry[]) => Promise<Result<void>>) {
     return this.owner.runExclusive(this.key(id), async () => {
       const items = await this.read(id)
       if (!items.ok) return items

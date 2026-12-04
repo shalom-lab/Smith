@@ -35,7 +35,7 @@ if (state?.status === 'waiting_approval') {
 
 > **通俗解释**：程序可能写完文件却没来得及记下结果。恢复时先查文件到底有没有改，再决定是否重试。
 
-进程可能在工具写入成功之后、记录工具回执之前退出。`state.unresolvedOperations` 提供 `operationId` 和工具名。宿主调用 `chat.checkOperation(operationId)`，注册工具的适配器负责查询结果。
+进程可能在工具写入成功之后、记录工具回执之前退出。`state.unresolvedOperations` 提供 `operationId` 和工具名。宿主调用 `chat.operations.check(operationId)`，注册工具的适配器负责查询结果。
 
 | 核实结果 | 内核与宿主的处理 |
 | --- | --- |

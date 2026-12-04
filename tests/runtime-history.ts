@@ -71,9 +71,29 @@ test("recovery replaces the original archived result at its absolute index", asy
   smith.registry.register("check", "test", z.object({}), async () => { throw Error("unexpected retry") })
   smith.registry.registerOutcomeCheck("check", async () => success({ status: "completed", result: success("confirmed") }))
   const agent = smith.open({ sessionId, systemPrompt: "", grants: new Map([["check", "resident"]]) })
-  assert.equal((await agent.checkOperation("op")).data?.status, "completed")
+  assert.equal((await agent.operations.check("op")).data?.status, "completed")
   const restored = (await sessions.load(sessionId)).data!
   assert.equal(restored.history.length, seed.history.length)
   assert.deepEqual(restored.history[2], { role: "tool", callId: originalCall.id, result: success("confirmed") })
   assert.deepEqual(restored.messageIds, seed.messageIds)
+})
+
+test("an unknown archived operation reads only the recent head and performs no saves", async () => {
+  const sessions = new MemorySessions(), state = history()
+  state.pendingOperations = [{ operationId: "op", call: originalCall, historyIndex: 2 }]
+  assert.ok((await sessions.save(sessionId, state)).ok)
+  let fullReads = 0, recentReads = 0, writes = 0
+  const load = sessions.load.bind(sessions), save = sessions.save.bind(sessions)
+  sessions.load = (id, origin, recent) => {
+    if (recent) recentReads++
+    else fullReads++
+    return load(id, origin, recent)
+  }
+  sessions.save = (id, snapshot) => { writes++; return save(id, snapshot) }
+  const smith = host(sessions, { async generate() { throw Error("unexpected generation") } })
+  smith.registry.register("check", "test", z.object({}), async () => failure("unexpected retry"))
+  smith.registry.registerOutcomeCheck("check", async () => success({ status: "unknown" }))
+  const runtime = smith.open({ sessionId, systemPrompt: "", grants: new Map([["check", "resident"]]) })
+  assert.equal((await runtime.operations.check("op")).data?.status, "unknown")
+  assert.deepEqual({ fullReads, recentReads, writes }, { fullReads: 0, recentReads: 1, writes: 0 })
 })

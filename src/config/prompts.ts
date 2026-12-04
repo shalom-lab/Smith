@@ -1,26 +1,23 @@
 import { z } from "zod"
-import type { EventSink } from "../core/events.js"
-import { failure, success, type Result } from "../core/result.js"
-import type { IStorage } from "../storage/storage.js"
-import type { SessionOwnership } from "../session/ownership.js"
+import { failure, success } from "../core/result.js"
 import { Catalog } from "./catalog.js"
 import { settingsChanged } from "./events.js"
+import type { EventSink } from "../interfaces/events.js"
+import type { Result } from "../interfaces/result.js"
+import type { IStorage } from "../interfaces/storage.js"
+import type { SessionOwnership } from "../interfaces/session.js"
+import {
+  type PromptTemplate, type PromptKind, promptTemplateSchema, type PromptInput, promptInputSchema
+} from "../interfaces/host.js"
 
-const fields = z.object({
-  name: z.string().trim().min(1), content: z.string().min(1), description: z.string().optional(),
-  isDefault: z.boolean().default(false)
-})
-const template = fields.extend({ id: z.string().min(1), createdAt: z.number() })
-export type PromptTemplate = z.infer<typeof template>
-export type PromptInput = z.input<typeof fields>
-export type PromptKind = "system" | "user"
+export type { PromptTemplate, PromptInput, PromptKind } from "../interfaces/host.js"
 
 export class PromptManager {
   private readonly catalog: Catalog<PromptTemplate[]>
   constructor(storage: IStorage, owner?: SessionOwnership, events?: EventSink, readonly kind: PromptKind = "system") {
     // The original key contains system prompts. A user shortcut has its own default.
     const key = kind === "system" ? "smith:prompts" : "smith:user-prompts"
-    this.catalog = new Catalog(storage, key, z.array(template), () => [], owner,
+    this.catalog = new Catalog(storage, key, z.array(promptTemplateSchema), () => [], owner,
       () => settingsChanged(events, "prompts_changed"))
   }
 
@@ -38,7 +35,7 @@ export class PromptManager {
 
   create(input: PromptInput): Promise<Result<PromptTemplate>> {
     return this.catalog.edit(items => {
-      const parsed = fields.safeParse(input)
+      const parsed = promptInputSchema.safeParse(input)
       if (!parsed.success) return failure("提示词模板需要名称和内容")
       const item = { ...parsed.data, id: crypto.randomUUID(), createdAt: Date.now() }
       if (item.description === undefined) delete item.description
@@ -52,7 +49,7 @@ export class PromptManager {
     return this.catalog.edit(items => {
       const item = items.find(row => row.id === id)
       if (!item) return failure("提示词模板不存在")
-      const parsed = fields.safeParse({ ...item, ...patch })
+      const parsed = promptInputSchema.safeParse({ ...item, ...patch })
       if (!parsed.success) return failure("提示词模板需要名称和内容")
       if (parsed.data.isDefault) for (const other of items) other.isDefault = false
       Object.assign(item, parsed.data)

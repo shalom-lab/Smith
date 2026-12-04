@@ -21,13 +21,13 @@
 
 > **通俗解释**：调用外部工具前后要记录进度，这样遇到取消或程序退出时，回来才能判断做到哪一步。
 
-`RuntimeServices` 为审批、提问和收件箱模块提供 `sessionId`、`sessions`、`tools`、事件出口，以及可选的委派和交互能力。`origin` 关联本次链路，`startedTask` 约束操作所对应的活动任务。`wakeAfterOwner()` 通知控制器在现有执行者释放后继续处理输入。
+`RuntimeServices` 为审批、提问和输入队列模块提供 `sessionId`、`sessions`、`tools`、事件出口，以及可选的委派和交互能力。`origin` 关联本次链路，`startedTask` 约束操作所对应的活动任务。`wakeAfterOwner()` 通知控制器在现有执行者释放后继续处理输入。
 
 | 内部模块 | 交接点 | 失败或恢复时的行为 |
 | --- | --- | --- |
 | `ask-user` | `handleAskUser` 把工具提问交给宿主或允许的委派目标 | 等待用户时保存带 `callId` 的问题 |
 | `approval` | `waitForApproval` 准备等待记录，`decide` 消费决定，`markOperation` 标记副作用，`recordResult` 记录结果 | `reconcile` 对照操作身份查询执行结果，避免盲目重放 |
-| `inbox-queue` | 追加输入、读取并消费回执、唤醒后续任务 | 校验目标任务或模型路由，避免补充输入进入错误会话进度 |
+| `input-queue` | 追加输入、读取并消费回执、唤醒后续任务 | 校验目标任务或模型路由，避免补充输入进入错误会话进度 |
 | `interruption` | 通过会话仓库和保存回调记录中断 | 保留待核实操作的信息，供宿主重新载入检查 |
 
 [运行时服务](https://github.com/shalom-lab/Smith/blob/83b3636/src/runtime/services.ts) · [审批](https://github.com/shalom-lab/Smith/blob/83b3636/src/runtime/approval.ts) · [输入调度](https://github.com/shalom-lab/Smith/blob/83b3636/src/runtime/inbox-queue.ts) · [中断](https://github.com/shalom-lab/Smith/blob/83b3636/src/runtime/interruption.ts)

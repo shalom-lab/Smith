@@ -1,8 +1,5 @@
-export type NotifyType = "toast" | "alert" | "silent"
-
-export type Result<T> =
-  | { ok: true; code: 0; data: T; msg: string; notifyType: "silent" }
-  | { ok: false; code: number; data: null; msg: string; notifyType: "toast" | "alert" }
+import type { NotifyType, Result } from "../interfaces/result.js"
+export type { NotifyType, Result } from "../interfaces/result.js"
 
 export const success = <T>(data: T): Result<T> =>
   ({ ok: true, code: 0, data, msg: "", notifyType: "silent" })

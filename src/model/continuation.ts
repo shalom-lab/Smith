@@ -1,4 +1,4 @@
-import type { Message } from "./adapter.js"
+import type { Message } from "../interfaces/model.js"
 
 /** Keep adapter-private replay data out of summaries, visible text and other model connections. */
 export function forContinuationScope(message: Message, scope?: string): Message {

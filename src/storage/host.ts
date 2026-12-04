@@ -1,14 +1,11 @@
-import { describe, failure, success, type Result } from "../core/result.js"
+import { describe, failure, success } from "../core/result.js"
 import { IndexedDBStorage } from "./indexeddb.js"
-import { SQLiteStorage, type SQLiteDatabase } from "./sqlite.js"
-import { MemoryStorage, WebStorage, type IStorage } from "./storage.js"
+import { SQLiteStorage } from "./sqlite.js"
+import { MemoryStorage, WebStorage } from "./storage.js"
+import type { HostStorage, SQLiteDatabase } from "../interfaces/storage.js"
+import type { Result } from "../interfaces/result.js"
 
-export interface HostStorage {
-  config: IStorage
-  records: IStorage
-  backend: "sqlite" | "indexeddb" | "web-storage" | "memory"
-  close(): void
-}
+export type { HostStorage } from "../interfaces/storage.js"
 
 /** Convenience for host composition. Explicit drivers always remain available to each manager. */
 export async function openHostStorage(options: { sqlite?: SQLiteDatabase; databaseName?: string;

@@ -1,8 +1,10 @@
-import { failure, type Result } from "../core/result.js"
-import type { EventOrigin } from "../core/events.js"
-import type { Session, SessionStore, PagedSessionStore } from "../session/store.js"
+import { checkCheckpoint } from "../session/checkpoint.js"
+import { failure } from "../core/result.js"
 import { isPagedSessionStore } from "../session/store.js"
 import { liveContextUsage } from "../session/context-usage.js"
+import type { Result } from "../interfaces/result.js"
+import type { EventOrigin } from "../interfaces/events.js"
+import type { Session, SessionStore, PagedSessionStore } from "../interfaces/session.js"
 
 export type SessionIoOptions = {
   sessions: SessionStore
@@ -19,6 +21,7 @@ export async function readRecent(
   const loaded = await (isPagedSessionStore(sessions)
     ? sessions.loadRecent(sessionId, origin)
     : sessions.load(sessionId, origin))
+  if (loaded.ok && loaded.data) return checkCheckpoint(loaded.data)
   return loaded.ok && !loaded.data && requireExisting
     ? failure("会话已删除或不存在", 404)
     : loaded
@@ -32,30 +35,30 @@ export async function loadForUpdate(
   if (!loaded.ok) return loaded
   const state = loaded.data
   if (state?.historyOffset !== undefined && (state.inFlight || state.pendingOperations?.length)) {
-    return options.sessions.load(options.sessionId, origin)
+    const full = await options.sessions.load(options.sessionId, origin)
+    return full.ok && full.data ? checkCheckpoint(full.data) : full
   }
   return loaded
 }
 
-export type SaveHooks = {
-  startedTask?: string
-  onActiveCheckpoint?: () => void
-}
-
 export async function saveSession(
-  state: Session,
-  options: SessionIoOptions,
-  hooks?: SaveHooks
+  options: SessionIoOptions & {
+    startedTask?: string
+    onActiveCheckpoint?: () => void
+  },
+  state: Session
 ): Promise<Result<void>> {
   const { sessions, sessionId } = options
+  const checked = checkCheckpoint(state)
+  if (!checked.ok) return checked
   const usage = liveContextUsage(sessions, sessionId)
   if (usage === null) delete state.contextUsage
   else if (usage !== undefined) state.contextUsage = usage
   const result = state.historyOffset !== undefined && isPagedSessionStore(sessions)
     ? await sessions.saveRecent(sessionId, state)
     : await sessions.save(sessionId, state)
-  if (result.ok && state.active && hooks?.startedTask && state.taskId === hooks.startedTask) {
-    hooks.onActiveCheckpoint?.()
+  if (result.ok && state.active && options.startedTask && state.taskId === options.startedTask) {
+    options.onActiveCheckpoint?.()
   }
   return result
 }

@@ -1,13 +1,12 @@
-import { describe, failure, success, type Result } from "../core/result.js"
-import { toJsonValue, type IStorage, type JsonValue, type StorageChange } from "./storage.js"
+import { describe, failure, success } from "../core/result.js"
+import { toJsonValue } from "./storage.js"
 import { resourceId } from "./coordination.js"
+import type { IndexedDBOptions, IStorage, JsonValue, StorageChange } from "../interfaces/storage.js"
+import type { Result } from "../interfaces/result.js"
 
 const objectStore = "kv"
 
-export interface IndexedDBOptions {
-  name?: string
-  factory?: IDBFactory
-}
+export type { IndexedDBOptions } from "../interfaces/storage.js"
 
 export class IndexedDBStorage implements IStorage {
   readonly coordinationId: string

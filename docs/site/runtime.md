@@ -11,11 +11,12 @@
 | 当前状态 | 调用 | 调用方应处理什么 |
 | --- | --- | --- |
 | 会话空闲 | `send(text)` 或 `run(input)` | 读取 `Result`，再按 `Outcome.status` 分支 |
-| 正在执行，需要补充要求 | `steer(text)`；`send(text)` 也可以转成补充输入 | `send` 返回 `steered` 表示已接收补充，界面继续观察原任务 |
-| 后面还有独立任务 | `queue(text)`、`runQueued()` | 输入存入收件箱；排队成功和任务完成是两个时间点 |
+| 修改或撤回待发消息 | `inputQueue.list()`、`inputQueue.update(inputId, text)`、`inputQueue.delete(inputId)` | 只操作尚未被领取的条目 |
+| 把待发消息立即交给当前任务 | `inputQueue.steer(inputId, taskId)` | 模型生成中会中断本次请求，工具执行中会等到安全边界。原任务已结束时返回冲突，仍待发的条目保留原位 |
+| 后面还有独立任务 | `inputQueue.add(text)`、`inputQueue.drain()` | 输入存入输入队列；排队成功和任务完成是两个时间点 |
 | `waiting_user_reply` | `resume(callId, answers)` | 使用待回答记录的调用 ID 和结构化答案 |
-| `waiting_approval` | `approve(approvalId)` 或 `deny(approvalId)` | 显示保存的预览，并回传同一审批 ID |
-| 操作结果待核实 | `checkOperation(operationId)` | 先确认副作用，再决定是否调用 `retryOperation` |
+| `waiting_approval` | `approvals.approve(approvalId)` 或 `approvals.deny(approvalId)` | 显示保存的预览，并回传同一审批 ID |
+| 操作结果待核实 | `operations.check(operationId)` | 先确认副作用，再决定是否调用 `operations.retry(operationId)` |
 | 需要停止 | `stop()` | 处理取消结果；已提交的外部操作仍可能需要核实 |
 
 `done` 返回最终文本。`truncated` 返回被截断的文本，宿主应显示截断状态。模型请求预算耗尽会走失败分支。等待回答和等待审批都属于成功返回的运行状态。

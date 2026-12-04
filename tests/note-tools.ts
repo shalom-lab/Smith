@@ -163,15 +163,15 @@ test("reopening with a new registry reissues the preview, then an interrupted wr
   const first = (await open().run("save")).data
   assert.ok(first?.status === "waiting_approval")
   const resumed = open()
-  const replacement = (await resumed.approve(first.pending.approvalId)).data
+  const replacement = (await resumed.approvals.approve(first.pending.approvalId)).data
   assert.ok(replacement?.status === "waiting_approval")
   assert.notEqual(replacement.pending.approvalId, first.pending.approvalId)
   assert.deepEqual(await notes.list("s"), success({ items: [], nextCursor: null }))
-  assert.equal((await resumed.approve(replacement.pending.approvalId)).data?.status, "done")
+  assert.equal((await resumed.approvals.approve(replacement.pending.approvalId)).data?.status, "done")
   const saved = (await notes.list("s")).data!.items[0]
   await sessions.save("s", { prompt: "", active: true, taskId: "interrupted", rounds: 1,
     pending: null, remaining: [], expanded: [], inFlight: call, operationId: saved.id,
     history: [{ role: "assistant", content: "", calls: [call] }] })
-  assert.deepEqual(await open().checkOperation(saved.id), success({ status: "completed", result: success(saved) }))
+  assert.deepEqual(await open().operations.check(saved.id), success({ status: "completed", result: success(saved) }))
   assert.equal((await notes.list("s")).data?.items.length, 1)
 })

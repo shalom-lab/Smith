@@ -1,8 +1,12 @@
-import type { Pending, PendingApproval } from "../session/store.js"
+import type { InputRoute } from "../interfaces/session.js"
+import type { Answer } from "../interfaces/tools.js"
 
-/** Terminal and waiting outcomes returned by AgentRuntime public methods. */
-export type Outcome =
-  | { status: "done"; text: string }
-  | { status: "truncated"; text: string }
-  | { status: "waiting_user_reply"; pending: Pending }
-  | { status: "waiting_approval"; pending: PendingApproval }
+export type { Outcome, RuntimeOptions, ModelSource } from "../interfaces/runtime.js"
+
+export type TurnAction =
+  | { kind: "input"; input: string; receipt?: string; expectedModel?: InputRoute }
+  | { kind: "resumeTask"; taskId: string }
+  | { kind: "answer"; callId: string; answers: Answer[] }
+  | { kind: "approval"; approvalId: string; approved: boolean }
+  | { kind: "retry"; retryId: string; requireNotCompleted: boolean }
+  | { kind: "recoverSteering" }

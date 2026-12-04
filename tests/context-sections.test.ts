@@ -94,7 +94,7 @@ test("custom builders count pinned instructions during selection and include onl
     }
   })
   const runtime = open()
-  assert.equal((await runtime.previewContextUsage("x")).code, 501)
+  assert.equal((await runtime.context.previewUsage("x")).code, 501)
   assert.equal(builderCalls, 0)
   data(await runtime.run("q".repeat(42)))
   data(await open().run("follow-up question"))

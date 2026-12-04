@@ -32,6 +32,9 @@ test("Responses replays interleaved items and uses Smith's accepted call IDs for
     "function_call", "function_call_output", "function_call_output"])
   assert.deepEqual(items.filter(item => item.call_id).map(item => item.call_id),
     ["accepted-0", "accepted-1", "accepted-0", "accepted-1"])
+  for (const item of items.filter(item => item.type === "function_call_output")) {
+    assert.deepEqual(JSON.parse(String(item.output)), { ok: true, code: 0, data: "done", msg: "" })
+  }
   assert.equal(items[0].phase, "commentary")
   assert.deepEqual(items[1], reasoning)
   const changed = await adapter.generate({ ...request, model: { ...model, modelName: "other" }, messages }, signal)

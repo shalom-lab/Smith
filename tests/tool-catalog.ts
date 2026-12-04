@@ -40,7 +40,7 @@ test("durable approvals resume with an attested release and renew after replacem
   assert.ok(first.ok && first.data.status === "waiting_approval")
   const reopened = new ToolRegistry()
   install(reopened, "restored", "v1")
-  const resumed = await open(reopened, "restore").approve(first.data.pending.approvalId)
+  const resumed = await open(reopened, "restore").approvals.approve(first.data.pending.approvalId)
   assert.ok(resumed.ok && resumed.data.status === "done")
 
   const another = await open(registry, "replace").run("save")
@@ -48,11 +48,11 @@ test("durable approvals resume with an attested release and renew after replacem
   registry.unregister("write")
   // An in-process replacement still has a distinct registration, even at the same release.
   install(registry, "replacement", "v1")
-  const refreshed = await open(registry, "replace").approve(another.data.pending.approvalId)
+  const refreshed = await open(registry, "replace").approvals.approve(another.data.pending.approvalId)
   assert.ok(refreshed.ok && refreshed.data.status === "waiting_approval")
   assert.notEqual(refreshed.data.pending.approvalId, another.data.pending.approvalId)
   assert.deepEqual(writes, ["restored"])
-  const finished = await open(registry, "replace").approve(refreshed.data.pending.approvalId)
+  const finished = await open(registry, "replace").approvals.approve(refreshed.data.pending.approvalId)
   assert.ok(finished.ok && finished.data.status === "done")
 
   const pending = await open(registry, "unattested").run("save")
@@ -67,7 +67,7 @@ test("durable approvals resume with an attested release and renew after replacem
   assert.equal(claim.code, STALE_APPROVAL)
   const updated = new ToolRegistry()
   install(updated, "unversioned")
-  const renew = await open(updated, "unattested").approve(pending.data.pending.approvalId)
+  const renew = await open(updated, "unattested").approvals.approve(pending.data.pending.approvalId)
   assert.ok(renew.ok && renew.data.status === "waiting_approval")
   assert.deepEqual(writes, ["restored", "replacement"])
 })
@@ -99,12 +99,12 @@ test("approval tokens follow one execution and legacy checkpoints renew before d
   assert.ok(!("execution" in JSON.parse(legacy.data.preconditionToken)))
   record.data.approval.preconditionToken = legacy.data.preconditionToken
   assert.ok((await sessions.save(sessionId, record.data)).ok)
-  const renewed = await open().approve(pending.approvalId)
+  const renewed = await open().approvals.approve(pending.approvalId)
   assert.ok(renewed.ok && renewed.data.status === "waiting_approval")
   assert.notEqual(renewed.data.pending.approvalId, pending.approvalId)
   assert.equal(writes, 0)
-  assert.equal((await open().approve(pending.approvalId)).ok, false)
-  assert.equal((await open().approve(renewed.data.pending.approvalId)).data?.status, "done")
+  assert.equal((await open().approvals.approve(pending.approvalId)).ok, false)
+  assert.equal((await open().approvals.approve(renewed.data.pending.approvalId)).data?.status, "done")
   assert.equal(writes, 1)
 })
 

@@ -1,8 +1,8 @@
-import { OpenAICompatibleAdapter, type OpenAICompatibleOptions } from "./openai-compatible.js"
+import { OpenAICompatibleAdapter } from "./openai-compatible.js"
 import { OpenAIResponsesAdapter } from "./openai-responses.js"
+import type { OpenAIProtocol, OpenAICompatibleOptions } from "../interfaces/model.js"
 
-export const OPENAI_PROTOCOLS = ["responses", "chat-completions"] as const
-export type OpenAIProtocol = typeof OPENAI_PROTOCOLS[number]
+export { OPENAI_PROTOCOLS, type OpenAIProtocol } from "../interfaces/model.js"
 
 /** Existing connections without a protocol use Responses on the official API root only. */
 export function resolveOpenAIProtocol(baseUrl: string, protocol?: OpenAIProtocol): OpenAIProtocol {

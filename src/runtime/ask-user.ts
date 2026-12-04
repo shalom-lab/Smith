@@ -1,12 +1,15 @@
-import { failure, success, type Result } from "../core/result.js"
-import type { ToolCall } from "../model/adapter.js"
-import type { Session } from "../session/store.js"
-import { askSchema, validateAnswers } from "../tools/questions.js"
-import { markOperation } from "./approval.js"
+import { saveSession } from "./session-io.js"
+import { failure, success } from "../core/result.js"
+import { markOperation } from "./operations.js"
 import type { RuntimeServices } from "./services.js"
-import { emitRuntime, saveWithServices } from "./services.js"
+import { emitRuntime } from "./services.js"
 import { invokeDelegation, parseAnswers } from "./tool-builtins.js"
-import type { Outcome } from "./types.js"
+import type { Result } from "../interfaces/result.js"
+import type { ToolCall } from "../interfaces/model.js"
+import type { Session } from "../interfaces/session.js"
+import type { Outcome } from "../interfaces/runtime.js"
+import { askSchema } from "../interfaces/tools.js"
+import { validateAnswers } from "../tools/questions.js"
 
 export type AskUserHandled =
   | { status: "waiting"; outcome: Extract<Outcome, { status: "waiting_user_reply" }> }
@@ -49,7 +52,7 @@ export async function handleAskUser(
     return success({ status: "continued", result })
   }
   state.pending = { callId: call.id, questions: parsed.data.questions }
-  const saved = await saveWithServices(services, state)
+  const saved = await saveSession(services, state)
   if (!saved.ok) return saved
   emitRuntime(services, "waiting_user_reply", call.id)
   return success({

@@ -1,8 +1,10 @@
-import { failure, success, type Result } from "../core/result.js"
-import { BrowserOwnership, type SessionOwnership } from "../session/ownership.js"
-import { MAX_WORKSPACE_BYTES, validateWorkspaceText, type WorkspaceEntry, type WorkspaceFiles,
-  type WorkspaceText, type WorkspaceWrite } from "./files.js"
+import { failure, success } from "../core/result.js"
+import { BrowserOwnership } from "../session/ownership.js"
+import { MAX_WORKSPACE_BYTES, validateWorkspaceText } from "./files.js"
 import { validateNativeWorkspacePath } from "./native-policy.js"
+import type { Result } from "../interfaces/result.js"
+import type { SessionOwnership } from "../interfaces/session.js"
+import type { WorkspaceEntry, WorkspaceFiles, WorkspaceText, WorkspaceWrite } from "../interfaces/workspace.js"
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })

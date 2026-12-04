@@ -35,7 +35,7 @@
 | agent.ts | 任务的调度员 | 接收消息，调用模型或工具，并决定继续、等待还是结束 |
 | approval.ts | 处理需要人点头的操作 | 显示预览、接收批准或拒绝，并核对操作是否完成 |
 | ask-user.ts | 向用户补问缺少的信息 | 保存问题，等宿主传回答案 |
-| inbox-queue.ts | 暂存还没处理的消息 | 按顺序取出输入，确认它对应哪个会话和任务 |
+| input-queue.ts | 暂存还没处理的消息 | 按顺序取出输入，确认它对应哪个会话和任务 |
 | session-io.ts | 会话进度的读写入口 | 选择读最近记录还是完整记录，并保存检查点 |
 | interruption.ts | 处理任务被打断的现场 | 记下哪些步骤已经发生，让下次可以接着查 |
 | tool-builtins.ts | 装配 Smith 自带的工具 | 把计划、历史等工具交给当前会话使用 |
@@ -49,7 +49,7 @@
 
 - **core/**：统一的 `Result<T>`、校验结果和运行事件。这一层不依赖浏览器、Node 或数据库。
 - **model/**：adapter.ts 定义消息、工具调用、模型绑定及生成能力；context.ts 计算历史选择；context-budget.ts 处理预算计数；openai-compatible.ts 和 openai-responses.ts 实现协议映射；summary.ts 管理历史摘要；continuation.ts 隔离供应商续传数据。
-- **session/**：store.ts 定义会话快照仓库；manager.ts 管理会话目录；history-pages.ts 与 history-reader.ts 负责历史读取；inbox.ts 存排队输入；ownership.ts 定义协作写锁。
+- **session/**：store.ts 定义会话快照仓库；manager.ts 管理会话目录；history-pages.ts 与 history-reader.ts 负责历史读取；input-queue.ts 存排队输入；ownership.ts 定义协作写锁。
 - **storage/**：storage.ts 定义 JSON 键值接口；indexeddb.ts 与 sqlite.ts 提供驱动；coordination.ts 描述共享后端的身份和协调。
 - **tools/**：registry.ts 管注册和授权作用域；其余文件为计划、文件、历史、笔记、MCP、提问及宿主服务注册功能。
 - **workspace/**：files.ts 定义宿主文件端口；projects.ts 定义目录成员和访问版本；node.ts、browser-directory.ts、tauri.ts 各实现相应文件能力。

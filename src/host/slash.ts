@@ -1,21 +1,11 @@
-import { z } from "zod"
-import { describe, failure, success, type Result } from "../core/result.js"
+import { describe, failure, success } from "../core/result.js"
 import { createResultParser } from "../core/result-schema.js"
+import type { Result } from "../interfaces/result.js"
+import { slashOutcomeSchema, type SlashOutcome, type SlashCommand } from "../interfaces/host.js"
 
-/** Only the host dispatches human input. Expanded text is sent directly as a user message. */
-const outcome = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("send"), text: z.string() }),
-  z.object({ kind: z.literal("display"), text: z.string() }),
-  z.object({ kind: z.literal("exit") })
-])
-export type SlashOutcome = z.infer<typeof outcome>
-const parseOutcome = createResultParser(outcome)
+export type { SlashOutcome, SlashCommand } from "../interfaces/host.js"
 
-export interface SlashCommand {
-  name: string
-  description: string
-  run(args: string): Result<SlashOutcome> | Promise<Result<SlashOutcome>>
-}
+const parseOutcome = createResultParser(slashOutcomeSchema)
 
 export class SlashCommandRegistry {
   private readonly commands = new Map<string, SlashCommand>()

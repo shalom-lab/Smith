@@ -1,15 +1,15 @@
-import { emitSafely, type AgentEvent, type EventOrigin, type EventSink } from "../core/events.js"
-import type { Result } from "../core/result.js"
-import type { ToolCall } from "../model/adapter.js"
-import type { Delegation } from "../orchestration/protocol.js"
-import type { ContextUsageSnapshot } from "../session/context-usage.js"
-import type { Session, SessionStore } from "../session/store.js"
-import type { ExecutionScope, ScopedTools, ToolScope } from "../tools/registry.js"
+import { emitSafely } from "../core/events.js"
 import { persistInterruption } from "./interruption.js"
-import { saveSession, type SessionIoOptions } from "./session-io.js"
+import { saveSession } from "./session-io.js"
+import type { AgentEvent, EventOrigin, EventSink } from "../interfaces/events.js"
+import type { Result } from "../interfaces/result.js"
+import type { ToolCall } from "../interfaces/model.js"
+import type { Delegation } from "../interfaces/orchestration.js"
+import type { ToolScope, ExecutionScope, ScopedTools } from "../interfaces/tools.js"
+import type { ContextUsageSnapshot, Session, SessionStore } from "../interfaces/session.js"
 
 /**
- * Shared runtime facade passed into approval / inbox / builtins helpers.
+ * Shared runtime facade passed into approval / input queue / builtins helpers.
  * Keeps extraction modules free of AgentRuntime while avoiding per-module *Deps bags.
  */
 export type RuntimeServices = {
@@ -25,22 +25,11 @@ export type RuntimeServices = {
   wakeAfterOwner: () => void
 }
 
-export function sessionIoOf(services: RuntimeServices, requireExisting?: boolean): SessionIoOptions {
-  return { sessions: services.sessions, sessionId: services.sessionId, requireExisting }
-}
-
-export function saveWithServices(services: RuntimeServices, state: Session): Promise<Result<void>> {
-  return saveSession(state, sessionIoOf(services), {
-    startedTask: services.startedTask,
-    onActiveCheckpoint: services.onActiveCheckpoint
-  })
-}
-
 export function persistInterruptionWithServices(services: RuntimeServices, state: Session): Promise<Result<void>> {
   return persistInterruption(state, {
     sessions: services.sessions,
     sessionId: services.sessionId,
-    save: snapshot => saveWithServices(services, snapshot)
+    save: snapshot => saveSession(services, snapshot)
   })
 }
 
@@ -49,12 +38,14 @@ export function executionScope(services: RuntimeServices, taskId: string, toolSc
   return { sessionId: services.sessionId, executionId: taskId, ...(toolScope && { toolScope }) }
 }
 
-export function emitRuntimeEvent(services: RuntimeServices, event: AgentEvent): void {
+export type RuntimeEventSource = Pick<RuntimeServices, "sessionId" | "events" | "origin">
+
+export function emitRuntimeEvent(services: RuntimeEventSource, event: AgentEvent): void {
   emitSafely(services.events, event, services.origin)
 }
 
 export function emitRuntime(
-  services: RuntimeServices,
+  services: RuntimeEventSource,
   type: Extract<AgentEvent, { sessionId: string }>["type"],
   detail: string
 ): void {
@@ -62,7 +53,7 @@ export function emitRuntime(
 }
 
 export function emitContextReady(
-  services: RuntimeServices,
+  services: RuntimeEventSource,
   detail: string,
   contextUsage: ContextUsageSnapshot | null | undefined
 ): void {
@@ -75,7 +66,7 @@ export function emitContextReady(
 }
 
 export function emitToolEvent(
-  services: RuntimeServices,
+  services: RuntimeEventSource,
   type: "tool_call" | "tool_progress",
   call: ToolCall,
   detail: string

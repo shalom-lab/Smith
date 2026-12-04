@@ -1,6 +1,6 @@
 import { PromptManager } from "../src/config/prompts.js"
 import { failure, success, type Result } from "../src/core/result.js"
-import { ChatSessionManager } from "../src/session/manager.js"
+import { ChatSessionManager, countConversationProgress } from "../src/session/manager.js"
 import { MemoryOwnership } from "../src/session/ownership.js"
 import { BrowserSessions, StoredSessions } from "../src/session/store.js"
 import { MemoryStorage, type JsonValue } from "../src/storage/storage.js"
@@ -10,6 +10,14 @@ import { z } from "zod"
 
 function assert(value: unknown, message: string): asserts value { if (!value) throw new Error(message) }
 function data<T>(result: Result<T>) { if (!result.ok) throw new Error(result.msg); return result.data }
+const progress = countConversationProgress([
+  { role: "user", content: "start" }, { role: "user", content: "also check this", steer: true },
+  { role: "assistant", content: "", calls: ["a", "b"].map(id => ({ id, name: "read", args: {} })) },
+  { role: "tool", callId: "a", result: success("A") }, { role: "tool", callId: "b", result: success("B") },
+  { role: "assistant", content: "done" }, { role: "user", content: "next" }
+])
+assert(progress.turns === 2 && progress.steps === 2, "补充输入和并行工具返回不能重复计数")
+
 class FailingStorage extends MemoryStorage {
   failNext = false
   override async set(key: string, value: JsonValue) {
@@ -68,7 +76,8 @@ assert(after.length === 3 && after[2].id === before[5].id, "tool exchange deleti
 const old = data(await sessions.load(id))!
 data(await sessions.save(id, { ...old, active: true }))
 assert(!(await manager.clearMessages(id)).ok && !(await manager.delete(id)).ok, "active session was changed")
-data(await sessions.save(id, { ...old, pending: { callId: "ask", questions: [{ id: "q", kind: "text", prompt: "?" }] } }))
+data(await sessions.save(id, { ...old, active: true, approval: null, inFlight: null,
+  pending: { callId: "ask", questions: [{ id: "q", kind: "text", prompt: "?" }] } }))
 assert(!(await manager.applyPrompt(id, prompt.id)).ok, "modified a suspended session")
 data(await sessions.save(id, old))
 data(await manager.rename(id, "renamed"))
@@ -89,7 +98,7 @@ const legacy = data(await manager.getHistory("legacy-history"))[0].id
 assert(legacy && data(await restarted.getHistory("legacy-history"))[0].id === legacy, "old history ids were not migrated")
 
 // Input can be durable before its first session checkpoint. A deletion must still
-// observe that inbox, even after the original process and directory manager are gone.
+// observe that input queue, even after the original process and directory manager are gone.
 class InterruptedStorage extends MemoryStorage {
   failCheckpoint = true
   failCleanup = true
@@ -103,7 +112,7 @@ class InterruptedStorage extends MemoryStorage {
   override async remove(key: string) {
     if (this.failCleanup && key.startsWith("smith:inbox:")) {
       this.failCleanup = false
-      return failure("cannot remove inbox yet")
+      return failure("cannot remove input queue yet")
     }
     return super.remove(key)
   }
@@ -118,16 +127,18 @@ const start = () => new Smith({ sessions: reopen(), currentModel: () => ({
   budget: { window: 10000, reserve: 100, count: () => 100 },
   adapter: { async generate() { generated++; return success({ role: "assistant", content: "done" }) } }
 }) }).open({ sessionId: queueId, systemPrompt: "" })
-assert(!(await start().queue("durable job")).ok && data(await reopen().load(queueId)) === null, "must exercise an absent snapshot")
+const accepting = start()
+assert((await accepting.inputQueue.add("durable job")).ok, "queue should acknowledge acceptance")
+assert(!(await accepting.inputQueue.drain()).ok && data(await reopen().load(queueId)) === null, "must exercise an absent snapshot")
 const clean = () => new ChatSessionManager(directory, reopen()).delete(queueId)
-assert(!(await clean()).ok && data(await reopen().inbox.read(queueId)).length === 1, "deleted a queue awaiting its first checkpoint")
-data(await start().runQueued())
+assert(!(await clean()).ok && data(await reopen().inputQueue.read(queueId)).length === 1, "deleted a queue awaiting its first checkpoint")
+data(await start().inputQueue.drain())
 assert(generated === 1, "durable input lost or duplicated")
-assert(!(await clean()).ok && data(await reopen().load(queueId)) !== null, "inbox error must preserve the snapshot for retry")
+assert(!(await clean()).ok && data(await reopen().load(queueId)) !== null, "input queue error must preserve the snapshot for retry")
 data(await clean())
 data(await clean())
 assert(data(await interrupted.keys("smith:inbox:")).length === 0 && data(await reopen().load(queueId)) === null,
-  "inbox key or snapshot remained after retry")
+  "input queue key or snapshot remained after retry")
 
 for (const removable of [true, false]) {
   const records = new Map<string, string>()
@@ -137,13 +148,13 @@ for (const removable of [true, false]) {
   }, undefined, owner)
   const chats = new ChatSessionManager(directory, browser)
   const created = data(await chats.create())
-  data(await browser.inbox.append(created.id, "consumed", null))
-  const item = data(await browser.inbox.read(created.id))[0]
-  data(await browser.inbox.acknowledge(created.id, [item.id]))
+  data(await browser.inputQueue.append(created.id, "consumed", null))
+  const item = data(await browser.inputQueue.read(created.id))[0]
+  data(await browser.inputQueue.acknowledge(created.id, [item.id]))
   data(await chats.delete(created.id))
   data(await chats.delete(created.id))
-  assert(data(await browser.load(created.id)) === null && !data(await browser.inbox.read(created.id)).length,
+  assert(data(await browser.load(created.id)) === null && !data(await browser.inputQueue.read(created.id)).length,
     "legacy browser sessions must still support deletion")
   if (removable) assert(!records.size, "real Web Storage keys should be released")
 }
-console.log("session directory, history and inbox cleanup passed")
+console.log("session directory, history and input queue cleanup passed")

@@ -1,13 +1,16 @@
+import { checkCheckpoint } from "./checkpoint.js"
 import { z } from "zod"
-import { failure, success, type Result } from "../core/result.js"
-import type { JsonValue } from "../storage/storage.js"
-import { askSchema } from "../tools/questions.js"
+import { failure, success } from "../core/result.js"
 import { failedResultSchema } from "../core/result-schema.js"
 import { assistantMessageSchema, toolCallSchema as toolCall } from "../model/reply.js"
-import type { Session } from "./store.js"
-import { expectedModelSchema } from "./inbox.js"
-import { contextUsageSnapshotSchema } from "./context-usage.js"
-import { toolScopeSchema } from "../tools/registry.js"
+import type { Result } from "../interfaces/result.js"
+import type { JsonValue } from "../interfaces/storage.js"
+import {
+  contextUsageSnapshotSchema, expectedModelSchema, pendingQuestionSchema, type Session
+} from "../interfaces/session.js"
+import { toolScopeSchema } from "../interfaces/tools.js"
+
+export { pendingQuestionSchema, type Pending } from "../interfaces/session.js"
 
 const toolResult = z.discriminatedUnion("ok", [
   // Older Web Storage records omitted data when a tool succeeded without a payload.
@@ -21,7 +24,6 @@ export const storedMessageSchema = z.discriminatedUnion("role", [
   assistantMessageSchema,
   z.object({ role: z.literal("tool"), callId: z.string(), result: toolResult })
 ])
-export const pendingQuestionSchema = askSchema.extend({ callId: z.string() })
 export const pendingApprovalSchema = z.object({
   approvalId: z.string(), call: toolCall, preview: z.string(), preconditionToken: z.string()
 })
@@ -55,5 +57,5 @@ export function decodeSession(value: JsonValue): Result<Session | null> {
   const parsed = session.safeParse(value)
   if (!parsed.success) return failure("无法读取会话，存储数据与会话格式不符：" + parsed.error.message)
   if (parsed.data.contextUsage === undefined) delete parsed.data.contextUsage
-  return success(parsed.data)
+  return checkCheckpoint(parsed.data)
 }

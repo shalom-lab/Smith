@@ -1,8 +1,10 @@
 import { smithToolCategories } from "./categories.js"
-import { failure, success, type Result } from "../core/result.js"
-import { noteInputSchema, noteLookupSchema, notePageSchema, type SessionNoteInput,
-  type SessionNoteSummary, type SessionNotes } from "../session/notes.js"
-import { boundGuardRevision, STALE_APPROVAL, type ApprovalBinding, type ExecutionScope, type GuardedTool, type OperationOutcome, type ToolRegistry } from "./registry.js"
+import { failure, success } from "../core/result.js"
+import { boundGuardRevision, STALE_APPROVAL, type ToolRegistry } from "./registry.js"
+import type { Result } from "../interfaces/result.js"
+import type { ApprovalBinding, ExecutionScope, GuardedTool, OperationOutcome } from "../interfaces/tools.js"
+import { type SessionNoteInput, type SessionNoteSummary, noteInputSchema } from "../interfaces/session.js"
+import { noteLookupSchema, notePageSchema, type SessionNotes } from "../session/notes.js"
 
 const missingScope = () => failure("笔记工具需要当前会话和执行标识")
 const bound = (scope?: ExecutionScope): scope is ExecutionScope => Boolean(scope?.sessionId && scope.executionId)

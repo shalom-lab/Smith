@@ -1,28 +1,5 @@
-import type { ContextUsageSnapshot } from "../session/context-usage.js"
-
-export type AgentEvent =
-  | { type: "tool_registered" | "tool_unregistered"; detail: string }
-  | { type: "workspace_files_changed"; workspaceId: string; detail: string }
-  | { type: "config_changed" | "prompts_changed" | "providers_changed" | "default_model_changed" | "projects_changed"; detail: string }
-  | { sessionId: string; type: "context_ready"; detail: string; contextUsage?: ContextUsageSnapshot | null }
-  | { sessionId: string; type: "waiting_user_reply" | "waiting_approval" | "done" | "output_truncated" | "model_capabilities" | "model_start" | "model_delta" | "model_end" | "error" | "stopped"; detail: string }
-  | { sessionId: string; type: "session_loaded" | "session_saved" | "session_error" | "session_model_changed"
-      | "session_created" | "session_renamed" | "session_cleared" | "session_deleted"; detail: string }
-  | { sessionId: string; type: "notes_changed"; detail: "saved" | "cleared" }
-  | { sessionId: string; type: "tool_call" | "tool_progress"; callId: string; detail: string }
-  | { sessionId: string; type: "tool_result"; callId: string; detail: string; code: number }
-export interface EventOrigin { agentId: string; traceId: string; subTraceId?: string }
-export interface AgentStandardEvent extends EventOrigin {
-  contextUsage?: ContextUsageSnapshot | null
-  sessionId?: string
-  callId?: string
-  type: "think" | "message" | "tool_call" | "error" | "status_change"
-  content: string
-  isInnerThought: boolean
-  timestamp: number
-  phase: AgentEvent["type"]
-}
-export interface EventSink { emit(event: AgentEvent, origin?: EventOrigin): void }
+import type { AgentEvent, AgentStandardEvent, EventOrigin, EventSink } from "../interfaces/events.js"
+export type { AgentEvent, AgentStandardEvent, EventOrigin, EventSink } from "../interfaces/events.js"
 
 /** Notify observers after a commit. A custom sink can throw or return a rejected promise. */
 export function emitSafely(sink: EventSink | undefined, event: AgentEvent, origin?: EventOrigin): void {
@@ -38,7 +15,7 @@ const categories = {
   tool_registered: "status_change", tool_unregistered: "status_change", session_loaded: "status_change", session_saved: "status_change",
   session_model_changed: "status_change", notes_changed: "status_change", session_error: "error", error: "error", stopped: "status_change", waiting_user_reply: "status_change",
   session_created: "status_change", session_renamed: "status_change", session_cleared: "status_change", session_deleted: "status_change",
-  waiting_approval: "status_change",
+  waiting_approval: "status_change", input_queue_changed: "status_change",
   model_capabilities: "status_change",
   context_ready: "think",
   model_start: "status_change", model_end: "status_change", model_delta: "message", done: "message", output_truncated: "message",
@@ -71,7 +48,9 @@ export class EventBus implements EventSink {
         const pending = detail.type === "context_ready" && detail.contextUsage !== undefined
           ? listener({ ...detail, contextUsage: structuredClone(detail.contextUsage) },
             { ...standard, contextUsage: structuredClone(detail.contextUsage) })
-          : listener({ ...detail }, { ...standard })
+          : detail.type === "model_end" && detail.usage
+            ? listener({ ...detail, usage: { ...detail.usage } }, { ...standard, usage: { ...detail.usage } })
+            : listener({ ...detail }, { ...standard })
         if (pending != null && (typeof pending === "object" || typeof pending === "function")) {
           void Promise.resolve(pending).catch(() => {})
         }

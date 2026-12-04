@@ -61,22 +61,22 @@ const edit = guardFixture(writeOnce)
 const original = approval(await edit.runtime().run("更新文件"))
 assert(original.preview === "a.md@1" && Number(edit.state.writes) === 0, "首次审批只生成预览")
 edit.state.version = 2
-const changed = approval(await edit.runtime().approve(original.approvalId))
+const changed = approval(await edit.runtime().approvals.approve(original.approvalId))
 assert(changed.approvalId !== original.approvalId && changed.preview === "a.md@2" &&
   Number(edit.state.writes) === 0, "刷新后目标变更必须换新授权")
-assert(!(await edit.runtime().approve(original.approvalId)).ok, "旧授权必须失效")
+assert(!(await edit.runtime().approvals.approve(original.approvalId)).ok, "旧授权必须失效")
 edit.state.raceAtCommit = true
-const raced = approval(await edit.runtime().approve(changed.approvalId))
+const raced = approval(await edit.runtime().approvals.approve(changed.approvalId))
 assert(raced.approvalId !== changed.approvalId && raced.preview === "a.md@3" &&
   Number(edit.state.writes) === 0, "条件提交发现版本漂移时必须重新预览")
-const contenders = await Promise.all([edit.runtime().approve(raced.approvalId), edit.runtime().approve(raced.approvalId)])
+const contenders = await Promise.all([edit.runtime().approvals.approve(raced.approvalId), edit.runtime().approvals.approve(raced.approvalId)])
 assert(contenders.filter(r => r.ok && r.data.status === "done").length === 1 && Number(edit.state.writes) === 1,
   "多个 Runtime 同时批准只允许一次条件提交")
 
 const revoked = guardFixture(writeOnce)
 const priorGrant = approval(await revoked.runtime().run("写文件"))
 revoked.grants.set("write", { permission: "deny", visibility: "resident" })
-const afterRevocation = await revoked.runtime().approve(priorGrant.approvalId)
+const afterRevocation = await revoked.runtime().approvals.approve(priorGrant.approvalId)
 assert(afterRevocation.ok && afterRevocation.data.status === "done" && revoked.state.writes === 0,
   "待办期间撤销权限，续接必须跳过操作")
 
@@ -90,7 +90,7 @@ const triesTwice: LLMAdapter = { async generate({ messages }) {
 } }
 const refused = guardFixture(triesTwice)
 const refusedGrant = approval(await refused.runtime().run("检查这个文件"))
-const refusal = await refused.runtime().deny(refusedGrant.approvalId)
+const refusal = await refused.runtime().approvals.deny(refusedGrant.approvalId)
 assert(refusal.ok && refusal.data.status === "done" && refused.state.writes === 0, "拒绝后原样重试不应再次弹窗")
 
 const memory = new MemoryStorage()

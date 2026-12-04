@@ -7,4 +7,6 @@ export const assistantMessageSchema = z.object({
   stopReason: z.enum(["complete", "length"]).optional(),
   continuation: z.object({ scope: z.string().min(1), data: z.json() }).optional()
 })
-export const parseModelReply = createResultParser(assistantMessageSchema)
+export const parseModelReply = createResultParser(assistantMessageSchema.extend({
+  usage: z.object({ inputTokens: z.int().nonnegative(), outputTokens: z.int().nonnegative() }).optional()
+}))

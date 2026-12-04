@@ -1,7 +1,15 @@
-import { z } from "zod"
-import { failure, success, type Result } from "../core/result.js"
+import { failure, success } from "../core/result.js"
 import { splitsCharacter } from "../core/text.js"
-import type { Session, SessionStore } from "./store.js"
+import type { Result } from "../interfaces/result.js"
+import {
+  type HistorySearch, searchHistorySchema, type MessageRead, readMessageSchema, type Session,
+  type SessionStore, type HistoryMatch, type HistorySearchPage, type MessageExcerpt
+} from "../interfaces/session.js"
+
+export {
+  searchHistorySchema, readMessageSchema, type HistorySearch, type MessageRead, type HistoryMatch,
+  type HistorySearchPage, type MessageExcerpt
+} from "../interfaces/session.js"
 
 type IndexedSession = Session & { messageIds: string[] }
 function indexed(state: Session): Result<IndexedSession> {
@@ -41,29 +49,7 @@ export async function loadIndexedHistory(sessions: SessionStore, id: string,
   return await owner.tryRunExclusive?.(id, migrate) ?? failure("旧会话需要分配消息标识，请在宿主空闲时读取完整历史后重试", 409)
 }
 
-const textRole = z.enum(["user", "assistant"])
-export const searchHistorySchema = z.strictObject({
-  query: z.string().trim().min(1).max(128).optional().describe("Literal, case-sensitive text. Omit to browse recent messages."),
-  role: textRole.optional(),
-  limit: z.number().int().min(1).max(20).optional(),
-  beforeId: z.string().min(1).optional().describe("Continue using nextBeforeId from the preceding page.")
-})
-export const readMessageSchema = z.strictObject({
-  messageId: z.string().min(1),
-  offset: z.number().int().nonnegative().optional().describe("UTF-16 offset. Use nextOffset to continue."),
-  length: z.number().int().min(2).max(2048).optional().describe("Maximum UTF-16 code units to return.")
-})
-export type HistorySearch = z.infer<typeof searchHistorySchema>
-export type MessageRead = z.infer<typeof readMessageSchema>
-type TextRow = { messageId: string; role: z.infer<typeof textRole>; text: string }
-export interface HistoryMatch {
-  messageId: string
-  role: TextRow["role"]
-  snippet: string
-  offset: number
-}
-export interface HistorySearchPage { items: HistoryMatch[]; nextBeforeId?: string }
-export interface MessageExcerpt extends TextRow { offset: number; totalLength: number; nextOffset?: number }
+type TextRow = Pick<MessageExcerpt, "messageId" | "role" | "text">
 
 /** Read-only view of conversation text. System messages, call arguments and tool results are private. */
 export class SessionHistoryReader {

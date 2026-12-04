@@ -1,19 +1,18 @@
 import { smithToolCategories } from "./categories.js"
 import { z } from "zod"
-import { failure, success, type Result } from "../core/result.js"
-import type { SessionOwnership } from "../session/ownership.js"
+import { failure, success } from "../core/result.js"
 import { removeIfPresent } from "../storage/remove.js"
-import type { IStorage } from "../storage/storage.js"
 import type { ToolRegistry } from "./registry.js"
+import type { Result } from "../interfaces/result.js"
+import type { SessionOwnership } from "../interfaces/session.js"
+import type { IStorage } from "../interfaces/storage.js"
+import { planStepsSchema, type PlanSnapshot, planSchema } from "../interfaces/tools.js"
 
-const stepsSchema = z.array(z.strictObject({
-  description: z.string().trim().min(1), status: z.enum(["pending", "in_progress", "completed"])
-}))
-const planSchema = z.strictObject({ version: z.number().int().nonnegative(), steps: stepsSchema })
+export type { PlanSnapshot } from "../interfaces/tools.js"
+
 const commandSchema = z.strictObject({
-  action: z.enum(["read", "replace"]), expectedVersion: z.number().int().nonnegative().optional(), steps: stepsSchema.optional()
+  action: z.enum(["read", "replace"]), expectedVersion: z.number().int().nonnegative().optional(), steps: planStepsSchema.optional()
 })
-export type PlanSnapshot = z.infer<typeof planSchema>
 const planKey = (sessionId: string, executionId: string) => JSON.stringify(["smith:plan", sessionId, executionId])
 const indexKey = (sessionId: string) => JSON.stringify(["smith:plan-index", sessionId])
 
@@ -28,7 +27,10 @@ export class PlanStore {
     return index.success ? success(index.data) : failure("计划目录格式无效")
   }
 
-  execute(sessionId: string, executionId: string, command: z.infer<typeof commandSchema>, signal: AbortSignal) {
+  async execute(sessionId: string, executionId: string, input: z.infer<typeof commandSchema>, signal: AbortSignal) {
+    const checked = commandSchema.safeParse(input)
+    if (!checked.success) return failure("计划命令格式无效", 400)
+    const command = checked.data
     const key = planKey(sessionId, executionId)
     return this.ownership.runExclusive<PlanSnapshot>(indexKey(sessionId), async () => {
       signal.throwIfAborted()

@@ -3,7 +3,7 @@ import { resolve } from "node:path"
 import { createInterface } from "node:readline"
 import { z } from "zod"
 import { describe, failure, success, type Result } from "../src/core/result.js"
-import type { LLMAdapter, ModelBinding, Reply } from "../src/model/adapter.js"
+import { modelMessage, type LLMAdapter, type ModelBinding, type Reply } from "../src/model/adapter.js"
 import { createOpenAIAdapter, OPENAI_PROTOCOLS } from "../src/model/openai-protocol.js"
 import { Smith } from "../src/smith.js"
 import type { AgentRuntime } from "../src/runtime/agent.js"
@@ -66,7 +66,7 @@ function chooseModel(): ModelBinding {
   const mode = process.env.SMITH_MODEL_MODE ?? "offline"
   // This demo budgets one unit per serialized UTF-8 byte. Hosts can inject the model's tokenizer.
   const budget: ModelBinding["budget"] = { window: 16000, reserve: 1024, unit: "bytes", monotonic: true,
-    count: request => new TextEncoder().encode(JSON.stringify(request)).length }
+    count: request => new TextEncoder().encode(JSON.stringify({ ...request, messages: request.messages.map(modelMessage) })).length }
   if (mode === "offline") return { model: { providerId: "local", modelName: "offline-text-stats" },
     adapter: offlineAdapter, supportsTools: true, budget }
   if (mode !== "openai-compatible") throw new Error("SMITH_MODEL_MODE 仅支持 offline 或 openai-compatible")
@@ -129,7 +129,7 @@ async function runTurn(runtime: AgentRuntime, text: string, read: ReadLine): Pro
       let decision: string
       do { decision = (await read("允许本次操作？[y/n] > ")).trim().toLowerCase() } while (!["y", "n"].includes(decision))
       const id = outcome.pending.approvalId
-      result = await (decision === "y" ? runtime.approve(id) : runtime.deny(id))
+      result = await (decision === "y" ? runtime.approvals.approve(id) : runtime.approvals.deny(id))
     }
   }
   return result

@@ -23,7 +23,7 @@ async function stopWaitingWithQueuedInput() {
   } })
   const runtime = open()
   assert.equal((await runtime.run("first")).data?.status, "waiting_user_reply")
-  assert.ok((await open().queue("second")).ok)
+  assert.ok((await open().inputQueue.add("second")).ok)
   assert.ok((await open().stop()).ok)
   assert.deepEqual(inputs, ["first", "second"], "停止当前等待应唤醒独立排队任务")
 }
@@ -84,7 +84,7 @@ async function failureAfterAcceptedSteer() {
   } })
   const pending = open().run("first")
   await entered
-  assert.ok((await open().steer("accepted input")).ok)
+  assert.ok((await open().send("accepted input")).ok)
   release()
   assert.equal((await pending).ok, false)
   assert.ok((await open().run("another task")).ok)
@@ -142,13 +142,13 @@ async function continueQueueAfterFailedTurn() {
   } })
   const runtime = open()
   assert.equal((await runtime.run("first")).data?.status, "waiting_user_reply")
-  for (const text of ["broken", "last"]) assert.ok((await runtime.queue(text)).ok)
+  for (const text of ["broken", "last"]) assert.ok((await runtime.inputQueue.add(text)).ok)
   // Stopping the waiting question unblocks both queued tasks.
   const outcome = await runtime.stop()
   assert.equal(outcome.ok, false)
   assert.equal(outcome.msg, "failed job")
   assert.deepEqual(turns, ["first", "broken", "last"])
-  assert.deepEqual((await smith.sessions.inbox!.read("edge")).data, [])
+  assert.deepEqual((await smith.sessions.inputQueue!.read("edge")).data, [])
 }
 
 async function preserveUncommittedReceipt() {
@@ -162,11 +162,12 @@ async function preserveUncommittedReceipt() {
   const sessions = new FailsOnce()
   const { smith } = fixture({ async generate() { return success({ role: "assistant", content: "done" }) } })
   const runtime = new Smith({ sessions, currentModel: () => smith.model() }).open({ sessionId: "edge", systemPrompt: "" })
-  assert.equal((await runtime.queue("retry later")).msg, "disk unavailable")
+  assert.ok((await runtime.inputQueue.add("retry later")).ok, "durably accepted input must not invite resubmission")
+  assert.equal((await runtime.inputQueue.drain()).msg, "disk unavailable")
   assert.equal(sessions.writes, 1, "failed initial checkpoint must not spin or silently retry")
-  assert.equal((await sessions.inbox.read("edge")).data?.length, 1)
-  assert.ok((await runtime.runQueued()).ok)
-  assert.deepEqual((await sessions.inbox.read("edge")).data, [])
+  assert.equal((await sessions.inputQueue.read("edge")).data?.length, 1)
+  assert.ok((await runtime.inputQueue.drain()).ok)
+  assert.deepEqual((await sessions.inputQueue.read("edge")).data, [])
 }
 
 async function revokedHostCannotEnqueue() {
@@ -174,8 +175,8 @@ async function revokedHostCannotEnqueue() {
   assert.equal((await open().run("first")).data?.status, "waiting_user_reply")
   const revoked = smith.open({ sessionId: "edge", systemPrompt: "", abortSignal: AbortSignal.abort() })
   assert.equal((await revoked.send("late steer")).ok, false)
-  assert.equal((await revoked.queue("late queue")).ok, false)
-  assert.deepEqual((await smith.sessions.inbox!.read("edge")).data, [])
+  assert.equal((await revoked.inputQueue.add("late queue")).ok, false)
+  assert.deepEqual((await smith.sessions.inputQueue!.read("edge")).data, [])
 }
 
 async function isolateModelInput() {
@@ -216,8 +217,8 @@ assert.ok(results.every(result => result.status === "fulfilled"))
 
 const invalidHost = fixture({ async generate() { throw new Error("unexpected model call") } }).open()
 const invalidText = null as unknown as string
-for (const result of await Promise.all([invalidHost.send(invalidText), invalidHost.steer(invalidText),
-  invalidHost.queue(invalidText), invalidHost.run(invalidText)])) assert.equal(result.ok, false)
+for (const result of await Promise.all([invalidHost.send(invalidText), invalidHost.inputQueue.update("missing", invalidText),
+  invalidHost.inputQueue.add(invalidText), invalidHost.run(invalidText)])) assert.equal(result.ok, false)
 
 // Third-party adapters are a runtime boundary, including adapters written in plain JS.
 const malformed = fixture({ async generate() {

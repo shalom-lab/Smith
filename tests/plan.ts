@@ -30,6 +30,14 @@ for (const context of [{ ...execution, sessionId: "other" }, { ...execution, exe
 check(!(await createScope().execute("plan", write, [], signal)).ok, "缺少任务绑定仍执行计划")
 check(!(await run({ ...write, expectedVersion: 1, executionId: "next" })).ok, "模型可切换计划命名空间")
 const plans = new PlanStore(storage, ownership)
+const initialPlan = await plans.execute("direct", "task", { action: "replace", expectedVersion: 0,
+  steps: [{ description: "  验证接口  ", status: "pending" }] }, signal)
+check(initialPlan.ok && initialPlan.data.steps[0].description === "验证接口", "宿主直调应规范化描述")
+const rejected = await plans.execute("direct", "task", { action: "replace", expectedVersion: 1,
+  steps: [{ description: "   ", status: "completed" }] }, signal)
+check(!rejected.ok && rejected.code === 400, "无效步骤应在写入前被拒绝")
+const intact = await plans.execute("direct", "task", { action: "read" }, signal)
+check(intact.ok && JSON.stringify(intact.data) === JSON.stringify(initialPlan.data), "失败写入改变了旧计划或版本")
 const directory = new ChatSessionManager(storage, new MemorySessions(), undefined, [plans])
 const chat = await directory.create()
 check(chat.ok, "无法创建带计划的会话")

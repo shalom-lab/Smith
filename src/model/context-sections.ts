@@ -1,16 +1,6 @@
-import type { Message, ModelRequest } from "./adapter.js"
-import type { ContextSectionKind } from "./context-usage.js"
+import type { ContextSection, Message, ModelRequest, ContextSectionKind } from "../interfaces/model.js"
 
-/** Only the host may supply instructions. Retrieved notes, plans and workspace data use a lower role. */
-export interface ContextSection { readonly kind: ContextSectionKind; readonly content: string }
-export interface ContextSectionScope {
-  readonly sessionId: string
-  readonly taskId?: string
-  readonly mode: "preview" | "request"
-  readonly signal: AbortSignal
-}
-export type ContextSections = readonly ContextSection[] |
-  ((scope: ContextSectionScope) => readonly ContextSection[] | Promise<readonly ContextSection[]>)
+export type { ContextSection, ContextSectionScope, ContextSections } from "../interfaces/model.js"
 
 // Ephemeral attribution keyed by message identity. Nothing is serialized into the wire payload or transcript.
 export const contextSectionSources = new WeakMap<Message, ContextSectionKind>()

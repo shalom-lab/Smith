@@ -1,6 +1,6 @@
 # Smith 技术架构
 
-Smith 的核心是一个可独立运行的 `AgentRuntime`。宿主用 `Smith` 组装依赖，运行时通过接口使用模型、会话和工具。先理解一次单 Agent 执行，再看后面的 Plan、Worker、MCP 和多 Agent 扩展。[项目介绍与启动](README.md) · [公共导出](src/index.ts) · [完整 TypeScript 接口约定](docs/单Agent-TypeScript接口约定.md)
+Smith 的核心是一个可独立运行的 `AgentRuntime`。宿主用 `Smith` 组装依赖，运行时通过接口使用模型、会话和工具。先理解一次单 Agent 执行，再看后面的 Plan、Worker、MCP 和多 Agent 扩展。[项目介绍与启动](README.md) · [接口定义](src/interfaces/index.ts) · [公共导出](src/index.ts) · [完整 TypeScript 接口约定](docs/单Agent-TypeScript接口约定.md)
 
 ## 宿主如何组装 Smith
 
@@ -51,7 +51,7 @@ export function createSmith(
 
 | 边界 | 推荐引入 | 内容 |
 | --- | --- | --- |
-| Core | `smith-agent-harness` 中的 `Smith` / `AgentRuntime` / `Result` / `EventBus` / `SessionStore` / `ToolRegistry` / `LLMAdapter` | 稳定内核契约 |
+| Core | `smith-agent-harness/core` 中的 `Smith` / `AgentRuntime` / `Result` / `EventBus` / `SessionStore` / `ToolRegistry` / `LLMAdapter` | 稳定内核契约 |
 | Adapters | `smith-agent-harness/adapters/openai`、`.../adapters/storage`、`.../workspace/node` | 模型与平台驱动 |
 | Host helpers | 根导出中的 `slash` / `worker` / `config` / 编排 | 可选产品接线 |
 
@@ -60,7 +60,8 @@ export function createSmith(
 - **公共门面**（`Smith`、`AgentRuntime`、`SessionStore`、`ToolRegistry` 等）对外返回 `Result`，不把未捕获异常交给宿主。
 - **平台适配器内部**可以 `throw`；进入公共门面时用 `describe` / `failure` / `alertFailure` 收敛。`notifyType: "alert"` 表示阻断或高危失败（如会话并发冲突、模型路由变更），普通业务失败用 `"toast"`。
 - **事件**：宿主应优先订阅 `EventBus.subscribe` 拿到的结构化 `AgentEvent`（含 `callId`、`contextUsage` 等字段）。`AgentStandardEvent` 是面向简单 UI 的薄映射，由总线在 `emit` 时同步生成；新代码不要再发明第三套事件形状。Worker 通道转发 `{ event: AgentEvent, standard: AgentStandardEvent }`。
-- **运行时模块**：`AgentRuntime` 是门面；会话读写在 `runtime/session-io.ts`，审批在 `runtime/approval.ts`，收件箱/排队在 `runtime/inbox-queue.ts`，内建工具与 `ask_user` 在 `runtime/tool-builtins.ts` / `runtime/ask-user.ts`，共享门面为 `runtime/services.ts`。
+- **执行权与任务状态**：`AgentRuntime` 负责会话锁、控制器、取消和队列调度。取得执行权后，直接调用和输入队列消费都向 `TurnExecution` 提交同一种命令。每次命令独享事件来源和已启动任务标识。执行器负责读取检查点、推进状态、调用工具和模型，以及失败后的中断处理；执行器只接收取消信号，锁和控制器由调用方管理。[会话控制器](src/runtime/agent.ts) · [命令契约](src/runtime/types.ts) · [任务执行器](src/runtime/turn.ts)
+- **宿主查询**：工具列表和上下文预览从 `session-view.ts` 读取，预览与正式生成共用请求构建和模型选择。实际生成在 `model-round.ts`，工具批次、审批和操作核实分别在 `tool-batch.ts`、`approval.ts` 和 `operations.ts`。
 
 ### 配置、提示词预设和斜杠命令
 
@@ -88,15 +89,15 @@ Provider 测连与持久化分两步进行。保存前会再次核对同一个 P
 | `done` | 显示 `data.text`，等待下一条输入 |
 | `truncated` | 显示已保存的部分正文和输出上限提示，允许用户在原会话继续 |
 | `waiting_user_reply` | 展示 `pending.questions`，收集各题答案后调用 `resume(pending.callId, answers)` |
-| `waiting_approval` | 展示 `pending.preview`，用 `approve(pending.approvalId)` 或 `deny(pending.approvalId)` 提交决定 |
+| `waiting_approval` | 展示 `pending.preview`，用 `approvals.approve(pending.approvalId)` 或 `approvals.deny(pending.approvalId)` 提交决定 |
 
-同一会话可以依次完成多个任务。运行中用 `steer(text)` 补充当前任务，`send(text)` 会按当前状态选择启动或补充，`queue(text)` 显式排入后续任务，`stop()` 取消执行。收件箱和消费记录支持恢复排队输入，宿主可用 `runQueued()` 唤醒空闲队列。[输入与恢复测试](tests/interaction.ts)
+同一会话可以依次完成多个任务。运行中用 `inputQueue.steer(inputId, taskId)` 补充当前任务，`send(text)` 会按当前状态选择启动或补充，`inputQueue.add(text)` 显式排入后续任务，`stop()` 取消执行。`queue` 成功即表示输入已持久接收，消费在后台继续。需要等待本次消费结束或进入待办状态时，使用同一控制器的 `await inputQueue.drain()`。后续唤醒或消费失败通过错误事件报告，可调用 `inputQueue.drain()` 恢复。运行于同一 JS 环境、共享同一所有权对象的宿主可互相取消；另一环境持有支持非阻塞探测的锁时，停止请求返回 409。输入队列和消费记录支持恢复排队输入，宿主可用 `inputQueue.drain()` 唤醒空闲队列。[输入与恢复测试](tests/interaction.ts)
 
 ## 模型接入与替换
 
 多窗口宿主可将界面选中的连接传给 `open({ requireExisting: true, expectedModel })`。内核在会话锁内检查会话是否存在，在提交用户输入前解析第一轮模型绑定，并核对后续每次生成的目标。模型菜单更改时，宿主通过 EventBus 的会话事件通知其他窗口重新读取目录和视图。[模型与会话锁回归](tests/managed-turns.test.ts)
 
-`ModelBinding` 把模型、采样参数、`LLMAdapter`、工具能力和上下文预算绑定在一起。`AgentRuntime` 只接受 `currentModel()` 或 `resolveModel()` 注入完整绑定，不再支持把 `model` 与 `budget` 拆开传入。运行时统一调用 `adapter.generate(request, signal, onTextDelta)`。宿主通过 `createOpenAIAdapter(options, protocol?)` 选择协议。OpenAI 官方 API 根地址默认走 Responses，其他地址默认走 Chat Completions；两者都可以显式覆盖。已有连接在读取时使用相同规则。[适配器接口](src/model/adapter.ts) · [协议选择](src/model/openai-protocol.ts)
+`ModelBinding` 把模型、采样参数、`LLMAdapter`、工具能力和上下文预算绑定在一起。`AgentRuntime` 只接受 `currentModel()` 或 `resolveModel()` 注入完整绑定，不再支持把 `model` 与 `budget` 拆开传入。运行时统一调用 `adapter.generate(request, signal, onTextDelta)`。宿主通过 `createOpenAIAdapter(options, protocol?)` 选择协议。OpenAI 官方 API 根地址默认走 Responses，其他地址默认走 Chat Completions；两者都可以显式覆盖。已有连接在读取时使用相同规则。[适配器接口](src/interfaces/model.ts) · [协议选择](src/model/openai-protocol.ts)
 
 Responses 适配器使用 `store: false`，从 Smith 会话历史构造每次请求。工具返回时按 `call_id` 配对；推理模型所需的加密续接数据随工具批次保存，只有原连接和模型可以取回。切换模型、转为纯文本对话或生成历史摘要时，内核会过滤这部分数据。CLI 按序列化字节估算预算，宿主也可以注入适合模型的 token 计数器。[Responses 适配器](src/model/openai-responses.ts) · [上下文构建](src/model/context.ts)
 
@@ -116,7 +117,11 @@ Responses 适配器使用 `store: false`，从 Smith 会话历史构造每次请
 | 记忆、任务计划和工作区材料 | 宿主通过 `contextSections` 显式提供。使用参考资料消息，按宿主顺序整段试放，超过剩余预算时跳过该段。更早的历史继续使用剩余空间。 |
 | 工具定义 | 计入实际发给模型的工具 schema，包括本轮按需展开的工具；纯文本绑定使用空工具表。 |
 
-`measureContextUsage(request, budget)` 通过宿主计数器度量最终请求。分项按顺序计算增量，消息结构与模型字段产生的开销单列。无法可靠分摊时保留总数并标为未细分。工具调用消息里的正文和供应商续接信息计入工具调用组。预算单位可以是 tokens、UTF-8 字节或宿主计量单位。字节预算中的回复预留也采用字节；供应商的输出 token 限制通过适配器独立发送。
+OpenAI 两个适配器发送工具回执时只包含 `ok`、`code`、`data`、`msg`。宿主历史保留通知策略；按序列化大小估算预算的宿主可用 `modelMessage` 获取一致的消息视图。
+
+供应商返回输入和输出 token 数时，适配器会在 `Reply.usage` 提供 `inputTokens`、`outputTokens`。宿主按每轮 `model_end.usage` 读取实报值；缺报时字段省略。Chat Completions 在官方端点默认请求流末用量帧，支持该选项的兼容端点可设置 `includeStreamUsage: true`。
+
+`measureContextUsage(request, budget)` 通过宿主计数器度量最终请求。默认分项按顺序计算增量。昂贵的 tokenizer 可设置 `budget.usageBreakdown: false`，用一次完整请求计数得到总量，分项显示为未细分。消息结构与模型字段产生的开销单列。无法可靠分摊时保留总数并标为未细分。工具调用消息里的正文和供应商续接信息计入工具调用组。预算单位可以是 tokens、UTF-8 字节或宿主计量单位。字节预算中的回复预留也采用字节；供应商的输出 token 限制通过适配器独立发送。
 
 预估跟随草稿和模型选择变化，在内存中使用。实际请求的统计按 `sessionId` 隔离，只随原有会话检查点保存最近一份，包含计数、模型标识和时间。进程在请求中途硬退出时，重开会话可读到最近一次成功保存的快照。[宿主用法](docs/创建与运行Agent.md#查看发给模型的上下文占用)
 
@@ -134,7 +139,7 @@ NO_PROXY=localhost,127.0.0.1,::1
 
 ## 存储、会话与日志
 
-`IStorage` 提供异步的 `get`、`set`、`remove`，存储值限于可无损表示的 JSON。驱动可实现 `keys(prefix)`，按字面前缀枚举数据。`StoredSessions`（实现 `PagedSessionStore`）保存提示词快照、消息、剩余工具调用和待办。`Session` 快照在类型上可拆成 `SessionIdentity` / `SessionExecution` / `SessionPending` 三个视图，持久化仍是同一份合成对象。宿主可以给设置、会话、日志分别传入驱动，也可用 `openHostStorage()` 选择配置和记录后端。[存储契约](src/storage/storage.ts) · [宿主选择逻辑](src/storage/host.ts)
+`IStorage` 提供异步的 `get`、`set`、`remove`，存储值限于可无损表示的 JSON。驱动可实现 `keys(prefix)`，按字面前缀枚举数据。`StoredSessions`（实现 `PagedSessionStore`）保存提示词快照、消息、剩余工具调用和待办。`Session` 快照直接描述持久化字段，待办互斥约束由 `SessionPending` 表达。追问、待审批和已派发但未提交结果的调用三者互斥。快照解码、运行时读写及状态查询遇到冲突会返回 409，保留原记录供宿主检查。宿主可以给设置、会话、日志分别传入驱动，也可用 `openHostStorage()` 选择配置和记录后端。[存储契约](src/storage/storage.ts) · [宿主选择逻辑](src/storage/host.ts)
 
 会话历史按每页 32 条消息存放。运行时追加消息时，先写满页，再用一次写入同时提交页索引、尾页和运行状态。重启后从已提交的位置恢复。旧版单键会话可直接读取，下次保存时转为分页格式。`load()` 和 `getHistory()` 可读取完整历史。核实旧工具结果时也会读取完整历史，按原消息位置回填。[分页存储](src/session/history-pages.ts) · [恢复测试](tests/runtime-history.ts)
 
@@ -149,9 +154,9 @@ CLI 按最近轮次向前取页，并为模型输出预留空间。当前轮的�
 | [IndexedDBStorage](src/storage/indexeddb.ts) | 浏览器 IndexedDB 数据库 | 浏览器持久化会话、消息和日志 |
 | [SQLiteStorage](src/storage/sqlite.ts) | 宿主提供的 SQLite 连接 | CLI 或桌面应用用数据库文件跨重启续聊 |
 
-`SessionOwnership` 协调对同一会话的并发写入和审批领取。单进程可用 `MemoryOwnership`，同源页面可用相同命名空间的 `BrowserOwnership`。多个进程写同一个库时，宿主需要提供所有写入方共用的锁机制。[写入协调接口](src/session/ownership.ts) · [驱动测试](tests/drivers.ts)
+`SessionOwnership` 协调对同一会话的并发写入和审批领取。单进程可用 `MemoryOwnership`，同源页面可用相同命名空间的 `BrowserOwnership`。多个进程写同一个库时，宿主需要提供所有写入方共用的锁机制。[写入协调接口](src/interfaces/session.ts) · [驱动测试](tests/drivers.ts)
 
-`EventBus` 发布运行、会话、工具和配置事件。结构化宿主优先 `subscribe` 消费 `AgentEvent`；简单 UI 可用 `subscribeStandard` 只看标准化字段。同步抛错和异步失败都隔离在各自的订阅者内。配置 `logger` 后，`Smith` 把它接为订阅者。诊断订阅跳过流式文本，只为最终回复和工具进度记录阶段名。`DiagnosticLogger` 依赖日志仓库的 `append` 接口。`StoredLogs` 通过 `IStorage` 写入，提供过滤、分页、导入导出和按页清理。恢复对话从会话仓库读取。[事件定义](src/core/events.ts) · [日志实现](src/logging/logger.ts) · [日志测试](tests/logging.ts)
+`EventBus` 发布运行、会话、工具和配置事件。结构化宿主优先 `subscribe` 消费 `AgentEvent`；简单 UI 可用 `subscribeStandard` 只看标准化字段。同步抛错和异步失败都隔离在各自的订阅者内。配置 `logger` 后，`Smith` 把它接为订阅者。诊断订阅跳过流式文本，只为最终回复和工具进度记录阶段名。`DiagnosticLogger` 依赖日志仓库的 `append` 接口。`StoredLogs` 通过 `IStorage` 写入，提供过滤、分页、导入导出和按页清理。恢复对话从会话仓库读取。[事件定义](src/interfaces/events.ts) · [日志实现](src/logging/logger.ts) · [日志测试](tests/logging.ts)
 
 旧版诊断日志在读取和导出时也会隐藏这些阶段的正文。已有数据库文件和备份可能仍含升级前写入的片段。宿主可用 `StoredLogs.retainPages(n)` 清理保留范围外的日志页，并按自身策略处理旧备份。
 
@@ -182,7 +187,7 @@ CLI 默认装配了会话、笔记、进度、用户快捷提示词和计划。�
 - **默认能力**　支持工具调用的模型可以看到 `search_tools`、`expand_tool`，以及默认开启的 `ask_user`。业务工具先注册到宿主的 `ToolRegistry`，再由 `smith.open({ grants, … })` 授予当前实例。模型要读取设置、日志或其他数据时，同样需要宿主提供并授权相应工具。[内建工具定义](src/tools/builtins.ts) · [运行时派发](src/runtime/tool-builtins.ts) · [工具注册表](src/tools/registry.ts)
 - **渐进披露**　`resident` 工具直接出现在模型请求中。`discoverable` 工具可先检索名称和说明，再展开本次执行需要的完整参数定义。`internal` 工具供已授权的工具在内部调用。`allow / ask / deny` 控制执行权限，`allowNetwork`、`allowDelete` 可进一步禁止声明了相应能力的工具。工具实际可访问的资源由宿主控制。[授权与可见性](src/tools/registry.ts)
 - **输入和输出**　本地工具用 Zod 定义参数，同时生成给模型的 JSON Schema。派发时先解析参数，普通工具可再用 `preHook` 校验当前业务条件。工具异步返回 `Promise<Result<T>>`，外层字段统一为 `ok / code / data / msg / notifyType`。成功时 `code = 0`，失败时 `data = null`。边界会校验返回形状，格式错误会成为该 `callId` 的失败结果。[Result 类型](src/core/result.ts) · [工具返回规范化](src/tools/results.ts)
-- **需要确认的写操作**　用 `registerGuarded` 注册，配上 `ask` 权限。`prepare` 只读地产生预览和版本标记，批准时复核授权，工具提交时须原子校验版本。目标变化后重新生成预览和 `approvalId`。若派发后发生中断，可通过 `checkOperation(operationId)` 核实结果。结果不明时由宿主决定是否显式重试。[审批与恢复](tests/approval.ts) · [中断与重试](tests/interaction.ts)
+- **需要确认的写操作**　用 `registerGuarded` 注册，配上 `ask` 权限。`prepare` 只读地产生预览和版本标记，批准时复核授权，工具提交时须原子校验版本。目标变化后重新生成预览和 `approvalId`。若派发后发生中断，可通过 `operations.check(operationId)` 核实结果。结果不明时由宿主决定是否显式重试。[审批与恢复](tests/approval.ts) · [中断与重试](tests/interaction.ts)
 
 ## 对象与 ID 对照
 
@@ -199,10 +204,10 @@ CLI 默认装配了会话、笔记、进度、用户快捷提示词和计划。�
 | `ToolCall.id` / `callId` | 模型发起的一次工具调用 | 把调用和返回值配对，也用于恢复 `ask_user` |
 | `questionId` / `optionIds` | 一组提问中的题目及所选选项 | 提交单选、多选与自填答案 |
 | `approvalId` / `operationId` | 一次预览的审批凭据 / 一次实际派发 | 前者用于批准或拒绝，后者用于中断后核实副作用 |
-| `InboxInput.id` / `consumedInputIds` | 收件箱输入及消费记录 | 恢复后识别已经处理的输入 |
+| `InputQueueEntry.id` / `consumedInputIds` | 输入队列输入及消费记录 | 恢复后识别已经处理的输入 |
 | `LogEntry.id` | 单条诊断日志 | 日志导入去重。标准事件通过链路与调用字段关联 |
 
-[会话结构](src/session/store.ts) · [消息管理](src/session/manager.ts) · [收件箱](src/session/inbox.ts) · [事件与链路](src/core/events.ts)
+[会话结构](src/session/store.ts) · [消息管理](src/session/manager.ts) · [输入队列](src/session/input-queue.ts) · [事件与链路](src/core/events.ts)
 
 ## 可选模块与开发依据
 

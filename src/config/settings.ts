@@ -1,7 +1,8 @@
-import { describe, failure, type Result } from "../core/result.js"
-import type { EventSink } from "../core/events.js"
-import type { IStorage, JsonValue } from "../storage/storage.js"
+import { describe, failure } from "../core/result.js"
 import { settingsChanged } from "./events.js"
+import type { Result } from "../interfaces/result.js"
+import type { EventSink } from "../interfaces/events.js"
+import type { IStorage, JsonValue } from "../interfaces/storage.js"
 
 export class ConfigManager {
   constructor(private readonly storage: IStorage, private readonly events?: EventSink) {}

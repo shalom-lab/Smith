@@ -1,11 +1,7 @@
-import type { Grant, ToolGrants, ToolRegistry } from "./registry.js"
+import type { ToolRegistry } from "./registry.js"
+import type { ToolGrantRules, Grant, ToolGrants } from "../interfaces/tools.js"
 
-export interface ToolGrantRules {
-  /** Capture the currently installed tools in each category. */
-  readonly categories?: Readonly<Record<string, Grant>>
-  /** An explicit name takes precedence and follows the same name-based semantics as an ordinary grants map. */
-  readonly tools?: Readonly<Record<string, Grant>>
-}
+export type { ToolGrantRules } from "../interfaces/tools.js"
 
 function snapshotGrant(grant: Grant): Grant {
   return typeof grant === "string" ? grant : Object.freeze({ ...grant })

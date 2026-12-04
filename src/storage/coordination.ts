@@ -1,5 +1,6 @@
-import { MemoryOwnership, type SessionOwnership } from "../session/ownership.js"
-import type { IStorage } from "./storage.js"
+import { MemoryOwnership } from "../session/ownership.js"
+import type { SessionOwnership } from "../interfaces/session.js"
+import type { IStorage } from "../interfaces/storage.js"
 
 const ids = new WeakMap<object, string>()
 const writes = new MemoryOwnership()

@@ -1,43 +1,25 @@
 import { z } from "zod"
 import type { EventBus } from "../core/events.js"
-import { describe, failure, success, type Result } from "../core/result.js"
-import type { SessionOwnership } from "../session/ownership.js"
+import { describe, failure, success } from "../core/result.js"
 import { storageOwner } from "../storage/coordination.js"
-import { toJsonValue, type IStorage, type JsonValue } from "../storage/storage.js"
+import { toJsonValue } from "../storage/storage.js"
 import { redactData, redactText } from "./redact.js"
+import type { Result } from "../interfaces/result.js"
+import type { SessionOwnership } from "../interfaces/session.js"
+import type { IStorage, JsonValue } from "../interfaces/storage.js"
+import {
+  logEntrySchema, type LogEntry, type LogFilter, type LogLevel, type LogContext, type LogPage,
+  type Logger, type LogStore
+} from "../interfaces/logging.js"
 
-const entrySchema = z.strictObject({
-  id: z.string().min(1), timestamp: z.number().int().nonnegative(),
-  level: z.enum(["debug", "info", "warn", "error"]), message: z.string(),
-  traceId: z.string().min(1), subTraceId: z.string().optional(), sessionId: z.string().optional(),
-  agentId: z.string().optional(), callId: z.string().optional(),
-  // A storage read or toJsonValue has already validated the entire JSON tree.
-  data: z.custom<JsonValue>().optional()
-})
-export type LogEntry = z.infer<typeof entrySchema>
-export type LogLevel = LogEntry["level"]
-export type LogContext = Omit<LogEntry, "id" | "timestamp" | "message" | "level"> & { timestamp?: number }
-export type LogFilter = Partial<Pick<LogEntry, "sessionId" | "traceId" | "subTraceId" | "level">>
-export interface LogPage { entries: LogEntry[]; nextCursor: number | null }
-
-export interface Logger {
-  log(level: LogLevel, message: string, context: LogContext): void | Promise<Result<void>>
-}
-export interface LogStore {
-  append(entry: LogEntry): Promise<Result<void>>
-  list(filter?: LogFilter): Promise<Result<LogEntry[]>>
-  listPage?(filter?: LogFilter, cursor?: number, limit?: number): Promise<Result<LogPage>>
-  retainPages?(keepPages: number): Promise<Result<void>>
-  exportJSON(filter?: LogFilter): Promise<Result<string>>
-  importJSON(text: string): Promise<Result<number>>
-}
+export type { LogEntry, LogLevel, LogContext, LogFilter, LogPage, Logger, LogStore } from "../interfaces/logging.js"
 
 const countKey = "smith:logs:v1:count"
 const pageKey = (index: number) => `smith:logs:v1:page:${index}`
 const pageSize = 128
 const retentionKey = "smith:logs:v1:retention"
 const retentionSchema = z.strictObject({ first: z.number().int().nonnegative(), cleaned: z.number().int().nonnegative() })
-const archiveSchema = z.strictObject({ version: z.literal(1), entries: z.array(entrySchema) })
+const archiveSchema = z.strictObject({ version: z.literal(1), entries: z.array(logEntrySchema) })
 
 function eventMessage(phase: unknown, message: string): string {
   return phase === "model_delta" || phase === "done" || phase === "output_truncated" || phase === "tool_progress" ? phase : message
@@ -58,7 +40,7 @@ export class StoredLogs implements LogStore {
   async append(entry: LogEntry): Promise<Result<void>> {
     const snapshot = toJsonValue(entry)
     if (!snapshot.ok) return snapshot
-    const checked = entrySchema.safeParse(snapshot.data)
+    const checked = logEntrySchema.safeParse(snapshot.data)
     if (!checked.success) return failure("日志条目格式无效")
     return this.owner.runExclusive(countKey, async () => {
       const count = await this.count()
@@ -154,7 +136,7 @@ export class StoredLogs implements LogStore {
     const raw = await this.storage.get(pageKey(index))
     if (!raw.ok) return raw
     if (!Array.isArray(raw.data) || raw.data.length < committed) return failure("日志分页不完整")
-    const parsed = z.array(entrySchema).safeParse(raw.data.slice(0, committed))
+    const parsed = z.array(logEntrySchema).safeParse(raw.data.slice(0, committed))
     return parsed.success ? success(parsed.data.map(redactEntry)) : failure("日志分页格式无效")
   }
 

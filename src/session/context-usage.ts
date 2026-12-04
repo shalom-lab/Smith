@@ -1,12 +1,7 @@
-import { z } from "zod"
-import { contextUsageSchema } from "../model/context-usage.js"
-import type { SessionStore } from "./store.js"
+import type { ContextUsageSnapshot, SessionStore } from "../interfaces/session.js"
 
-export const contextUsageSnapshotSchema = z.object({
-  usage: contextUsageSchema, measuredAt: z.number().int().nonnegative(),
-  providerId: z.string().optional(), modelName: z.string().optional()
-})
-export type ContextUsageSnapshot = z.infer<typeof contextUsageSnapshotSchema>
+export { contextUsageSnapshotSchema } from "../interfaces/session.js"
+export type { ContextUsageSnapshot } from "../interfaces/session.js"
 
 type Reader = Pick<SessionStore, "load" | "loadRecent">
 // Only the controller holding this session's lease publishes here. The next existing

@@ -1,7 +1,9 @@
 import { smithToolCategories } from "./categories.js"
-import { failure, type Result } from "../core/result.js"
-import { readMessageSchema, searchHistorySchema, type SessionHistoryReader } from "../session/history-reader.js"
+import { failure } from "../core/result.js"
 import type { ToolRegistry } from "./registry.js"
+import type { Result } from "../interfaces/result.js"
+import { searchHistorySchema, readMessageSchema } from "../interfaces/session.js"
+import type { SessionHistoryReader } from "../session/history-reader.js"
 
 export function registerHistoryTools(registry: ToolRegistry,
   history: Pick<SessionHistoryReader, "search" | "readMessage">): Result<void> {

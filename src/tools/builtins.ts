@@ -1,8 +1,7 @@
 import { z } from "zod"
-import type { ToolSpec } from "../model/adapter.js"
 import { spawnToolSchema } from "../orchestration/protocol.js"
-import { askSchema } from "./questions.js"
-import { toolCategorySchema } from "./categories.js"
+import type { ToolSpec } from "../interfaces/model.js"
+import { toolCategorySchema, askSchema } from "../interfaces/tools.js"
 
 export const searchToolsSchema = z.object({
   query: z.string().trim().min(1).optional(),

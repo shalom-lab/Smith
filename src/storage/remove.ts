@@ -1,5 +1,5 @@
 import { success } from "../core/result.js"
-import type { IStorage } from "./storage.js"
+import type { IStorage } from "../interfaces/storage.js"
 
 /** A retry may encounter an already deleted key, even with drivers that report that as an error. */
 export async function removeIfPresent(storage: IStorage, key: string) {

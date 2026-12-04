@@ -26,25 +26,25 @@ test("local draft previews use the projected request and freshly granted tools w
     contextSections: [{ kind: "memory" as const, content: "仅注入请求" }] }
   const agent = smith.open(options), observed: string[] = []
   events.subscribe(event => { observed.push(event.type) })
-  const empty = value(await agent.previewContextUsage())
-  const before = value(await agent.previewContextUsage("草稿🙂"))
+  const empty = value(await agent.context.previewUsage())
+  const before = value(await agent.context.previewUsage("草稿🙂"))
   assert.ok(before.used > empty.used)
   grants.delete("inspect")
-  const preview = value(await agent.previewContextUsage("草稿🙂"))
+  const preview = value(await agent.context.previewUsage("草稿🙂"))
   assert.ok(preview.used < before.used)
   assert.ok(preview.breakdown.some(row => row.category === "memory" && row.amount > 0))
   const custom = smith.open({ ...options, buildContext: createSummarizingContextBuilder(async () => {
     summaries++
     return success("never")
   }) })
-  assert.equal((await custom.previewContextUsage("draft")).code, 501)
-  assert.ok(!(await agent.previewContextUsage("长".repeat(20_000))).ok)
-  assert.equal((await agent.previewContextUsage("draft", AbortSignal.abort())).code, 499)
+  assert.equal((await custom.context.previewUsage("draft")).code, 501)
+  assert.ok(!(await agent.context.previewUsage("长".repeat(20_000))).ok)
+  assert.equal((await agent.context.previewUsage("draft", AbortSignal.abort())).code, 499)
   assert.deepEqual(observed, [])
   assert.equal(value(await sessions.load("new")), null)
   assert.deepEqual([modelCalls, toolCalls, summaries], [0, 0, 0])
   value(await agent.run("草稿🙂"))
-  assert.deepEqual(value(await agent.getContextUsage())?.usage, preview)
+  assert.deepEqual(value(await agent.context.getUsage())?.usage, preview)
   assert.equal(modelCalls, 1)
 })
 
@@ -64,12 +64,12 @@ test("previewing a paged conversation reads the needed pages and leaves the pers
   const model = binding("one", 100_000, async () => success({ role: "assistant", content: "ok" }))
   const smith = new Smith({ sessions, currentModel: () => model })
   const agent = smith.open({ sessionId: "paged", systemPrompt: "unused" })
-  const projected = value(await agent.previewContextUsage("next"))
+  const projected = value(await agent.context.previewUsage("next"))
   assert.ok(sessions.prepends > 0)
   assert.deepEqual(value(await sessions.load("paged")), original)
-  assert.equal(value(await agent.getContextUsage()), null)
+  assert.equal(value(await agent.context.getUsage()), null)
   value(await agent.run("next"))
-  assert.deepEqual(value(await agent.getContextUsage())?.usage, projected)
+  assert.deepEqual(value(await agent.context.getUsage())?.usage, projected)
 })
 
 test("managed previews honor model changes, read cancellation, and deleted sessions", async () => {
@@ -87,16 +87,16 @@ test("managed previews honor model changes, read cancellation, and deleted sessi
   const options = { sessionId: chat.id, systemPrompt: "" }
   const regular = smith.open(options)
   const fixed = smith.open({ ...options, expectedModel: model("alpha").model })
-  assert.equal(value(await fixed.previewContextUsage()).window, 16_000)
+  assert.equal(value(await fixed.context.previewUsage()).window, 16_000)
   value(await chats.setModel(chat.id, "fixture", "beta"))
-  assert.equal((await fixed.previewContextUsage()).code, 409)
-  assert.equal(value(await regular.previewContextUsage()).window, 64_000)
+  assert.equal((await fixed.context.previewUsage()).code, 409)
+  assert.equal(value(await regular.context.previewUsage()).window, 64_000)
   const controller = new AbortController()
   blocking = true
-  const pending = regular.previewContextUsage("old draft", controller.signal)
+  const pending = regular.context.previewUsage("old draft", controller.signal)
   await started
   controller.abort()
   try { assert.equal((await pending).code, 499) } finally { unblock() }
   value(await chats.delete(chat.id))
-  assert.equal((await regular.previewContextUsage()).code, 404)
+  assert.equal((await regular.context.previewUsage()).code, 404)
 })

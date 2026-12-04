@@ -6,6 +6,23 @@
 
 Smith 是一个可嵌入终端、浏览器和桌面应用的 TypeScript Agent 内核。宿主选择模型、存储和工具，Smith 负责维护对话并执行工具调用。遇到信息不足或需要授权的操作时，Smith 会保存进度，等用户回答或批准后继续。
 
+## 嵌入已有宿主
+
+已有模型绑定 `binding: ModelBinding` 时，可以用内存会话完成第一轮对话。宿主只需给对话一个可复用的 `sessionId`。
+
+```ts
+import { Smith } from "smith-agent-harness/core"
+import type { ModelBinding } from "smith-agent-harness/interfaces"
+
+async function firstTurn(binding: ModelBinding) {
+  const smith = new Smith({ currentModel: () => binding })
+  const chat = smith.open({ sessionId: "demo", systemPrompt: "用中文简短回答。" })
+  return chat.send("你好")
+}
+```
+
+持续对话时复用同一个 Smith 实例和会话 ID。需要 OpenAI 或持久化驱动时，可分别从 `smith-agent-harness/adapters/openai` 和 `smith-agent-harness/adapters/storage` 导入。
+
 ## 快速开始
 
 需要 Node.js 22.16 或更高版本。在项目根目录运行以下命令。
@@ -57,6 +74,8 @@ SMITH_API_KEY=
 ## 开发
 
 `npm run build` 编译 TypeScript，`npm test` 编译并运行测试。
+
+编译后可运行 `node --env-file-if-exists=.env scripts/eval-long-task.mjs`，用配置的真实模型评测任务中断恢复。脚本在失败回执落盘后退出子进程，新进程用 `resumeTask(taskId)` 继续执行。验收覆盖任务与链路标识、计划、重测记录和 1,001 个金额的折扣结果。
 
 推荐按边界引入模块（根导出仍可用，便于兼容旧代码）：
 

@@ -1,8 +1,10 @@
 import type { ZodType } from "zod"
-import { describe, failure, success, type Result } from "../core/result.js"
-import { toJsonValue, type IStorage } from "../storage/storage.js"
-import type { SessionOwnership } from "../session/ownership.js"
+import { describe, failure, success } from "../core/result.js"
+import { toJsonValue } from "../storage/storage.js"
 import { storageOwner } from "../storage/coordination.js"
+import type { Result } from "../interfaces/result.js"
+import type { IStorage } from "../interfaces/storage.js"
+import type { SessionOwnership } from "../interfaces/session.js"
 
 /** Data and default selection are committed as one validated storage value. */
 export class Catalog<T> {

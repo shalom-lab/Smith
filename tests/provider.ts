@@ -26,7 +26,7 @@ const adapter = new OpenAICompatibleAdapter({ ...options, stream: false, getApiK
   check(body.model === "actual" && !body.stream && body.temperature === 0 && body.top_p === 0.9 &&
     body.max_completion_tokens === 128 && !("providerId" in body), "模型参数错误")
   check(body.tools[0].function.parameters.type === "object" && body.messages[2].tool_calls[0].function.arguments === '{"id":1}' &&
-    body.messages[3].tool_call_id === "a" && JSON.parse(body.messages[3].content).data === "完成", "工具消息映射错误")
+    body.messages[3].tool_call_id === "a" && JSON.parse(body.messages[3].content).data === "完成" && !("notifyType" in JSON.parse(body.messages[3].content)), "工具消息映射错误")
   return Response.json({ choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "答复" } }] })
 } })
 const chunks: string[] = []

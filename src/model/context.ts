@@ -1,20 +1,11 @@
-import { describe, failure, success, type Result } from "../core/result.js"
-import type { Message, ModelBinding, ModelRequest, ToolSpec } from "./adapter.js"
+import { describe, failure, success } from "../core/result.js"
+import { modelMessage } from "./adapter.js"
 import { forContinuationScope } from "./continuation.js"
-import { prepareSections, type ContextSection } from "./context-sections.js"
-import { countRequest, outputReserve, type BudgetUnit } from "./context-budget.js"
-
-export interface Budget {
-  /** Unit shared by window, reserve and count(). Unspecified counters report generic units. */
-  unit?: BudgetUnit
-  window: number
-  reserve: number
-  /** When inserting messages cannot reduce count(), selection can stop before reading older turns. */
-  monotonic?: boolean
-  count(request: ModelRequest): number
-}
-export type ContextBuilder = (prompt: string, history: readonly Message[], tools: readonly ToolSpec[],
-  selection: ModelBinding, signal: AbortSignal) => Result<ModelRequest> | Promise<Result<ModelRequest>>
+import { prepareSections } from "./context-sections.js"
+import { countRequest, outputReserve } from "./context-budget.js"
+import type { Result } from "../interfaces/result.js"
+import type { Message, ModelBinding, ModelRequest, ToolSpec, Budget, ContextSection } from "../interfaces/model.js"
+export type { Budget, ContextBuilder } from "../interfaces/model.js"
 
 function budgetOf(selection: ModelBinding): Budget {
   return selection.budget
@@ -39,7 +30,7 @@ function textHistory(messages: readonly Message[]): Message[] {
   return exchanges(messages).flatMap((group): Message[] => {
     const first = group[0]
     if (first.role === "assistant" && first.calls?.length || first.role === "tool") {
-      return [{ role: "assistant", content: "历史工具调用记录\n" + JSON.stringify(group) }]
+      return [{ role: "assistant", content: "历史工具调用记录\n" + JSON.stringify(group.map(modelMessage)) }]
     }
     return group
   })

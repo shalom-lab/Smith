@@ -89,3 +89,14 @@ test("inspecting a host request cannot change the payload sent to the adapter", 
   data(measureContextUsage(request, counter))
   assert.deepEqual(request.messages, [{ role: "user", content: "visible" }])
 })
+
+test("total-only telemetry counts once while preserving the full reported budget", () => {
+  const request: ModelRequest = { messages: [{ role: "system", content: "brief" }, { role: "user", content: "hello" }], tools: [] }
+  const detailed = data(measureContextUsage(request, bytes))
+  let calls = 0
+  const total = data(measureContextUsage(request, { ...bytes, usageBreakdown: false,
+    count(r) { calls++; return bytes.count(r) } }))
+  assert.equal(calls, 1)
+  assert.deepEqual(total, { ...detailed, breakdown: [{ category: "unattributed", amount: detailed.used, percent: detailed.usedPercent }] })
+  assert.ok(contextUsageSchema.safeParse(total).success)
+})

@@ -65,7 +65,7 @@ test("a task snapshots roots before generation and cannot regain write permissio
   value(await projects.updateRoot(p.id, writable.id, { mode: "read-only" }))
   value(await projects.updateRoot(p.id, writable.id, { mode: "read-write" }))
   const reopened = open(async () => success({ role: "assistant", content: "完成" }))
-  value(await reopened.approve(pending.pending.approvalId))
+  value(await reopened.approvals.approve(pending.pending.approvalId))
   assert.equal(snapshots, 1)
   assert.equal((await extra.readText("same.md", signal)).code, 404)
   const receipt = value(await sessions.load("chat"))!.history.find(m => m.role === "tool" && m.callId === "write")

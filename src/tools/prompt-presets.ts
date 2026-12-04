@@ -2,9 +2,10 @@ import { smithToolCategories } from "./categories.js"
 import { z } from "zod"
 import type { PromptManager } from "../config/prompts.js"
 import { waitWithSignal } from "../core/abort.js"
-import { failure, success, type Result } from "../core/result.js"
+import { failure, success } from "../core/result.js"
 import { splitsCharacter } from "../core/text.js"
 import type { ToolRegistry } from "./registry.js"
+import type { Result } from "../interfaces/result.js"
 
 const listInput = z.strictObject({
   query: z.string().trim().max(256).optional(),

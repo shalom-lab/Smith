@@ -54,14 +54,14 @@ console.log('首次审批：' + waiting.data.pending.preview)
 // 模拟另一位编辑者在用户确认之前保存了新标题。
 title = '会议记录'
 version++
-const renewed = await chat.approve(waiting.data.pending.approvalId)
+const renewed = await chat.approvals.approve(waiting.data.pending.approvalId)
 assert.ok(renewed.ok, renewed.msg)
 assert.equal(renewed.data.status, 'waiting_approval')
 assert.notEqual(renewed.data.pending.approvalId, waiting.data.pending.approvalId)
 assert.equal(title, '会议记录')
 console.log('重新审批：' + renewed.data.pending.preview)
 
-const finished = await chat.approve(renewed.data.pending.approvalId)
+const finished = await chat.approvals.approve(renewed.data.pending.approvalId)
 assert.ok(finished.ok, finished.msg)
 assert.deepEqual(finished.data, { status: 'done', text: '已改名' })
 assert.equal(title, '周报')

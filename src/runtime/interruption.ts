@@ -1,5 +1,6 @@
-import { failure, type Result } from "../core/result.js"
-import type { Session, SessionStore } from "../session/store.js"
+import { failure } from "../core/result.js"
+import type { Result } from "../interfaces/result.js"
+import type { Session, SessionStore } from "../interfaces/session.js"
 
 /** Fold in-flight / pending work into a durable idle checkpoint. Mutates `state`. */
 export function closeInterrupted(state: Session): void {
@@ -45,8 +46,8 @@ export function persistInterruption(
 ): Promise<Result<void>> {
   closeInterrupted(state)
   const { sessions, sessionId, save } = deps
-  if (!sessions.inbox) return save(state)
-  return sessions.inbox.interrupt(sessionId, state.taskId, async inputs => {
+  if (!sessions.inputQueue) return save(state)
+  return sessions.inputQueue.interrupt(sessionId, state.taskId, async inputs => {
     const receipts = new Set(state.consumedInputIds ?? [])
     for (const item of inputs) {
       if (!receipts.has(item.id)) state.history.push({ role: "user", content: item.text, steer: true })

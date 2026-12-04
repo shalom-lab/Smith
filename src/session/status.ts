@@ -1,20 +1,12 @@
-import { describe, failure, success, type Result } from "../core/result.js"
-import type { ToolCall } from "../model/adapter.js"
-import type { Pending, PendingApproval, SessionStore } from "./store.js"
-import { liveContextUsage, type ContextUsageSnapshot } from "./context-usage.js"
+import { checkCheckpoint } from "./checkpoint.js"
+import { describe, failure, success } from "../core/result.js"
+import type { Result } from "../interfaces/result.js"
+import type { ContextUsageSnapshot, SessionStatus, SessionStore } from "../interfaces/session.js"
+import { liveContextUsage } from "./context-usage.js"
+
 export type { ContextUsageSnapshot } from "./context-usage.js"
 
-export type SessionStatus = {
-  contextUsage?: ContextUsageSnapshot
-  taskId?: string
-  messageCount?: number
-  unresolvedOperations?: { operationId: string; toolName: string }[]
-} & (
-  | { status: "idle" }
-  | { status: "unfinished" }
-  | { status: "waiting_user_reply"; pending: Pending }
-  | { status: "waiting_approval"; pending: Pick<PendingApproval, "approvalId" | "preview"> & { call: Pick<ToolCall, "id" | "name"> } }
-)
+export type { SessionStatus } from "../interfaces/session.js"
 
 /** Read the latest durable checkpoint. An unfinished execution may still have a live owner. */
 export async function getSessionStatus(sessions: Pick<SessionStore, "load" | "loadRecent">,
@@ -24,6 +16,8 @@ export async function getSessionStatus(sessions: Pick<SessionStore, "load" | "lo
     if (!result.ok) return result
     const state = result.data
     if (!state) return success(null)
+    const checked = checkCheckpoint(state)
+    if (!checked.ok) return checked
     const task: Pick<SessionStatus, "taskId" | "unresolvedOperations" | "messageCount" | "contextUsage"> = {}
     const live = liveContextUsage(sessions, sessionId)
     const usage = live === undefined ? state.contextUsage : live

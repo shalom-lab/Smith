@@ -1,11 +1,13 @@
 import { z } from "zod"
 import { waitWithSignal } from "../core/abort.js"
-import { describe, failure, success, type Result } from "../core/result.js"
-import { BrowserOwnership, type SessionOwnership } from "../session/ownership.js"
+import { describe, failure, success } from "../core/result.js"
+import { BrowserOwnership } from "../session/ownership.js"
 import { storageOwner } from "../storage/coordination.js"
-import type { IStorage } from "../storage/storage.js"
-import { validateWorkspacePath, validateWorkspaceText, type WorkspaceEntry, type WorkspaceFiles, type WorkspaceText,
-  type WorkspaceWrite } from "./files.js"
+import { validateWorkspacePath, validateWorkspaceText } from "./files.js"
+import type { Result } from "../interfaces/result.js"
+import type { SessionOwnership } from "../interfaces/session.js"
+import type { IStorage } from "../interfaces/storage.js"
+import type { WorkspaceEntry, WorkspaceFiles, WorkspaceText, WorkspaceWrite } from "../interfaces/workspace.js"
 
 const fileRecord = z.strictObject({ text: z.string(), revision: z.string().min(1) })
 const fileNamespace = "smith:workspace-file:v1"

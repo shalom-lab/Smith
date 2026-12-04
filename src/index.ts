@@ -1,31 +1,5 @@
-// Public surface stays complete for compatibility. Prefer the grouped imports below
-// (and package.json subpath exports) when writing new hosts.
-//
-// Core — stable harness API
-export * from "./core/result.js"
-export * from "./core/events.js"
-export * from "./model/adapter.js"
-export * from "./model/context.js"
-export type { ContextSection, ContextSections, ContextSectionScope } from "./model/context-sections.js"
-export * from "./model/context-usage.js"
-export type { BudgetUnit } from "./model/context-budget.js"
-export * from "./model/summary.js"
-export * from "./session/store.js"
-export * from "./session/status.js"
-export * from "./session/ownership.js"
-export * from "./storage/storage.js"
-export * from "./tools/registry.js"
-export { smithToolCategories, toolCategorySchema, type ToolCategory } from "./tools/categories.js"
-export { createToolGrants, type ToolGrantRules } from "./tools/category-grants.js"
-export * from "./tools/questions.js"
-export * from "./runtime/agent.js"
-export type { Outcome } from "./runtime/types.js"
-export * from "./smith.js"
-export * from "./session/manager.js"
-export * from "./session/inbox.js"
-export { SessionHistoryReader, type HistorySearch, type MessageRead, type HistoryMatch,
-  type HistorySearchPage, type MessageExcerpt } from "./session/history-reader.js"
-export { SessionNotes, type SessionNoteInput, type SessionNoteSummary, type SessionNote, type SessionNotePage } from "./session/notes.js"
+// Compatibility entry for existing hosts. New hosts can import the kernel from ./core.
+export * from "./core.js"
 
 // Adapters — platform / provider drivers (also available via subpath exports)
 export * from "./model/openai-compatible.js"

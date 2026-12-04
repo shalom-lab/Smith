@@ -1,12 +1,14 @@
-import { failure, success, type Result } from "../core/result.js"
-import type { ModelConfig, ModelRequest } from "./adapter.js"
-import type { Budget } from "./context.js"
+import { failure, success } from "../core/result.js"
+import type { Result } from "../interfaces/result.js"
+import { budgetUnits, type ModelConfig, type ModelRequest, type Budget } from "../interfaces/model.js"
 
-export type BudgetUnit = "tokens" | "bytes" | "units"
+export { budgetUnits } from "../interfaces/model.js"
+
+export type { BudgetUnit } from "../interfaces/model.js"
 
 /** Legacy counters historically treated maxTokens as part of the output reserve. */
 export function outputReserve(budget: Budget, model?: ModelConfig): Result<number> {
-  if (budget.unit !== undefined && budget.unit !== "tokens" && budget.unit !== "bytes" && budget.unit !== "units")
+  if (budget.unit !== undefined && !budgetUnits.includes(budget.unit))
     return failure("未知的上下文预算单位")
   const reserved = budget.unit === undefined || budget.unit === "tokens"
     ? Math.max(budget.reserve, model?.maxTokens ?? 0) : budget.reserve

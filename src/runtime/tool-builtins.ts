@@ -1,13 +1,15 @@
 import { z } from "zod"
-import { describe, failure, success, type Result } from "../core/result.js"
-import type { ToolCall, ToolSpec } from "../model/adapter.js"
-import type { Session } from "../session/store.js"
-import { spawnSchema, spawnToolSchema, type AgentReport, type Delegation, type SpawnRequest } from "../orchestration/protocol.js"
-import { answersSchema } from "../tools/questions.js"
+import { describe, failure, success } from "../core/result.js"
 import { createToolResultParser } from "../tools/results.js"
 import { builtinSpecs, expandToolSchema, searchToolsSchema } from "../tools/builtins.js"
 import type { RuntimeServices } from "./services.js"
 import { emitToolEvent, executionScope } from "./services.js"
+import type { Result } from "../interfaces/result.js"
+import type { ToolCall, ToolSpec } from "../interfaces/model.js"
+import type { Session } from "../interfaces/session.js"
+import { answersSchema } from "../interfaces/tools.js"
+import { type SpawnRequest, spawnSchema, type AgentReport, type Delegation } from "../interfaces/orchestration.js"
+import { spawnToolSchema } from "../orchestration/protocol.js"
 
 const parseReport = createToolResultParser(z.object({
   agentId: z.string(), sessionId: z.string(), subTraceId: z.string(), text: z.string()

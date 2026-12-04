@@ -1,19 +1,16 @@
 import { z } from "zod"
-import { describe, failure, success, type Result } from "../core/result.js"
-import type { AgentRuntime, Outcome } from "../runtime/agent.js"
+import { describe, failure, success } from "../core/result.js"
+import type { Result } from "../interfaces/result.js"
+import type { Outcome } from "../interfaces/runtime.js"
+import type { McpSessionHost } from "../interfaces/mcp.js"
+import { answerSchema } from "../interfaces/tools.js"
 
-export type McpSessionCapability = "run" | "resume"
-export interface McpSessionHost {
-  /** Bind the same authorized session and grants. The signal belongs only to this request. */
-  open(signal: AbortSignal): Pick<AgentRuntime, "run" | "resume">
-  capabilities: readonly McpSessionCapability[]
-}
+export type { McpSessionCapability, McpSessionHost } from "../interfaces/mcp.js"
 
 const runArgs = z.strictObject({ input: z.string().min(1) })
 const resumeArgs = z.strictObject({
   callId: z.string().min(1),
-  answers: z.array(z.strictObject({ questionId: z.string().min(1), text: z.string().optional(),
-    optionIds: z.array(z.string()).optional(), otherText: z.string().optional() }))
+  answers: z.array(answerSchema.extend({ questionId: answerSchema.shape.questionId.min(1) }).strict())
 })
 
 function spec(name: string, description: string, schema: z.ZodObject) {

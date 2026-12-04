@@ -1,8 +1,6 @@
-import { z } from "zod"
+import type { ToolCategory } from "../interfaces/tools.js"
 
-/** One host-declared functional category per tool. Hosts may add their own flat identifiers. */
-export const toolCategorySchema = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/, "需要 1 至 64 个字符的单层工具分类标识")
-export type ToolCategory = z.infer<typeof toolCategorySchema>
+export { toolCategorySchema, type ToolCategory } from "../interfaces/tools.js"
 
 export const smithToolCategories = Object.freeze({
   file: "file", history: "history", note: "note", plan: "plan", status: "status", diagnostics: "diagnostics",

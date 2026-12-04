@@ -1,18 +1,12 @@
 import { z } from "zod"
-import { describe, failure, success, type Result } from "../core/result.js"
+import { describe, failure, success } from "../core/result.js"
 import { waitWithSignal } from "../core/abort.js"
-import type { GuardedTool, ToolCapability, ToolRegistry } from "./registry.js"
-import type { ToolCategory } from "./categories.js"
+import type { ToolRegistry } from "./registry.js"
 import { createToolResultParser } from "./results.js"
+import type { Result } from "../interfaces/result.js"
+import type { McpToolClient, McpCatalogOptions, McpSchemaCompiler } from "../interfaces/mcp.js"
+export type { McpToolClient, McpCatalogOptions, McpSchemaCompiler } from "../interfaces/mcp.js"
 
-/** The host owns the MCP transport, handshake, credentials and connection lifetime. */
-export interface McpToolClient {
-  /** Trusted host classification. HTTP transports default to network access. */
-  capabilities?(name: string): readonly ToolCapability[]
-  listTools(params: { cursor?: string }, options: { signal: AbortSignal }): Promise<unknown>
-  callTool(params: { name: string; arguments: Record<string, unknown> },
-    options: { signal: AbortSignal; operationId: string }): Promise<unknown>
-}
 const jsonObject = z.record(z.string(), z.unknown())
 const pageSchema = z.object({
   tools: z.array(z.object({ name: z.string().min(1), description: z.string().optional(), inputSchema: jsonObject })),
@@ -21,18 +15,6 @@ const pageSchema = z.object({
 const resultSchema = z.object({
   content: z.array(z.looseObject({ type: z.string() })), structuredContent: jsonObject.optional(), isError: z.boolean().optional()
 })
-export type McpSchemaCompiler = (schema: Record<string, unknown>) => (args: unknown) => Result<void>
-export interface McpCatalogOptions {
-  compileSchema?: McpSchemaCompiler
-  /** Only the host assigns domain categories, which can be used when granting registered tools. */
-  categoryFor?: (remoteName: string) => ToolCategory | undefined
-  /** A distinct signal per live connection. Closing it unregisters the tools that still belong to that connection. */
-  connectionSignal?: AbortSignal
-  /** The host must implement read-only preview and atomic conditional commit at the target. */
-  guardFor?: (remoteName: string) => GuardedTool<Record<string, unknown>, unknown> | undefined
-  maxPages?: number
-  maxTools?: number
-}
 const parseValidationResult = createToolResultParser(z.void())
 
 // Zod's JSON Schema importer ignores some assertion keywords. Reject those contracts

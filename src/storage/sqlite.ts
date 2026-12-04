@@ -1,17 +1,9 @@
-import { describe, failure, success, type Result } from "../core/result.js"
-import { toJsonValue, type IStorage, type JsonValue } from "./storage.js"
+import { describe, failure, success } from "../core/result.js"
+import { toJsonValue } from "./storage.js"
+import type { SQLiteDatabase, IStorage, JsonValue } from "../interfaces/storage.js"
+import type { Result } from "../interfaces/result.js"
 
-/** Opening and preparing statements are synchronous. Statement I/O may be asynchronous. */
-export interface SQLiteDatabase {
-  /** A stable absolute main-database path, as returned by node:sqlite. */
-  location?(): string | null
-  exec(sql: string): void | SQLiteDatabase
-  prepare(sql: string): {
-    get(...parameters: string[]): unknown
-    run(...parameters: string[]): unknown
-    all?(...parameters: string[]): unknown
-  }
-}
+export type { SQLiteDatabase } from "../interfaces/storage.js"
 type Statement = ReturnType<SQLiteDatabase["prepare"]>
 
 // TEXT preserves existing keys. A distinct SQL storage class represents JS strings

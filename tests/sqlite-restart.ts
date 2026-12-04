@@ -20,10 +20,10 @@ async function runPhase(mode: string, file: string) {
       model: { providerId: "test", modelName: "fixture" }, supportsTools: true,
       budget: { window: 16000, reserve: 256, monotonic: true, count: r => JSON.stringify(r).length },
       adapter: { async generate(request) {
-        if (mode === "crash-send" || mode === "crash-queue") {
+        if (mode.startsWith("crash-")) {
           const snapshot = await sessions.load("s")
           assert.ok(snapshot.ok && snapshot.data?.active && !snapshot.data.pending && !snapshot.data.approval)
-          if (mode === "crash-queue") assert.ok((await runtime.queue("queued after interruption")).ok)
+          if (mode === "crash-queue") assert.ok((await runtime.inputQueue.add("queued after interruption")).ok)
           // Exit from inside the adapter; no reply, finally block, or runtime stop can commit.
           process.exit(crashExit)
         }
@@ -53,9 +53,19 @@ async function runPhase(mode: string, file: string) {
       assert.ok(reply.ok && reply.data.status === "done")
       const final = await sessions.load("s")
       assert.ok(final.ok && final.data?.taskId === snapshot.data.taskId && final.data?.active === false)
-    } else if (mode === "crash-send" || mode === "crash-queue") {
+    } else if (mode.startsWith("crash-")) {
       await runtime.run("interrupted request")
       assert.fail("the interrupted adapter unexpectedly returned")
+    } else if (mode === "resume-task") {
+      const before = (await sessions.load("s")).data
+      assert.ok(before?.active && before.taskId)
+      const recovered = await runtime.resumeTask(before.taskId)
+      assert.deepEqual(recovered.data, { status: "done", text: "finished" })
+      const final = (await sessions.load("s")).data
+      assert.ok(final && !final.active)
+      assert.equal(final.taskId, before.taskId)
+      assert.deepEqual(final.origin, before.origin)
+      assert.deepEqual(final.history, [...before.history, { role: "assistant", content: "finished" }])
     } else {
       const prior = (await sessions.load("s")).data
       assert.ok(prior?.active && prior.taskId && !prior.pending && !prior.approval)
@@ -64,7 +74,7 @@ async function runPhase(mode: string, file: string) {
         const reply = await runtime.send(text)
         assert.deepEqual(reply.data, { status: "done", text })
       } else {
-        assert.ok((await runtime.runQueued()).ok)
+        assert.ok((await runtime.inputQueue.drain()).ok)
       }
       const final = (await sessions.load("s")).data
       assert.ok(final && !final.active && final.taskId !== prior.taskId)
@@ -72,7 +82,7 @@ async function runPhase(mode: string, file: string) {
         { role: "user", content: "interrupted request" }, { role: "user", content: text },
         { role: "assistant", content: text }
       ])
-      assert.deepEqual((await sessions.inbox.read("s")).data, [])
+      assert.deepEqual((await sessions.inputQueue.read("s")).data, [])
     }
   } finally { db.close() }
 }
@@ -84,7 +94,7 @@ if (mode && file) {
   const parent = resolve(tmpdir())
   const dir = mkdtempSync(join(parent, "smith-sqlite-"))
   try {
-    for (const [first, second] of [["write", "resume"], ["crash-send", "send"], ["crash-queue", "drain"]]) {
+    for (const [first, second] of [["write", "resume"], ["crash-task", "resume-task"], ["crash-send", "send"], ["crash-queue", "drain"]]) {
       for (const phase of [first, second]) {
         const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), phase, join(dir, first + ".sqlite")],
           { windowsHide: true, encoding: "utf8", timeout: 30000 })

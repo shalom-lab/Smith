@@ -1,98 +1,22 @@
-import type { Result } from "../core/result.js"
-import { emitSafely, type EventSink, type EventOrigin } from "../core/events.js"
+import { emitSafely } from "../core/events.js"
 import { MemoryStorage, WebStorage, WebStorageReaderWriter } from "../storage/storage.js"
 import { SessionHistoryPages, type SessionStorage } from "./history-pages.js"
-import type { Message, ToolCall } from "../model/adapter.js"
-import type { Ask } from "../tools/questions.js"
-import { BrowserOwnership, MemoryOwnership, type SessionOwnership } from "./ownership.js"
-import { SessionInbox, type InputRoute } from "./inbox.js"
-import type { ContextUsageSnapshot } from "./context-usage.js"
-import type { ToolScope } from "../tools/registry.js"
-export interface Pending extends Ask { callId: string }
-export interface PendingApproval {
-  approvalId: string
-  call: ToolCall
-  preview: string
-  preconditionToken: string
-}
-/** Prompt and durable conversation metadata (storage identity). */
-export interface SessionIdentity {
-  prompt: string
-  history: Message[]
-  /** Number of earlier messages omitted from a loadRecent view. */
-  historyOffset?: number
-  /** Assigned lazily for snapshots created before the history manager was installed. */
-  messageIds?: string[]
-  updatedAt?: number
-  origin?: EventOrigin
-  contextUsage?: ContextUsageSnapshot
-  expectedModel?: InputRoute
-  toolScope?: ToolScope
-  consumedInputIds?: string[]
-}
-
-/** In-progress tool loop fields for an active task. */
-export interface SessionExecution {
-  taskId?: string
-  operationId?: string
-  pendingOperations?: { operationId: string; call: ToolCall; historyIndex: number;
-    executionId?: string; toolScope?: ToolScope; retryCallId?: string; retryOperationId?: string }[]
-  expanded: string[]
-  /** A dispatched call whose outcome has not yet been committed. */
-  inFlight?: ToolCall | null
-  remaining: ToolCall[]
-  rounds: number
-  active: boolean
-}
-
-/** Host-facing waits: ask_user and tool approval. */
-export interface SessionPending {
-  pending: Pending | null
-  approval?: PendingApproval | null
-  denied?: string[]
-}
-
-/** Persisted session snapshot: identity + execution + pending views composed. */
-export interface Session extends SessionIdentity, SessionExecution, SessionPending {}
-
-export interface HistoryPage {
-  history: Session["history"]
-  messageIds: string[]
-  historyOffset: number
-}
-
-export interface SessionStore {
-  readonly inbox?: Pick<SessionInbox, "read" | "append" | "acknowledge" | "finish" | "interrupt" | "removeSession">
-    & Partial<Pick<SessionInbox, "appendRouted" | "defer">>
-  readonly ownership?: SessionOwnership
-  load(id: string, origin?: EventOrigin): Promise<Result<Session | null>>
-  save(id: string, session: Session): Promise<Result<void>>
-  loadRecent?(id: string, origin?: EventOrigin): Promise<Result<Session | null>>
-  /** Read a detached recent snapshot for UI estimates without publishing a runtime load event. */
-  inspectRecent?(id: string): Promise<Result<Session | null>>
-  /** Read the page ending at beforeOffset from this loadRecent snapshot without growing or moving its history. */
-  readPreviousHistoryPage?(id: string, snapshot: Session, beforeOffset: number): Promise<Result<HistoryPage>>
-  /** Prepend up to this many immutable pages. Infinity loads all earlier messages. */
-  prependHistory?(id: string, state: Session, pages?: number): Promise<Result<void>>
-  /** Checkpoint metadata and appended messages. Use full load/save to edit older messages. */
-  saveRecent?(id: string, state: Session): Promise<Result<void>>
-  archivedCallIds?(state: Session): readonly string[]
-}
-
-/** Stores that support incremental history windows for long conversations. */
-export interface PagedSessionStore extends SessionStore {
-  loadRecent(id: string, origin?: EventOrigin): Promise<Result<Session | null>>
-  saveRecent(id: string, state: Session): Promise<Result<void>>
-  prependHistory(id: string, state: Session, pages?: number): Promise<Result<void>>
-  archivedCallIds(state: Session): readonly string[]
-}
+import { BrowserOwnership, MemoryOwnership } from "./ownership.js"
+import { StoredSessionInputQueue } from "./input-queue.js"
+import type { Session, SessionStore, PagedSessionStore, SessionOwnership } from "../interfaces/session.js"
+import type { Result } from "../interfaces/result.js"
+import type { EventSink, EventOrigin } from "../interfaces/events.js"
+export type {
+  Pending, PendingApproval, Session, SessionPending, HistoryPage, SessionStore, PagedSessionStore
+} from "../interfaces/session.js"
 
 export function isPagedSessionStore(store: SessionStore): store is PagedSessionStore {
-  return !!(store.loadRecent && store.saveRecent && store.prependHistory && store.archivedCallIds)
+  return typeof store.loadRecent === "function" && typeof store.saveRecent === "function" &&
+    typeof store.prependHistory === "function" && typeof store.archivedCallIds === "function"
 }
 const localAccess = new MemoryOwnership()
 export class StoredSessions implements PagedSessionStore {
-  readonly inbox: SessionInbox
+  readonly inputQueue: StoredSessionInputQueue
   private readonly pages: SessionHistoryPages
   private readonly incremental = new WeakSet<Session>()
   protected pageOwner?: SessionOwnership
@@ -100,7 +24,7 @@ export class StoredSessions implements PagedSessionStore {
   readonly indexActivity?: (id: string) => Promise<Result<number | null>>
   constructor(private readonly storage: SessionStorage, private readonly events?: EventSink,
     readonly ownership?: SessionOwnership) {
-    this.inbox = new SessionInbox(storage, ownership ?? new MemoryOwnership())
+    this.inputQueue = new StoredSessionInputQueue(storage, ownership ?? new MemoryOwnership())
     this.pages = new SessionHistoryPages(storage)
     this.pageOwner = ownership
     if (storage.keys && storage.applyBatch) {

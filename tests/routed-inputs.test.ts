@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { MemoryOwnership, MemoryStorage, Smith, StoredSessions, success, type ModelBinding, type Result } from "../src/index.js"
+import { currentTestModel } from "./fixtures/binding.js"
 
 const route = (routeKey: string) => ({ providerId: "test", modelName: "same-model", routeKey })
 const good = <T>(r: Result<T>) => { assert.ok(r.ok, r.msg); return r.data }
@@ -36,27 +37,79 @@ test("stale model selection cannot enqueue or steer, and another host cannot dra
   const stale = open("B", "A")
   try {
     assert.equal((await stale.send("not authorized")).code, 409)
-    assert.equal((await stale.queue("not authorized")).code, 409)
-    assert.deepEqual(good(await store().inbox.read("shared")), [])
-    good(await open("A", "A").steer("only for A"))
-    good(await open("A", "A").queue("queued for A"))
+    assert.equal((await stale.inputQueue.add("not authorized")).code, 409)
+    assert.deepEqual(good(await store().inputQueue.read("shared")), [])
+    good(await open("A", "A").send("only for A"))
+    good(await open("A", "A").inputQueue.add("queued for A"))
   } finally { finish.release() }
   good(await running)
   assert.ok(calls.filter(c => c.key === "B").every(c => c.text.length === 1 && c.text[0] === "first"))
-  good(await open("A").runQueued())
+  good(await open("A").inputQueue.drain())
   const sent = calls.filter(c => c.key === "A").flatMap(c => c.text.at(-1))
   assert.ok(sent.includes("only for A") && sent.includes("queued for A"))
-  assert.deepEqual(good(await store().inbox.read("shared")), [])
+  assert.deepEqual(good(await store().inputQueue.read("shared")), [])
+})
+
+test("update, delete and steer act on existing receipts while generation is blocked", { timeout: 5000 }, async () => {
+  const { calls, store, open } = hosts()
+  const entered = gate(), finish = gate()
+  const agent = open("A", "A", async () => {
+    if (calls.length === 1) { entered.release(); await finish.promise }
+  })
+  const first = agent.run("first")
+  try {
+    await entered.promise
+    const queue = agent.inputQueue
+    good(await queue.add(["next", "discard", "change me"]))
+    const [next, discard, change] = good(await queue.list())
+    const taskId = good(await store().load("shared"))!.taskId!
+    good(await queue.update(change.id, "shorter"))
+    good(await queue.delete(discard.id))
+    assert.equal((await queue.steer(change.id, "previous-task")).code, 409)
+    assert.deepEqual(good(await queue.list()).map(i => [i.id, i.text]), [[next.id, "next"], [change.id, "shorter"]])
+    const results = await Promise.all([queue.steer(change.id, taskId), queue.steer(change.id, taskId)])
+    assert.equal(results.filter(r => r.ok).length, 1)
+    good(await first)
+    assert.deepEqual(calls.map(c => c.text), [["first"], ["first", "shorter"], ["first", "shorter", "next"]])
+    const state = good(await store().load("shared"))!
+    assert.notEqual(state.taskId, taskId)
+    assert.equal(state.history.filter(m => m.role === "user" && m.steer).length, 1)
+    assert.deepEqual(good(await queue.list()), [])
+  } finally { finish.release() }
+})
+
+test("an edit or deletion during task preparation wins before the receipt is claimed", async () => {
+  const entered = gate(), go = gate()
+  const sent: string[] = []
+  const agent = new Smith(currentTestModel({ async generate(request) {
+    const last = request.messages.at(-1)
+    if (last?.role === "user") sent.push(last.content)
+    return success({ role: "assistant", content: "ok" })
+  } })).open({ sessionId: "claim", systemPrompt: "", async captureToolScope() {
+    entered.release()
+    await go.promise
+    return success({ id: "scope", version: 1 })
+  } })
+  const queue = agent.inputQueue
+  good(await queue.add(["original", "second"]))
+  await entered.promise
+  const [first, second] = good(await queue.list())
+  try {
+    good(await queue.delete(first.id))
+    good(await queue.update(second.id, "edited"))
+  } finally { go.release() }
+  good(await queue.drain())
+  assert.deepEqual(sent, ["edited"])
 })
 
 test("a queued receipt retains its expected route after the accepting process disappears", async () => {
   const { calls, store, open } = hosts()
-  good(await store().inbox.appendRouted("shared", "retained", null, route("A")))
-  assert.equal((await open("B").runQueued()).code, 409)
+  good(await store().inputQueue.appendRouted("shared", "retained", null, route("A")))
+  assert.equal((await open("B").inputQueue.drain()).code, 409)
   assert.equal(calls.length, 0)
   assert.equal(good(await store().load("shared")), null)
-  assert.deepEqual(good(await store().inbox.read("shared"))[0].expectedModel, route("A"))
-  good(await open("A").runQueued())
+  assert.deepEqual(good(await store().inputQueue.read("shared"))[0].expectedModel, route("A"))
+  good(await open("A").inputQueue.drain())
   assert.deepEqual(calls, [{ key: "A", text: ["retained"] }])
 })
 
@@ -72,8 +125,8 @@ test("the original queued route survives a pending question and a fresh runtime 
     } }
   }) }).open({ sessionId: "s", systemPrompt: "" })
   const sessions = new StoredSessions(db, undefined, lock)
-  good(await sessions.inbox.appendRouted("s", "ask me", null, route("A")))
-  good(await open("A").runQueued())
+  good(await sessions.inputQueue.appendRouted("s", "ask me", null, route("A")))
+  good(await open("A").inputQueue.drain())
   const answers = [{ questionId: "q", text: "answer for A" }]
   assert.equal((await open("B").resume("q", answers)).code, 409)
   assert.equal(good(await sessions.load("s"))?.pending?.callId, "q")

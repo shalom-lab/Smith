@@ -1,7 +1,9 @@
+import { modelMessage } from "./adapter.js"
 import { z } from "zod"
-import { failure, success, type Result } from "../core/result.js"
-import type { LLMAdapter, Message, ModelConfig, ModelRequest, Reply, ToolCall } from "./adapter.js"
+import { failure, success } from "../core/result.js"
 import { isEventStream, ModelResponseError, OpenAITransport, readJson, readSseData, safeProviderDiagnostic } from "./openai-transport.js"
+import type { Result } from "../interfaces/result.js"
+import type { LLMAdapter, Message, ModelConfig, ModelRequest, Reply, ToolCall } from "../interfaces/model.js"
 
 const id = z.string().min(1)
 const phase = z.enum(["commentary", "final_answer"])
@@ -20,6 +22,7 @@ const callItem = z.object({
 const reasoningItem = z.object({ type: z.literal("reasoning"), id, encrypted_content: id.nullish() })
 const outputItem = z.discriminatedUnion("type", [messageItem, callItem, reasoningItem])
 const envelope = z.object({
+  usage: z.object({ input_tokens: z.int().nonnegative(), output_tokens: z.int().nonnegative() }).optional().catch(undefined),
   status: z.string(), output: z.array(z.unknown()).optional(), error: z.unknown().optional(),
   incomplete_details: z.object({ reason: z.string() }).nullish()
 })
@@ -39,7 +42,8 @@ function functionCall(call: ToolCall, itemId?: string) {
     name: call.name, arguments: JSON.stringify(call.args) }
 }
 
-function wireItems(message: Message, scope: string, usedItemIds: Set<string>): object[] {
+function wireItems(source: Message, scope: string, usedItemIds: Set<string>): object[] {
+  const message = modelMessage(source)
   if (message.role === "tool") return [{ type: "function_call_output",
     call_id: message.callId, output: JSON.stringify(message.result) }]
   if (message.role !== "assistant") return [{ role: message.role, content: message.content }]
@@ -84,6 +88,7 @@ function readReply(payload: unknown, scope: string): Result<Reply> {
   const result = envelope.safeParse(payload)
   if (!result.success) return failure("模型 Responses 响应格式无效")
   const response = result.data
+  const usage = response.usage && { inputTokens: response.usage.input_tokens, outputTokens: response.usage.output_tokens }
   if (response.status === "failed") return failure("模型生成失败" + safeProviderDiagnostic(response))
   if (response.status === "incomplete") {
     if (response.incomplete_details?.reason !== "max_output_tokens") return failure("模型回复未正常结束")
@@ -91,7 +96,7 @@ function readReply(payload: unknown, scope: string): Result<Reply> {
       const message = messageItem.safeParse(item)
       return message.success ? [messageText(message.data)] : []
     }).join("")
-    return success({ role: "assistant", content: text, stopReason: "length" })
+    return success({ role: "assistant", content: text, stopReason: "length", ...(usage && { usage }) })
   }
   if (response.status !== "completed" || !response.output) return failure("模型回复未正常结束")
 
@@ -125,7 +130,7 @@ function readReply(payload: unknown, scope: string): Result<Reply> {
       layout.push({ type: "function_call", ...itemId })
     }
   }
-  const reply: Reply = { role: "assistant", content, stopReason: "complete" }
+  const reply: Reply = { role: "assistant", content, stopReason: "complete", ...(usage && { usage }) }
   if (calls.length) {
     if (missingReasoning) return failure("模型工具续接缺少加密推理数据")
     reply.calls = calls

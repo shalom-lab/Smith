@@ -27,11 +27,11 @@ const turn = host.run("开始")
 await entered.promise
 const otherWindow = smith.open(options)
 assert.deepEqual((await otherWindow.send("附加要求")).data, { status: "steered" })
-assert.ok((await otherWindow.queue("另一件事")).ok)
+assert.ok((await otherWindow.inputQueue.add("另一件事")).ok)
 release.release()
 assert.deepEqual((await turn).data, { status: "done", text: "附加要求" })
 assert.deepEqual(requests, [["开始"], ["开始", "附加要求"], ["开始", "附加要求", "另一件事"]])
-assert.deepEqual((await smith.sessions.inbox!.read(options.sessionId)).data, [])
+assert.deepEqual((await smith.sessions.inputQueue!.read(options.sessionId)).data, [])
 
 const savedBus = new EventBus(), store = new MemorySessions(savedBus)
 let step = 0
@@ -45,8 +45,8 @@ const restart = () => new Smith({ sessions: store, events: savedBus, currentMode
   return success({ role: "assistant", content: inputs.at(-1)! })
 } }) }).open(options)
 assert.equal((await restart().run("电价")).data?.status, "waiting_user_reply")
-assert.ok((await restart().queue("查明天")).ok)
-assert.ok((await restart().steer("用元显示")).ok)
+assert.ok((await restart().inputQueue.add("查明天")).ok)
+assert.ok((await restart().send("用元显示")).ok)
 assert.equal((await restart().resume("city", [{ questionId: "q", text: "上海", optionIds: undefined }])).data?.status, "done")
 assert.deepEqual(resumedInputs, [["电价", "用元显示"], ["电价", "用元显示", "查明天"]])
 
@@ -76,12 +76,12 @@ await recovery.sessions.save(options.sessionId, snapshot())
 recovery.registry.registerOutcomeCheck("write_note", async () => success({ status: "unknown" }))
 // The host may withhold the grant from reconciliation after a revocation.
 const restricted = recovery.open(options)
-assert.equal((await restricted.checkOperation("receipt-1")).ok, false)
+assert.equal((await restricted.operations.check("receipt-1")).ok, false)
 assert.equal((await recovery.sessions.load(options.sessionId)).data?.pendingOperations?.length, 1)
-assert.ok((await recover.retryOperation("receipt-1")).ok)
+assert.ok((await recover.operations.retry("receipt-1")).ok)
 assert.equal(writes, 1)
-assert.equal((await recover.retryOperation("receipt-1")).ok, false)
-assert.equal((await recover.checkOperation("receipt-1")).data?.status, "unknown")
+assert.equal((await recover.operations.retry("receipt-1")).ok, false)
+assert.equal((await recover.operations.check("receipt-1")).data?.status, "unknown")
 assert.ok((await recovery.sessions.load(options.sessionId)).data?.pendingOperations?.[0].retryOperationId)
 
 // Two separately composed hosts share the durable session and its lock namespace.
@@ -105,8 +105,8 @@ assert.deepEqual(received, ["primary", "steer primary"])
 
 // A stale running flag does not prevent a previously submitted queue item from draining.
 await recovery.sessions.save(options.sessionId, { ...snapshot(), taskId: "expired-owner" })
-await recovery.sessions.inbox!.append(options.sessionId, "next job", null)
-assert.ok((await recover.runQueued()).ok)
+await recovery.sessions.inputQueue!.append(options.sessionId, "next job", null)
+assert.ok((await recover.inputQueue.drain()).ok)
 const drained = (await recovery.sessions.load(options.sessionId)).data!
 assert.ok(!drained.active && drained.history.some(m => m.role === "user" && m.content === "next job"))
 assert.equal(writes, 1, "recovery must not replay the interrupted write")
@@ -125,7 +125,7 @@ await legacy.save(options.sessionId, { ...snapshot(), taskId: "orphan" })
 assert.equal((await legacyHost.open(options).send("accepted supplement")).data?.status, "steered")
 await resumed.promise
 unsubscribe()
-assert.deepEqual((await legacy.inbox.read(options.sessionId)).data, [])
+assert.deepEqual((await legacy.inputQueue.read(options.sessionId)).data, [])
 
 // Denying the retry preview leaves the original receipt available to the checker.
 const guardedRecovery = new Smith({ currentModel: () => binding({ async generate() {
@@ -138,12 +138,12 @@ guardedRecovery.registry.registerGuarded("write_note", "guarded write", z.object
 const guarded = guardedRecovery.open({ ...options,
   grants: new Map([["write_note", { visibility: "resident", permission: "ask" }]]) })
 await guardedRecovery.sessions.save(options.sessionId, { ...snapshot(), taskId: "original-execution" })
-assert.equal((await guarded.checkOperation("receipt-1")).data?.status, "unknown")
-const preview = (await guarded.retryOperation("receipt-1")).data
+assert.equal((await guarded.operations.check("receipt-1")).data?.status, "unknown")
+const preview = (await guarded.operations.retry("receipt-1")).data
 assert.ok(preview?.status === "waiting_approval")
-assert.ok((await guarded.deny(preview.pending.approvalId)).ok)
-assert.equal((await guarded.checkOperation("receipt-1")).data?.status, "unknown")
-const secondPreview = (await guarded.retryOperation("receipt-1")).data
+assert.ok((await guarded.approvals.deny(preview.pending.approvalId)).ok)
+assert.equal((await guarded.operations.check("receipt-1")).data?.status, "unknown")
+const secondPreview = (await guarded.operations.retry("receipt-1")).data
 assert.ok(secondPreview?.status === "waiting_approval")
 const retryState = (await guardedRecovery.sessions.load(options.sessionId)).data!
 assert.ok(retryState.taskId && retryState.taskId !== "original-execution")
@@ -153,7 +153,7 @@ guardedRecovery.registry.registerOutcomeCheck("write_note", async (_args, id, _s
   assert.deepEqual(execution, { sessionId: options.sessionId, executionId: "original-execution" })
   return success({ status: "completed", result: success("original write confirmed") })
 })
-assert.equal((await guarded.checkOperation("receipt-1")).data?.status, "completed")
-assert.equal((await guarded.approve(secondPreview.pending.approvalId)).ok, false)
+assert.equal((await guarded.operations.check("receipt-1")).data?.status, "completed")
+assert.equal((await guarded.approvals.approve(secondPreview.pending.approvalId)).ok, false)
 assert.equal((await guardedRecovery.sessions.load(options.sessionId)).data?.approval, null)
 console.log("通过：跨实例 steer 和 queue、等待期间重启、操作核实与显式重试。")

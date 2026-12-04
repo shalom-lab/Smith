@@ -64,7 +64,7 @@ grilling 中说的“一次执行”从提交输入开始，可以经过多轮�
 2. 用一条会话贯穿工具检索、展开、主动提问、重载恢复、执行与追问。补齐模型接入、Logger、PreHook、授权和异常恢复，重点验证重复回答或重复批准同一调用只生效一次。
 3. Plan 可作为工具扩展示例。多 Agent 排在单 Agent 之后。编排器复用同一 Harness，分别配置提示词、工具权限和循环上限，子 Agent 默认不开放 spawn_agent。并发池与消息路由到该阶段细化。
 
-持久化验收使用独立进程打开同一个 SQLite 文件，验证按原调用 ID 恢复问答。模型调用中途异常退出后，新进程分别通过 `send()` 和 `runQueued()` 恢复服务，已接收的排队输入只消费一次。可选浏览器验收使用两个真实 Chromium 标签页，核对 IndexedDB 关闭重开、跨页锁互斥和按原调用 ID 恢复。运行浏览器测试时，宿主通过 `SMITH_TEST_CHROMIUM` 指定 Chrome 或 Edge 可执行文件。[SQLite 跨进程测试](../tests/sqlite-restart.ts) · [浏览器测试](../tests/browser-persistence.ts)
+持久化验收使用独立进程打开同一个 SQLite 文件，验证按原调用 ID 恢复问答。模型调用中途异常退出后，新进程分别通过 `send()` 和 `inputQueue.drain()` 恢复服务，已接收的排队输入只消费一次。可选浏览器验收使用两个真实 Chromium 标签页，核对 IndexedDB 关闭重开、跨页锁互斥和按原调用 ID 恢复。运行浏览器测试时，宿主通过 `SMITH_TEST_CHROMIUM` 指定 Chrome 或 Edge 可执行文件。[SQLite 跨进程测试](../tests/sqlite-restart.ts) · [浏览器测试](../tests/browser-persistence.ts)
 
 ## 实现采用的默认策略
 

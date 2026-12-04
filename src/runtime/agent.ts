@@ -1,164 +1,100 @@
-import { waitWithSignal } from "../core/abort.js"
-import { sameInputRoute, type InputRoute } from "../session/inbox.js"
-import { alertFailure, describe, failure, success, type Result } from "../core/result.js"
-import { emitSafely, type EventSink, type EventOrigin } from "../core/events.js"
-import type { ToolCall, ModelBinding, ModelRequest, ToolSpec, Message } from "../model/adapter.js"
-import { buildContext as defaultBuildContext, buildPagedContext, type ContextBuilder } from "../model/context.js"
-import { insertSections, prepareSections, type ContextSections } from "../model/context-sections.js"
-import { countRequest, outputReserve } from "../model/context-budget.js"
-import { measureContextUsage, type ContextUsage } from "../model/context-usage.js"
-import { publishContextUsage, releaseContextUsage } from "../session/context-usage.js"
+import { alertFailure, describe, failure, success } from "../core/result.js"
+import { emitSafely } from "../core/events.js"
+import { releaseContextUsage } from "../session/context-usage.js"
 import { getSessionContextUsage } from "../session/status.js"
-import { forContinuationScope } from "../model/continuation.js"
-import { isPagedSessionStore, type Session, type SessionStore } from "../session/store.js"
-import type { SessionOwnership } from "../session/ownership.js"
-import { toolScopeSchema, type OperationOutcome, type ToolScope } from "../tools/registry.js"
-import type { Delegation } from "../orchestration/protocol.js"
-import { validateAnswers, type Answer } from "../tools/questions.js"
-import { parseModelReply } from "../model/reply.js"
-import type { ScopedTools, ToolInfo } from "../tools/registry.js"
-import { builtinToolCategory, type ToolCategory } from "../tools/categories.js"
-import { callKey, decide as decideApproval, markOperation, reconcile, recordResult, waitForApproval } from "./approval.js"
-import { handleAskUser } from "./ask-user.js"
-import { appendInput, applySteering, drainQueuedInputs } from "./inbox-queue.js"
+import { bindingRoute, selectModel } from "./model-request.js"
+import { sameInputRoute } from "../session/input-queue.js"
+import { listTools, previewContextUsage } from "./session-view.js"
+import { TurnExecution } from "./turn.js"
+import { reconcile } from "./operations.js"
+import { appendInput, createAgentInputQueue, drainQueuedInputs } from "./input-queue.js"
 import { loadForUpdate, readRecent } from "./session-io.js"
 import {
-  emitContextReady,
   emitRuntime,
-  emitRuntimeEvent,
-  emitToolEvent,
-  executionScope,
   persistInterruptionWithServices,
-  saveWithServices,
-  sessionIoOf,
   type RuntimeServices
 } from "./services.js"
-import { executeBuiltinOrHost, isBuiltinToolName, listBuiltinSpecs } from "./tool-builtins.js"
-import type { Outcome } from "./types.js"
+import type { TurnAction } from "./types.js"
+import type { Result } from "../interfaces/result.js"
+import type { EventOrigin } from "../interfaces/events.js"
+import type { SessionStore, SessionOwnership } from "../interfaces/session.js"
+import type { AgentApprovals, AgentContext, AgentInputQueue, AgentOperations, Outcome, RuntimeOptions } from "../interfaces/runtime.js"
+import type { ToolCategory, Answer, OperationOutcome } from "../interfaces/tools.js"
 
-export type { Outcome } from "./types.js"
-/** @deprecated Use InputRoute from session/inbox. */
-export type ExpectedModel = InputRoute
+export type { Outcome, RuntimeOptions } from "./types.js"
 
-interface CommonOptions {
-  agentId?: string
-  traceId?: string
-  subTraceId?: string
-  abortSignal?: AbortSignal
-  allowAskUser?: boolean
-  delegation?: Delegation
-  buildContext?: ContextBuilder
-  contextSections?: ContextSections
-  /** Sample access before the first model request. Continuations reuse the persisted scope. */
-  captureToolScope?: (signal: AbortSignal) => Promise<Result<ToolScope>>
-  sessionId: string
-  requireExisting?: boolean
-  expectedModel?: InputRoute
-  systemPrompt: string
-  sessions: SessionStore
-  tools: ScopedTools
-  maxModelRequests: number
-  events?: EventSink
-}
-export type RuntimeOptions = CommonOptions & (
-  | { currentModel(): ModelBinding; resolveModel?: never }
-  | { resolveModel(signal: AbortSignal): Promise<Result<ModelBinding>>; currentModel?: never }
-)
-type Action = { input: string; receipt?: string; expectedModel?: InputRoute } | { callId: string; answers: Answer[] }
-  | { approvalId: string; approved: boolean }
-  | { retryId: string; requireNotCompleted: boolean } | { recoverSteering: true }
-
-const activeSessions = new WeakMap<SessionStore, Map<string, AbortController>>()
-
-function bindingRoute(selection: ModelBinding): InputRoute {
-  return { ...selection.model, ...(selection.routeKey !== undefined && { routeKey: selection.routeKey }) }
-}
+const activeSessions = new WeakMap<SessionOwnership | SessionStore, Map<string, AgentRuntime>>()
 
 export class AgentRuntime {
   private current?: AbortController
   private wakeQueue = false
-  private origin?: EventOrigin
-  private startedTask?: string
+  private draining?: Promise<Result<void>>
+  private turnReleased?: Promise<void>
+  private readonly hostServices: RuntimeServices
+  private turn?: TurnExecution
   private inputReady?: Promise<void>
   private markInputReady?: () => void
+  readonly inputQueue: AgentInputQueue
   constructor(private options: RuntimeOptions) {
     if (options.expectedModel) this.options = { ...options, expectedModel: { ...options.expectedModel } }
-  }
-
-  private services(): RuntimeServices {
-    return {
+    const owner = () => activeSessions.get(options.sessions.ownership ?? options.sessions)?.get(this.sessionId)
+    this.inputQueue = createAgentInputQueue(this.options, {
+      add: text => this.queue(text),
+      drain: () => this.runQueued(),
+      interrupt: taskId => owner()?.turn?.interruptModel(taskId),
+      checkTarget: async (taskId, route, activeRoute) => {
+        const active = owner()
+        if (!active?.current || active.current.signal.aborted || active.turn?.services.startedTask !== taskId)
+          return failure("请在正在执行此任务的窗口立即发送", 409)
+        if (!route) return success(undefined)
+        const model = await selectModel(active.options, active.signalFor(active.current), activeRoute)
+        if (!model.ok) return model
+        return sameInputRoute(bindingRoute(model.data), route) ? success(undefined) : failure("输入绑定的模型与当前任务不一致", 409)
+      }
+    })
+    this.hostServices = {
       sessionId: this.options.sessionId,
       sessions: this.options.sessions,
       tools: this.options.tools,
       events: this.options.events,
       allowAskUser: this.options.allowAskUser,
       delegation: this.options.delegation,
-      origin: this.origin,
-      startedTask: this.startedTask,
+      origin: undefined,
       onActiveCheckpoint: () => this.markInputReady?.(),
       wakeAfterOwner: () => this.wakeAfterOwner()
     }
   }
 
-  /** Estimate a new user turn locally. Does not commit the draft or run a model, tool or summarizer. */
-  async previewContextUsage(draft = "", abort?: AbortSignal): Promise<Result<ContextUsage>> {
-    const { sessions, sessionId, requireExisting, abortSignal, buildContext, tools, systemPrompt } = this.options
-    const signal = abort && abortSignal ? AbortSignal.any([abort, abortSignal]) : abort ?? abortSignal ?? new AbortController().signal
-    try {
-      signal.throwIfAborted()
-      if (typeof draft !== "string") return failure("草稿须为文本", 400)
-      if (requireExisting && !sessions.ownership) return failure("受管会话需要共享会话锁")
-      if (buildContext && buildContext !== defaultBuildContext) return failure("自定义上下文构建器在运行时执行，请查看最近一次请求", 501)
-      const loaded = await waitWithSignal(signal, () => isPagedSessionStore(sessions) && sessions.inspectRecent
-        ? sessions.inspectRecent(sessionId) : this.readRecent())
-      if (!loaded.ok) return loaded
-      if (!loaded.data && requireExisting) return failure("会话已删除或不存在", 404)
-      if (loaded.data?.active || loaded.data?.pending || loaded.data?.approval) return failure("当前会话有执行中的任务，请查看最近一次请求", 409)
-      const selected = await this.selectModel(signal)
-      if (!selected.ok) return selected
-      const state: Session = loaded.data ?? { prompt: systemPrompt, history: [], expanded: [], remaining: [], pending: null, rounds: 0, active: false }
-      const visible = [...this.builtins(), ...tools.visible([])]
-      const projection = await waitWithSignal(signal, () => this.modelContext(state, visible, selected.data, signal, { draft }))
-      if (!projection.ok) return projection
-      const binding = selected.data
-      const adapter = binding.supportsTools ? binding.adapter : undefined
-      const scope = adapter?.continuationScope?.(projection.data.model)
-      return measureContextUsage(this.finalModelRequest(projection.data, scope), binding.budget)
-    } catch (error) { return failure(describe(error), signal.aborted ? 499 : 1) }
+  private services(): RuntimeServices { return this.turn?.services ?? this.hostServices }
+
+  readonly context: AgentContext = {
+    previewUsage: (draft = "", abort?: AbortSignal) => previewContextUsage(this.options, draft, abort),
+    getUsage: () => getSessionContextUsage(this.options.sessions, this.sessionId)
   }
   get sessionId() { return this.options.sessionId }
-  getContextUsage() { return getSessionContextUsage(this.options.sessions, this.sessionId) }
 
-  private readRecent(origin?: EventOrigin) {
-    return readRecent(sessionIoOf(this.services(), this.options.requireExisting), origin)
+  private async readRecent(origin?: EventOrigin) {
+    try { return await readRecent(this.options, origin) }
+    catch (error) { return failure(describe(error)) }
   }
 
   private loadForUpdate(origin?: EventOrigin) {
-    return loadForUpdate(sessionIoOf(this.services(), this.options.requireExisting), origin)
+    return loadForUpdate(this.options, origin)
   }
 
-  private builtins() {
-    return listBuiltinSpecs(this.options)
-  }
+  listTools(category?: ToolCategory) { return listTools(this.options, category) }
 
-  listTools(category?: ToolCategory): ToolInfo[] {
-    const controls = this.builtins().map(({ name, description }): ToolInfo =>
-      ({ name, description, category: builtinToolCategory(name), source: { kind: "builtin" }, supportsApproval: false }))
-    const installed = (this.options.tools.list?.(category) ?? []).map(tool => ({ ...tool, category: tool.category ?? "other" }))
-    return [...controls, ...installed].filter(tool => category === undefined || tool.category === category)
-  }
-
-  async steer(text: string): Promise<Result<void>> {
+  private async supplement(text: string): Promise<Result<void>> {
     if (typeof text !== "string" || !text.trim()) return failure("补充输入需要非空文本")
     if (this.options.abortSignal?.aborted) return failure("执行已停止")
     await this.inputReady
-    if (!this.options.sessions.inbox) return failure("会话仓库未配置输入收件箱")
+    if (!this.options.sessions.inputQueue) return failure("会话仓库未配置输入队列")
     const loaded = await this.readRecent()
     if (!loaded.ok) return loaded
     if (!loaded.data?.active || !loaded.data.taskId) return failure("没有可补充的执行")
     const taskId = loaded.data.taskId
     return appendInput(this.services(), text, taskId, this.options.expectedModel, this.options.abortSignal,
-      (signal, stored) => this.selectModel(signal, stored),
+      (signal, stored) => selectModel(this.options, signal, stored),
       async () => {
         const current = await this.readRecent()
         if (!current.ok) return current
@@ -167,58 +103,83 @@ export class AgentRuntime {
       })
   }
 
-  async queue(text: string): Promise<Result<void>> {
-    if (typeof text !== "string" || !text.trim()) return failure("排队输入需要非空文本")
-    if (!this.options.sessions.inbox) return failure("会话仓库未配置输入收件箱")
+  private async queue(text: string | readonly string[]): Promise<Result<void>> {
+    if (typeof text === "string") {
+      if (!text.trim()) return failure("排队输入需要非空文本")
+    } else {
+      if (!Array.isArray(text) || !text.length) return failure("排队输入需要非空文本")
+      // Snapshot before model selection or the input queue lock can yield to the host.
+      const batch = [...text]
+      if (batch.some(item => typeof item !== "string" || !item.trim())) return failure("排队输入需要非空文本")
+      text = batch.length === 1 ? batch[0] : batch
+    }
+    if (!this.options.sessions.inputQueue) return failure("会话仓库未配置输入队列")
     const { abortSignal } = this.options
     if (abortSignal?.aborted) return failure("执行已停止")
+    let waiting = false
     const queued = await appendInput(this.services(), text, null, this.options.expectedModel, abortSignal,
-      (signal, stored) => this.selectModel(signal, stored),
+      (signal, stored) => selectModel(this.options, signal, stored),
       async () => {
         if (abortSignal?.aborted) return failure("执行已停止")
-        if (this.options.requireExisting) {
-          const existing = await this.readRecent()
-          if (!existing.ok) return existing
+        if (this.options.requireExisting || !(this.current || this.draining)) {
+          const state = await this.readRecent()
+          if (!state.ok && this.options.requireExisting) return state
+          waiting = Boolean(state.data?.pending || state.data?.approval)
         }
         return success(undefined)
       })
-    if (queued.ok) {
-      if (this.current) this.wakeQueue = true
-      else {
-        const loaded = await this.readRecent()
-        if (!loaded.ok) return loaded
-        if (loaded.data?.active) {
-          if (!loaded.data.pending && !loaded.data.approval) this.wakeAfterOwner()
-          return queued
-        }
-        const started = await this.runQueued()
-        if (!started.ok) return started
-      }
-    }
+    if (!queued.ok) return queued
+    if (this.current || this.draining) this.wakeQueue = true
+    else if (!waiting) void this.runQueued()
     return queued
   }
 
-  async runQueued(): Promise<Result<void>> {
-    if (this.current) return success(undefined)
-    if (!this.options.sessions.inbox) return failure("会话仓库未配置输入收件箱")
+  private runQueued(): Promise<Result<void>> {
+    if (this.draining) return this.draining
+    if (this.turnReleased) return this.turnReleased.then(() => this.runQueued())
+    if (!this.options.sessions.inputQueue) return Promise.resolve(failure("会话仓库未配置输入队列"))
+    this.draining = this.drainQueue()
+    return this.draining
+  }
+
+  private async drainQueue(): Promise<Result<void>> {
+    let firstFailure: Result<void> | undefined
+    try {
+      do {
+        const result = await this.drainOnce()
+        if (!result.ok) firstFailure ??= result
+      } while (this.wakeQueue && !this.options.abortSignal?.aborted)
+      return firstFailure ?? success(undefined)
+    } finally { this.draining = undefined }
+  }
+
+  private async drainOnce(): Promise<Result<void>> {
     const controller = new AbortController()
     this.current = controller
     this.wakeQueue = false
+    const signal = this.signalFor(controller)
+    let firstTaskFailure: Result<void> | undefined
     try {
-      return await this.withController(controller, async () => {
-        const signal = this.signalFor(controller)
+      const drained = await this.withController(async () => {
         return drainQueuedInputs({
           services: this.services(),
-          loadForUpdate: () => this.loadForUpdate(),
+          readRecent: () => this.readRecent(),
           executeAction: (action, actionSignal) => this.executeAction(action, actionSignal),
-          emitErrorOrStopped: (aborted, msg) => emitRuntime(this.services(), aborted ? "stopped" : "error", msg)
+          onTaskFailure: result => {
+            firstTaskFailure ??= result
+            emitRuntime(this.services(), signal.aborted ? "stopped" : "error", result.msg)
+          }
         }, signal)
       })
-    } catch (error) { return failure(describe(error)) }
-    finally {
+      if (!drained.ok) {
+        emitRuntime(this.services(), signal.aborted ? "stopped" : "error", drained.msg)
+        return drained
+      }
+      return firstTaskFailure ?? drained
+    } finally {
       this.current = undefined
-      this.origin = undefined
-      if ((this.wakeQueue || controller.signal.aborted) && !this.options.abortSignal?.aborted) await this.runQueued()
+      this.turn = undefined
+      if (controller.signal.aborted) this.wakeQueue = true
     }
   }
 
@@ -228,24 +189,28 @@ export class AgentRuntime {
 
   private wakeAfterOwner() {
     const { sessions, sessionId } = this.options
-    if (!this.current && !activeSessions.get(sessions)?.has(sessionId)) {
-      void this.runQueued().then(result => {
-        if (!result.ok) emitRuntime(this.services(), "error", result.msg)
-      })
+    if (!this.current && !activeSessions.get(sessions.ownership ?? sessions)?.has(sessionId)) {
+      void this.runQueued()
     }
   }
 
   async stop(): Promise<Result<void>> {
     const { sessions, sessionId } = this.options
-    const active = activeSessions.get(sessions)?.get(sessionId) ?? this.current
+    const active = activeSessions.get(sessions.ownership ?? sessions)?.get(sessionId)?.current ?? this.current
     if (active) {
       active.abort()
       return success(undefined)
     }
     try {
-      const result = await this.exclusive(async () => {
+      const owner = sessions.ownership
+      // A blocking-only owner can outlive the task observed before the lock is granted.
+      const observed = owner && !owner.tryRunExclusive ? await this.readRecent() : undefined
+      if (observed && !observed.ok) return observed
+      const stopCheckpoint = async () => {
         const loaded = await this.loadForUpdate()
         if (!loaded.ok) return loaded
+        if (observed && (observed.data?.taskId !== loaded.data?.taskId || observed.data?.active !== loaded.data?.active))
+          return failure("等待会话锁期间执行已变更", 409)
         if (!loaded.data?.active) return success(undefined)
         const state = loaded.data
         const saved = await persistInterruptionWithServices(this.services(), state)
@@ -253,24 +218,33 @@ export class AgentRuntime {
           emitSafely(this.options.events, { type: "stopped", sessionId, detail: "执行已停止" }, state.origin)
         }
         return saved
-      })
-      if (result.ok && sessions.inbox && !this.options.abortSignal?.aborted) return this.runQueued()
+      }
+      const result = owner?.tryRunExclusive
+        ? await owner.tryRunExclusive(sessionId, stopCheckpoint) : await this.exclusive(stopCheckpoint)
+      if (!result) return failure("另一宿主正在执行，请在执行宿主停止任务", 409)
+      if (result.ok && sessions.inputQueue && !this.options.abortSignal?.aborted) return this.runQueued()
       return result
     } catch (error) { return failure(describe(error)) }
   }
 
-  run(input: string) { return this.start({ input }) }
-  resume(callId: string, answers: Answer[]) { return this.start({ callId, answers }) }
-  approve(approvalId: string) { return this.start({ approvalId, approved: true }) }
-  deny(approvalId: string) { return this.start({ approvalId, approved: false }) }
-  retryOperation(operationId: string, options?: { requireNotCompleted?: boolean }) {
-    return this.start({ retryId: operationId, requireNotCompleted: options?.requireNotCompleted === true })
+  run(input: string) { return this.start({ kind: "input", input }) }
+  /** Continue an unfinished checkpoint under its original task ID and request budget. */
+  resumeTask(taskId: string) { return this.start({ kind: "resumeTask", taskId }) }
+  resume(callId: string, answers: Answer[]) { return this.start({ kind: "answer", callId, answers }) }
+  readonly approvals: AgentApprovals = {
+    approve: (approvalId: string) => this.start({ kind: "approval", approvalId, approved: true }),
+    deny: (approvalId: string) => this.start({ kind: "approval", approvalId, approved: false })
+  }
+  readonly operations: AgentOperations = {
+    retry: (operationId: string, options?: { requireNotCompleted?: boolean }) =>
+      this.start({ kind: "retry", retryId: operationId, requireNotCompleted: options?.requireNotCompleted === true }),
+    check: (operationId: string) => this.checkOperation(operationId)
   }
 
-  async checkOperation(operationId: string): Promise<Result<OperationOutcome>> {
+  private async checkOperation(operationId: string): Promise<Result<OperationOutcome>> {
     if (this.current) return failure("当前会话正在运行")
     return this.exclusive(async () => {
-      const loaded = await this.loadForUpdate()
+      const loaded = await this.readRecent()
       if (!loaded.ok) return loaded
       const state = loaded.data
       if (!state) return failure("会话不存在")
@@ -290,41 +264,44 @@ export class AgentRuntime {
     if (this.current || loaded.data?.active) {
       const snapshot = loaded.data
       if (!this.current && snapshot?.active && !snapshot.pending && !snapshot.approval &&
-          !activeSessions.get(sessions)?.has(sessionId)) {
+          !activeSessions.get(sessions.ownership ?? sessions)?.has(sessionId)) {
         const owner = sessions.ownership
         if (owner?.tryRunExclusive) {
-          const idle = await owner.tryRunExclusive(sessionId, async () => {
-            const latest = await this.readRecent()
-            if (!latest.ok) return latest
-            return success(!latest.data?.pending && !latest.data?.approval)
-          })
-          if (idle && !idle.ok) return idle
-          if (idle?.data) return this.run(text)
+          try {
+            const idle = await owner.tryRunExclusive(sessionId, async () => {
+              const latest = await this.readRecent()
+              if (!latest.ok) return latest
+              return success(!latest.data?.pending && !latest.data?.approval)
+            })
+            if (idle && !idle.ok) return idle
+            if (idle?.data) return this.run(text)
+          } catch (error) { return failure(describe(error)) }
         } else if (!owner) {
           return failure("恢复中断的执行需要共享会话锁")
         } else if (!snapshot.taskId) {
           return this.run(text)
         }
       }
-      const steered = await this.steer(text)
+      const steered = await this.supplement(text)
       if (steered.ok && !snapshot?.pending && !snapshot?.approval) this.wakeAfterOwner()
       return steered.ok ? success({ status: "steered" }) : steered
     }
     return this.run(text)
   }
 
-  private exclusive<T>(work: () => Promise<Result<T>>): Promise<Result<T>> {
+  private async exclusive<T>(work: () => Promise<Result<T>>): Promise<Result<T>> {
     const owner: SessionOwnership | undefined = this.options.sessions.ownership
-    return owner ? owner.runExclusive(this.options.sessionId, work) : work()
+    try { return owner ? await owner.runExclusive(this.options.sessionId, work) : await work() }
+    catch (error) { return failure(describe(error)) }
   }
 
-  private withController<T>(controller: AbortController, work: () => Promise<Result<T>>): Promise<Result<T>> {
+  private withController<T>(work: () => Promise<Result<T>>): Promise<Result<T>> {
     const { sessions, sessionId } = this.options
     return this.exclusive(async () => {
-      let active = activeSessions.get(sessions)
-      if (!active) { active = new Map(); activeSessions.set(sessions, active) }
+      let active = activeSessions.get(sessions.ownership ?? sessions)
+      if (!active) { active = new Map(); activeSessions.set(sessions.ownership ?? sessions, active) }
       if (active.has(sessionId)) return alertFailure("当前会话正在运行")
-      active.set(sessionId, controller)
+      active.set(sessionId, this)
       try { return await work() }
       finally {
         active.delete(sessionId)
@@ -333,27 +310,16 @@ export class AgentRuntime {
     })
   }
 
-  private async prepareNewInput(state: Session, signal: AbortSignal) {
-    const services = this.services()
-    if (state.active) {
-      const closed = await persistInterruptionWithServices(services, state)
-      if (!closed.ok) return closed
-    }
-    for (const op of state.pendingOperations ?? []) {
-      const check = await reconcile(services, state, op.operationId, signal)
-      if (!check.ok) emitRuntime(services, "error", check.msg)
-    }
-    return success(undefined)
-  }
-
-  private async start(action: Action): Promise<Result<Outcome>> {
-    if (this.current) return failure("当前会话正在运行")
+  private async start(action: TurnAction): Promise<Result<Outcome>> {
+    if (this.current || this.draining) return failure("当前会话正在运行")
     const controller = new AbortController()
     const signal = this.signalFor(controller)
     this.current = controller
+    let release!: () => void
+    this.turnReleased = new Promise<void>(resolve => { release = resolve })
     this.inputReady = new Promise<void>(resolve => { this.markInputReady = resolve })
     try {
-      const result = await this.withController(controller, () => this.executeAction(action, signal))
+      const result = await this.withController(() => this.executeAction(action, signal))
       if (!result.ok) emitRuntime(this.services(), signal.aborted ? "stopped" : "error", result.msg)
       return result
     } catch (error) {
@@ -361,319 +327,21 @@ export class AgentRuntime {
       emitRuntime(this.services(), signal.aborted ? "stopped" : "error", message)
       return failure(message)
     } finally {
+      // A rejected recovery must leave the checkpoint available for another attempt.
+      const drain = action.kind !== "resumeTask" || this.turn?.services.startedTask !== undefined
       this.markInputReady?.()
       this.inputReady = undefined
       this.markInputReady = undefined
       this.current = undefined
-      this.origin = undefined
-      if (!this.options.abortSignal?.aborted && this.options.sessions.inbox) await this.runQueued()
+      this.turn = undefined
+      this.turnReleased = undefined
+      release()
+      if (drain && !this.options.abortSignal?.aborted && this.options.sessions.inputQueue) await this.runQueued()
     }
   }
 
-  private async executeAction(action: Action, signal: AbortSignal): Promise<Result<Outcome>> {
-    this.startedTask = undefined
-    let result: Result<Outcome>
-    try { result = await this.advance(action, signal) }
-    catch (error) { result = failure(signal.aborted ? "执行已停止" : describe(error)) }
-    if (result.ok || !this.startedTask) return result
-    const loaded = await this.loadForUpdate()
-    if (!loaded.ok) return loaded
-    const state = loaded.data
-    if (state?.active && state.taskId === this.startedTask && !state.pending && !state.approval) {
-      const saved = await persistInterruptionWithServices(this.services(), state)
-      if (!saved.ok) return saved
-    }
-    return result
-  }
-
-  private async advance(action: Action, signal: AbortSignal): Promise<Result<Outcome>> {
-    const { sessions, sessionId, systemPrompt, maxModelRequests } = this.options
-    signal.throwIfAborted()
-    if (!Number.isSafeInteger(maxModelRequests) || maxModelRequests < 1) return failure("模型请求预算无效")
-    this.origin = { agentId: this.options.agentId ?? sessionId, traceId: this.options.traceId ?? crypto.randomUUID(),
-      ...(this.options.subTraceId && { subTraceId: this.options.subTraceId }) }
-    const services = this.services()
-    const loaded = await this.loadForUpdate("input" in action ? this.origin : undefined)
-    if (!loaded.ok) return loaded
-    const state: Session = loaded.data ?? {
-      prompt: systemPrompt, history: [], expanded: [], pending: null, remaining: [], rounds: 0, active: false,
-      ...(isPagedSessionStore(sessions) && { historyOffset: 0 })
-    }
-    let initialModel: ModelBinding | undefined
-    const requested = "input" in action ? action.expectedModel : "retryId" in action ? undefined : state.expectedModel
-    const displayed = this.options.expectedModel
-    const expected = requested && (!displayed || !sameInputRoute(displayed, requested)) ? requested : displayed ?? requested
-    if (expected && !("approved" in action && !action.approved)) {
-      const checked = await this.selectModel(signal, requested)
-      if (!checked.ok) return checked
-      initialModel = checked.data
-    }
-    if ("input" in action) {
-      if (state.pending || state.approval) return failure("请处理当前待办或停止执行")
-      if (typeof action.input !== "string" || !action.input.trim()) return failure("输入需要非空文本")
-      const ready = await this.prepareNewInput(state, signal)
-      if (!ready.ok) return ready
-      const capture = this.options.captureToolScope
-      if (capture) {
-        const scope = await waitWithSignal(signal, () => capture(signal))
-        if (!scope.ok) return scope
-        const parsed = toolScopeSchema.safeParse(scope.data)
-        if (!parsed.success) return failure("工具授权范围无效")
-        state.toolScope = parsed.data
-      } else delete state.toolScope
-      state.taskId = crypto.randomUUID()
-      delete state.expectedModel
-      if (action.receipt) state.consumedInputIds = [...(state.consumedInputIds ?? []), action.receipt]
-      state.history.push({ role: "user", content: action.input })
-      state.expanded = []
-      state.rounds = 0
-      state.denied = []
-    } else if ("recoverSteering" in action) {
-      if (!state.active || state.pending || state.approval) return failure("会话没有待恢复的运行")
-      this.origin = state.origin ?? this.origin
-      const ready = await this.prepareNewInput(state, signal)
-      if (!ready.ok) return ready
-    } else if ("retryId" in action) {
-      if (state.active) return failure("请先结束当前执行再重试")
-      const op = state.pendingOperations?.find(item => item.operationId === action.retryId)
-      if (!op) return failure("没有对应的待核实操作")
-      if (op.retryOperationId) return failure("该操作已派发重试，请核实原操作及重试结果")
-      if (action.requireNotCompleted) {
-        const verified = await reconcile(services, state, op.operationId, signal)
-        if (!verified.ok) return verified
-        if (verified.data.status !== "not_completed") return failure("未确认原操作未完成，请重新核实", 409)
-        state.pendingOperations = state.pendingOperations!.filter(item => item !== op)
-      }
-      const call = { ...op.call, id: crypto.randomUUID() }
-      state.history.push({ role: "user", content: "我确认重新执行该工具调用：" + call.name },
-        { role: "assistant", content: "", calls: [call] })
-      op.retryCallId = call.id
-      if (op.toolScope) state.toolScope = op.toolScope
-      else delete state.toolScope
-      state.remaining = [call]
-      state.expanded = [call.name]
-      state.rounds = 0
-      state.denied = []
-      state.taskId = crypto.randomUUID()
-      state.active = true
-      state.origin = this.origin
-      const saved = await saveWithServices(services, state)
-      if (!saved.ok) return saved
-    } else if ("callId" in action) {
-      if (state.pending?.callId !== action.callId) return failure("没有对应的待答问题")
-      const result = validateAnswers(state.pending, action.answers)
-      if (!result.ok) return result
-      this.origin = state.origin ?? this.origin
-      state.origin = this.origin
-      state.history.push({ role: "tool", callId: action.callId, result })
-      state.pending = null
-      const answered = await saveWithServices(this.services(), state)
-      if (!answered.ok) return answered
-      emitRuntimeEvent(this.services(), {
-        type: "tool_result", sessionId, callId: action.callId, detail: "ask_user", code: result.code
-      })
-    } else {
-      if (!sessions.ownership) return failure("此存储未提供授权领取机制")
-      const pending = state.approval
-      if (!pending || pending.approvalId !== action.approvalId) return failure("授权已失效或已处理")
-      this.origin = state.origin ?? this.origin
-      state.taskId ??= crypto.randomUUID()
-      this.startedTask = state.taskId
-      const decided = await decideApproval(this.services(), state, pending, action.approved, signal)
-      if (!decided.ok) return decided
-      if (state.approval) return success({ status: "waiting_approval", pending: state.approval })
-    }
-    if (expected) {
-      const { providerId, modelName, routeKey } = expected
-      state.expectedModel = { providerId, modelName, ...(routeKey !== undefined && { routeKey }) }
-    } else if ("retryId" in action) delete state.expectedModel
-    state.origin = this.origin
-    state.active = true
-    state.taskId ??= crypto.randomUUID()
-    this.startedTask = state.taskId
-    return this.loop(state, signal, initialModel)
-  }
-
-  private async selectModel(signal: AbortSignal, stored?: InputRoute): Promise<Result<ModelBinding>> {
-    const options = this.options
-    const selected = options.resolveModel
-      ? await waitWithSignal(signal, () => options.resolveModel(signal))
-      : success(options.currentModel())
-    if (!selected.ok) return selected
-    const route = bindingRoute(selected.data)
-    if (!sameInputRoute(route, options.expectedModel) || !sameInputRoute(route, stored))
-      return alertFailure("会话使用的模型或服务地址已变更，请核对后重新发送", 409)
-    return selected
-  }
-
-  private async loop(state: Session, signal: AbortSignal, initialModel?: ModelBinding): Promise<Result<Outcome>> {
-    const { tools, maxModelRequests } = this.options
-    while (true) {
-      signal.throwIfAborted()
-      const services = this.services()
-      while (state.remaining.length) {
-        const call = state.remaining.shift()!
-        emitToolEvent(services, "tool_call", call, call.name)
-        let result: Result<unknown>
-        if (call.name === "ask_user") {
-          const handled = await handleAskUser(services, state, call, signal)
-          if (!handled.ok) return handled
-          if (handled.data.status === "waiting") return success(handled.data.outcome)
-          result = handled.data.result
-        } else if (state.denied?.includes(callKey(call))) {
-          result = failure("用户已拒绝相同操作")
-        } else if (tools.permission(call.name) === "ask") {
-          if (!this.options.sessions.ownership) return failure("此存储未提供授权领取机制")
-          const preview = await tools.prepare(call.name, call.args, state.expanded, signal, undefined,
-            executionScope(services, state.taskId!, state.toolScope))
-          if (preview.ok) {
-            const waiting = await waitForApproval(services, state, call, preview.data)
-            return waiting.ok ? success({ status: "waiting_approval", pending: waiting.data }) : waiting
-          }
-          result = preview
-        } else if (!isBuiltinToolName(call.name) && tools.permission(call.name) === "deny") {
-          result = failure("工具未开放")
-        } else {
-          const marked = await markOperation(services, state, call)
-          if (!marked.ok) return marked
-          result = await executeBuiltinOrHost(services, call, state, signal)
-          state.inFlight = null
-          delete state.operationId
-        }
-        recordResult(services, state, call, result)
-        signal.throwIfAborted()
-      }
-      const saved = await saveWithServices(services, state)
-      if (!saved.ok) return saved
-      if (state.rounds >= maxModelRequests) return failure("达到配置的模型请求上限")
-      const visible = [...this.builtins(), ...tools.visible(state.expanded)]
-      const bound = initialModel ? success(initialModel) : await this.selectModel(signal, state.expectedModel)
-      initialModel = undefined
-      if (!bound.ok) return bound
-      const selection = bound.data
-      const route = bindingRoute(selection)
-      const incoming = await applySteering(this.services(), state, route)
-      if (!incoming.ok) return incoming
-      if (!selection.supportsTools) emitRuntime(services, "model_capabilities", "当前模型支持对话，工具调用不可用")
-      const model = selection.adapter
-      const request = await waitWithSignal(signal, () => this.modelContext(state, visible, selection, signal))
-      if (!request.ok) return request
-      signal.throwIfAborted()
-      const allowsToolReply = selection.supportsTools && request.data.tools.length > 0
-      const expected = state.expectedModel ?? this.options.expectedModel
-      if (expected && (request.data.model?.providerId !== expected.providerId ||
-        request.data.model?.modelName !== expected.modelName))
-        return failure("请求模型与已确认的会话模型不一致", 409)
-      const scope = selection.supportsTools ? model.continuationScope?.(request.data.model) : undefined
-      const modelRequest = this.finalModelRequest(request.data, scope)
-      let streaming = true
-      let streamedText = ""
-      const rawReply = await waitWithSignal(signal, () => {
-        const measured = measureContextUsage(modelRequest, selection.budget)
-        const identity = modelRequest.model
-        const snapshot = measured.ok ? { usage: measured.data, measuredAt: Date.now(),
-          ...(identity && { providerId: identity.providerId, modelName: identity.modelName }) } : null
-        emitContextReady(services,
-          `第 ${state.rounds + 1} 轮，发送 ${modelRequest.messages.length} 条消息和 ${modelRequest.tools.length} 个工具定义`,
-          structuredClone(snapshot))
-        emitRuntime(services, "model_start", "")
-        signal.throwIfAborted()
-        publishContextUsage(this.options.sessions, this.sessionId, snapshot)
-        return model.generate(modelRequest, signal, text => {
-          if (streaming && !signal.aborted) {
-            streamedText += text
-            emitRuntime(services, "model_delta", text)
-          }
-        })
-      }).finally(() => { streaming = false })
-      signal.throwIfAborted()
-      const reply = parseModelReply(rawReply, "LLMAdapter.generate")
-      if (!reply.ok) return reply
-      emitRuntime(services, "model_end", "")
-      const truncated = reply.data.stopReason === "length"
-      const content = truncated && !reply.data.content ? streamedText : reply.data.content
-      if (truncated && !content.trim()) return failure("模型达到输出上限，尚未返回可显示的正文")
-      state.rounds++
-      let calls = truncated ? [] : reply.data.calls ?? []
-      if (!calls.length && !content.trim()) return failure("模型没有返回正文或工具调用")
-      if (calls.length && !allowsToolReply) return failure("当前模型不支持工具调用")
-      if (new Set(calls.map(call => call.id)).size !== calls.length) return failure("模型返回了重复调用 ID")
-      if (calls.length) {
-        const used = new Set(this.options.sessions.archivedCallIds?.(state))
-        for (const row of state.history) if (row.role === "assistant") {
-          for (const call of row.calls ?? []) used.add(call.id)
-        }
-        calls = calls.map(call => used.has(call.id) ? { ...call, id: crypto.randomUUID() } : call)
-      }
-      const continuation = reply.data.continuation
-      state.history.push({ role: "assistant", content, ...(calls.length && { calls }),
-        ...(truncated && { stopReason: "length" as const }),
-        ...(!truncated && continuation && continuation.scope === scope && { continuation }) })
-      if (calls.length) {
-        state.remaining = [...calls]
-        continue
-      }
-      const finish = async () => {
-        state.active = false
-        state.expanded = []
-        return saveWithServices(this.services(), state)
-      }
-      const inbox = this.options.sessions.inbox
-      const completed = inbox ? await inbox.finish(this.options.sessionId, state.taskId, finish, route) : await finish()
-      if (!completed.ok) return completed
-      if (completed.data === false) continue
-      emitRuntime(services, truncated ? "output_truncated" : "done", content)
-      return success({ status: truncated ? "truncated" : "done", text: content })
-    }
-  }
-
-  private finalModelRequest(request: ModelRequest, scope?: string): ModelRequest {
-    return { ...request, ...(request.model && { model: { ...request.model } }),
-      messages: request.messages.map(message => forContinuationScope(message, scope)) }
-  }
-
-  private async modelContext(state: Session, tools: ToolSpec[], selection: ModelBinding, signal: AbortSignal, preview?: { draft: string }) {
-    const { sessions, sessionId, buildContext, contextSections } = this.options
-    const materials = typeof contextSections === "function"
-      ? await contextSections({ sessionId, taskId: preview ? undefined : state.taskId, signal, mode: preview ? "preview" : "request" })
-      : contextSections ?? []
-    signal.throwIfAborted()
-    const draft: Message[] = preview?.draft ? [{ role: "user", content: preview.draft }] : []
-    const view = preview ? { history: [...state.history, ...draft], historyOffset: state.historyOffset } : state
-    const prepend = async (pages?: number) => {
-      const page = await sessions.prependHistory?.(sessionId, state, pages) ?? failure("会话仓库未提供历史分页")
-      if (page.ok && preview) {
-        view.history = [...state.history, ...draft]
-        view.historyOffset = state.historyOffset
-      }
-      return page
-    }
-    if (!buildContext || buildContext === defaultBuildContext) return buildPagedContext(state.prompt, view, tools, selection, signal, prepend, materials)
-    while (state.historyOffset) {
-      signal.throwIfAborted()
-      const before = state.historyOffset
-      const page = await prepend(Infinity)
-      if (!page.ok) return page
-      if ((state.historyOffset ?? 0) >= before) return failure("会话历史分页游标未前移")
-    }
-    const scope = selection.supportsTools && selection.adapter.continuationScope?.(selection.model)
-    const history = state.history.map(row => forContinuationScope(row, scope || undefined))
-    if (!materials.length) return buildContext(state.prompt, structuredClone(history), tools, selection, signal)
-    const { pinned, references } = prepareSections(materials)
-    const budget = selection.budget
-    const wrapped = { ...budget, count: (request: ModelRequest) => budget.count(insertSections(request, pinned)) }
-    const composed = await buildContext(state.prompt, structuredClone(history), tools, { ...selection, budget: wrapped }, signal)
-    if (!composed.ok) return composed
-    const reserve = outputReserve(budget, composed.data.model)
-    if (!reserve.ok) return reserve
-    const fits = (request: ModelRequest) => countRequest(budget, request) <= budget.window - reserve.data
-    let result = insertSections(composed.data, pinned)
-    if (!fits(result)) return failure("自定义上下文与任务指导超出模型窗口")
-    const admitted = [...pinned]
-    for (const reference of references) {
-      const candidate = insertSections(composed.data, [...admitted, reference])
-      if (fits(candidate)) { admitted.push(reference); result = candidate }
-    }
-    return success(result)
+  private executeAction(action: TurnAction, signal: AbortSignal) {
+    this.turn = new TurnExecution(this.options, this.hostServices)
+    return this.turn.run(action, signal)
   }
 }
