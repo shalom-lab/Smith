@@ -124,7 +124,20 @@ export class BrowserDirectoryWorkspaceFiles implements WorkspaceFiles {
       const same = await this.sameTarget(parts, name, handle, signal)
       signal.throwIfAborted()
       return same ? snapshot : changed()
-    } catch (error) { return ioError(error, signal) }
+    } catch (error) {
+      if (!signal.aborted && errorName(error) === "NotFoundError") {
+        // 浏览器的旧 File 快照也可能报 NotFound，只有路径仍不存在才认定为删除。
+        try {
+          if (!await this.permitted("read", signal)) return blocked()
+          const parts = path.split("/"), name = parts.pop()!
+          const parent = await this.directory(parts, signal)
+          await parent.getFileHandle(name)
+          signal.throwIfAborted()
+          return changed()
+        } catch (current) { return ioError(current, signal) }
+      }
+      return ioError(error, signal)
+    }
   }
 
   async writeText(path: string, text: string, expectedRevision: string | null, signal: AbortSignal): Promise<Result<WorkspaceWrite>> {

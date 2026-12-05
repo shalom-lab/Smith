@@ -118,3 +118,33 @@ test("a mounted directory rejects excess listings, oversized files and binary da
   for (let i = 0; i < 4096; i++) root.entries.set(String(i), new TextHandle(String(i)))
   assert.equal((await files.listDirectory("", signal)).code, 413)
 })
+
+test("an invalidated browser File snapshot is a conflict while the path still exists", async () => {
+  const root = new Directory("project"), files = mount(root), handle = new TextHandle("draft.md", "saved")
+  root.entries.set(handle.name, handle)
+  const original = handle.getFile.bind(handle)
+  handle.getFile = async () => {
+    const file = await original()
+    file.arrayBuffer = async () => { throw new DOMException("Snapshot invalidated by external edit", "NotFoundError") }
+    return file
+  }
+  assert.equal((await files.readText(handle.name, signal)).code, 409)
+  assert.ok(root.entries.has(handle.name))
+  const invalidationAbort = new AbortController(), lookup = root.getFileHandle.bind(root)
+  let lookups = 0
+  root.getFileHandle = async (name, options) => {
+    const found = await lookup(name, options)
+    if (++lookups === 2) invalidationAbort.abort()
+    return found
+  }
+  assert.equal((await files.readText(handle.name, invalidationAbort.signal)).code, 499)
+  root.getFileHandle = lookup
+  handle.getFile = async () => {
+    root.entries.delete(handle.name)
+    throw new DOMException("Deleted", "NotFoundError")
+  }
+  assert.equal((await files.readText(handle.name, signal)).code, 404)
+  const abort = new AbortController()
+  abort.abort()
+  assert.equal((await files.readText(handle.name, abort.signal)).code, 499)
+})
