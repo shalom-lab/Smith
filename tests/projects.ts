@@ -19,8 +19,6 @@ test("project roots have stable identities, survive reopening and never retarget
   assert.notEqual(attachedId, project.workspaces[0].id)
   assert.deepEqual(value(await projects.listMounts(firstTask)), project.workspaces)
   assert.equal((await projects.attach(project.id, { workspaceId: "other-handle", label: "别名", mode: "read-write" })).code, 409)
-  assert.equal((await projects.detach(project.id, project.workspaces[0].id)).code, 400)
-  assert.equal((await projects.updateMount(project.id, project.workspaces[0].id, { mode: "read-only" })).code, 400)
   const secondTask = value(await projects.snapshot(project.id))
   value(await projects.updateMount(project.id, attachedId, { label: "参考资料" }))
   assert.equal(value(await projects.listMounts(secondTask))[1].label, "参考资料")
@@ -54,7 +52,7 @@ test("previously saved project bindings reopen in order and the next edit persis
   value(await storage.set("smith:projects", [record]))
   const project = value(await projects.get("book"))
   assert.deepEqual(project.workspaces.map(w => w.id), ["drafts", "refs"])
-  const originalTask = { id: "book", version: 1 }
+  const originalTask = { id: "book", version: 1, defaultMountId: "drafts" }
   const identify = async (w: { workspaceId: string }) => success(w.workspaceId)
   assert.equal(value(await projects.withMount(originalTask, undefined, "write", identify)), "opfs-001")
   assert.equal((await projects.withMount(originalTask, "refs", "read", identify)).code, 403)

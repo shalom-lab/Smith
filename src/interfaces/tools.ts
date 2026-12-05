@@ -11,6 +11,8 @@ export type ToolCategory = z.infer<typeof toolCategorySchema>
 /** 校验宿主记录的任务授权范围，包含标识和版本。 */
 export const toolScopeSchema = z.object({
   id: z.string().min(1), version: z.int().nonnegative(),
+  /** 任务开始时选定的默认目录。null 表示没有默认目录。 */
+  defaultMountId: z.string().min(1).nullable().optional(),
   /** 会话每次变更项目归属时递增。首次变更前省略。 */
   membershipVersion: z.int().positive().optional(),
   /** 会话范围保存任务开始时直接关联的挂载 ID。项目继承的权限由 version 限定。 */

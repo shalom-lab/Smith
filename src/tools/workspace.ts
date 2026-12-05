@@ -203,7 +203,9 @@ function installFiles(registry: ToolRegistry, source: { files: WorkspaceFiles } 
           const available = await waitWithSignal(signal, () => scoped.mounts.listMounts(scope))
           if (!available.ok) return available
           const first = available.data[0]?.id
-          const primaryMountId = scope.sessionMounts && scope.version === 0 && first !== scope.sessionMounts[0] ? undefined : first
+          const primaryMountId = scope.defaultMountId !== undefined
+            ? (available.data.some(m => m.id === scope.defaultMountId) ? scope.defaultMountId ?? undefined : undefined)
+            : scope.sessionMounts && scope.version === 0 && first !== scope.sessionMounts[0] ? undefined : first
           const ordered = available.data.filter(mount => mount.id > cursor)
             .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
           const items = ordered.slice(0, limit).map(mount => ({ mountId: mount.id, label: mount.label, mode: mount.mode,

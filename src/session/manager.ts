@@ -61,7 +61,7 @@ export class SessionManager implements Manager {
   constructor(metadata: SessionDirectoryStore | IStorage, private readonly sessions: ManagedSessionStore,
     private readonly prompts?: Pick<PromptManager, "get" | "getDefault"> & Partial<Pick<PromptManager, "kind">>,
     private readonly resources: readonly SessionResource[] = [], private readonly events?: EventSink,
-    private readonly projects?: Pick<ProjectManager, "withActive" | "listMounts">) {
+    private readonly projects?: Pick<ProjectManager, "withActive" | "withProject" | "listMounts">) {
     this.directory = "edit" in metadata ? metadata : new StoredSessionDirectory(metadata, sessions.ownership)
     this.workspaces = new ManagedSessionWorkspaces(this.directory, sessions.ownership, projects, events)
   }
@@ -146,6 +146,11 @@ export class SessionManager implements Manager {
     const knownTimes = index?.ok ? index.data : undefined
     const items: SessionMeta[] = []
     for (const entry of entries.data) {
+      if (entry.deleting) {
+        const cleaned = await this.delete(entry.id)
+        if (!cleaned.ok) items.push({ ...entry, unreadable: true })
+        continue
+      }
       let updatedAt = knownTimes?.get(entry.id)
       if (updatedAt === undefined) {
         const activity = knownTimes && this.sessions.indexActivity ? await this.sessions.indexActivity(entry.id)
@@ -154,7 +159,14 @@ export class SessionManager implements Manager {
           items.push({ ...entry, unreadable: true })
           continue
         }
-        if (activity.data === null) continue
+        if (activity.data === null) {
+          await this.sessions.ownership!.runExclusive(entry.id, () =>
+            this.sessions.ownership!.runExclusive(sessionWorkspaceLock(entry.id), async () => {
+              const state = await this.readRecent(entry.id)
+              return state.ok && !state.data ? this.forget(entry.id) : success(undefined)
+            }))
+          continue
+        }
         updatedAt = typeof activity.data === "number" ? activity.data : activity.data.updatedAt ?? 0
       }
       items.push({ ...entry, updatedAt: Math.max(entry.updatedAt, updatedAt),
@@ -232,7 +244,7 @@ export class SessionManager implements Manager {
       let changed = false
       const commit = () => this.directory.edit(items => {
         const item = items.find(entry => entry.id === id)
-        if (!item) return failure("会话不存在", 404)
+        if (!item || item.deleting) return failure("会话不存在或正在删除", 404)
         if ((item.projectId ?? null) === projectId) return success(undefined)
         if (projectId === null) delete item.projectId
         else item.projectId = projectId
@@ -280,6 +292,13 @@ export class SessionManager implements Manager {
 
   async delete(id: string): Promise<Result<void>> {
     const removed = await this.withIdle(id, "recent", async state => {
+      const marked = await this.sessions.ownership!.runExclusive(sessionWorkspaceLock(id), () =>
+        this.directory.edit(items => {
+          const entry = items.find(item => item.id === id)
+          if (entry) entry.deleting = true
+          return success(undefined)
+        }))
+      if (!marked.ok) return marked
       const remove = async () => {
         for (const resource of this.resources) {
           const cleaned = await resource.removeSession(id, state?.taskId)
@@ -291,7 +310,7 @@ export class SessionManager implements Manager {
       return this.sessions.inputQueue
         ? this.sessions.inputQueue.removeSession(id, state?.consumedInputIds ?? [], remove) : remove()
     })
-    // If directory cleanup fails after deletion, reads already hide the absent snapshot.
+    // Keep the deletion marker until cleanup completes so list() can resume after a failure.
     if (!removed.ok) return removed
     const forgotten = await this.sessions.ownership!.runExclusive(sessionWorkspaceLock(id), () => this.forget(id))
     if (forgotten.ok) {

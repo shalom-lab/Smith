@@ -5,7 +5,7 @@ import { emitSafely } from "../core/events.js"
 import { failure, success } from "../core/result.js"
 import type { EventSink } from "../interfaces/events.js"
 import type { Result } from "../interfaces/result.js"
-import type { SessionOwnership } from "../interfaces/session.js"
+import type { SessionDirectoryStore, SessionOwnership } from "../interfaces/session.js"
 import type { IStorage } from "../interfaces/storage.js"
 import {
   projectNameSchema, mountPatchSchema, primaryWorkspaceInputSchema, type ProjectStore, type StoredProject, type ProjectManager as Manager,
@@ -21,7 +21,7 @@ function visibleMount(mount: StoredProject["workspaces"][number], at: number): P
   }
 }
 function projectView(project: StoredProject): Project {
-  return { ...project, workspaces: project.workspaces.map(mount => visibleMount(mount, project.version)) }
+  return { ...project, defaultMountId: project.defaultMountId === undefined ? project.workspaces[0]?.id ?? null : project.defaultMountId, workspaces: project.workspaces.map(mount => visibleMount(mount, project.version)) }
 }
 const missing = () => failure("项目不存在", 404)
 const archived = () => failure("项目已归档", 403)
@@ -31,13 +31,15 @@ const policyLock = (id: string) => JSON.stringify(["smith:project-roots", id])
 export class ProjectManager implements Manager {
   private readonly store: ProjectStore
   private readonly events?: EventSink
+  private readonly sessions?: Pick<SessionDirectoryStore, "read">
 
-  constructor(store: ProjectStore, events?: EventSink)
-  constructor(storage: IStorage, owner?: SessionOwnership, events?: EventSink)
-  constructor(storage: ProjectStore | IStorage, ownerOrEvents?: SessionOwnership | EventSink, events?: EventSink) {
+  constructor(store: ProjectStore, events?: EventSink, sessions?: Pick<SessionDirectoryStore, "read">)
+  constructor(storage: IStorage, owner?: SessionOwnership, events?: EventSink, sessions?: Pick<SessionDirectoryStore, "read">)
+  constructor(storage: ProjectStore | IStorage, ownerOrEvents?: SessionOwnership | EventSink, eventsOrSessions?: EventSink | Pick<SessionDirectoryStore, "read">, sessions?: Pick<SessionDirectoryStore, "read">) {
     this.store = "edit" in storage ? storage : new StoredProjects(storage,
       ownerOrEvents && "runExclusive" in ownerOrEvents ? ownerOrEvents : undefined)
-    this.events = ownerOrEvents && "emit" in ownerOrEvents ? ownerOrEvents : events
+    this.events = ownerOrEvents && "emit" in ownerOrEvents ? ownerOrEvents : eventsOrSessions && "emit" in eventsOrSessions ? eventsOrSessions : undefined
+    this.sessions = eventsOrSessions && "read" in eventsOrSessions ? eventsOrSessions : sessions
   }
 
   private async edit<T>(change: (projects: StoredProject[]) => Result<T>) {
@@ -63,24 +65,29 @@ export class ProjectManager implements Manager {
     return project.ok ? success(projectView(project.data)) : project
   }
 
-  create(title: string, primary: z.input<typeof primaryWorkspaceInputSchema>): Promise<Result<Project>> {
+  create(title: string, primary?: z.input<typeof primaryWorkspaceInputSchema>): Promise<Result<Project>> {
     return this.edit(items => {
-      const parsedName = projectNameSchema.safeParse(title)
-      const input = primaryWorkspaceInputSchema.safeParse(primary)
-      if (!parsedName.success || !input.success) return failure("项目需要名称和有效的主目录", 400)
-      const mount: StoredProject["workspaces"][number] = { ...input.data, id: crypto.randomUUID(), mode: "read-write", attachedAt: 1, writeGrantedAt: 1 }
-      const project: StoredProject = { id: crypto.randomUUID(), name: parsedName.data,
-        workspaces: [mount], version: 1, archived: false }
+      const name = projectNameSchema.safeParse(title)
+      if (!name.success) return failure("项目名称不能为空", 400)
+      const workspaces: StoredProject["workspaces"] = []
+      if (primary !== undefined) {
+        const input = workspaceMountInputSchema.safeParse({ mode: "read-write", ...primary })
+        if (!input.success) return failure("目录配置无效", 400)
+        workspaces.push({ ...input.data, id: crypto.randomUUID(), attachedAt: 1,
+          writeGrantedAt: input.data.mode === "read-write" ? 1 : null })
+      }
+      const project: StoredProject = { id: crypto.randomUUID(), name: name.data,
+        workspaces, defaultMountId: workspaces[0]?.id ?? null, version: 1, archived: false }
       items.push(project)
       return success(projectView(project))
     })
   }
 
-  private change(id: string, edit: (project: StoredProject) => Result<void>): Promise<Result<Project>> {
+  private change(id: string, edit: (project: StoredProject) => Result<void>, allowArchived = false): Promise<Result<Project>> {
     return this.store.ownership.runExclusive(policyLock(id), () => this.edit(items => {
       const project = items.find(p => p.id === id)
       if (!project) return missing()
-      if (project.archived) return archived()
+      if (project.archived && !allowArchived) return archived()
       const result = edit(project)
       return result.ok ? success(projectView(project)) : result
     }))
@@ -114,7 +121,6 @@ export class ProjectManager implements Manager {
       const mount = project.workspaces.find(r => r.id === mountId)
       if (!mount) return failure("项目目录不存在", 404)
       const nextMode = input.data.mode
-      if (nextMode === "read-only" && mount.id === project.workspaces[0].id) return failure("主目录需要可写", 400)
       if (input.data.label !== undefined) mount.label = input.data.label
       if (nextMode && nextMode !== mount.mode) {
         project.version++
@@ -127,20 +133,53 @@ export class ProjectManager implements Manager {
 
   detach(id: string, mountId: string) {
     return this.change(id, project => {
-      if (mountId === project.workspaces[0].id) return failure("主目录不能移除", 400)
       const index = project.workspaces.findIndex(r => r.id === mountId)
       if (index === -1) return failure("项目目录不存在", 404)
+      if (projectView(project).defaultMountId === mountId) project.defaultMountId = null
       project.workspaces.splice(index, 1)
       project.version++
       return success(undefined)
-    })
+    }, true)
   }
 
   archive(id: string) {
     return this.change(id, project => {
       project.archived = true
       project.version++
+      for (const mount of project.workspaces) {
+        mount.attachedAt = project.version
+        mount.writeGrantedAt = mount.mode === "read-write" ? project.version : null
+      }
       return success(undefined)
+    })
+  }
+
+  restore(id: string) {
+    return this.change(id, project => {
+      if (project.archived) { project.archived = false; project.version++ }
+      return success(undefined)
+    }, true)
+  }
+
+  setDefaultMount(id: string, mountId: string | null) {
+    return this.change(id, project => {
+      if (mountId !== null && !project.workspaces.some(m => m.id === mountId)) return failure("项目目录不存在", 404)
+      if (projectView(project).defaultMountId !== mountId) { project.defaultMountId = mountId; project.version++ }
+      return success(undefined)
+    })
+  }
+
+  delete(id: string): Promise<Result<void>> {
+    return this.store.ownership.runExclusive(policyLock(id), async () => {
+      if (!this.sessions) return failure("删除项目需要会话目录", 400)
+      const sessions = await this.sessions.read()
+      if (!sessions.ok) return sessions
+      if (sessions.data.some(s => s.projectId === id)) return failure("请先移出或删除项目中的会话", 409)
+      return this.edit(items => {
+        const index = items.findIndex(p => p.id === id)
+        if (index !== -1) items.splice(index, 1)
+        return success(undefined)
+      })
     })
   }
 
@@ -148,15 +187,18 @@ export class ProjectManager implements Manager {
     const record = await this.record(id)
     if (!record.ok) return record
     if (record.data.archived) return archived()
-    return success({ id, version: record.data.version })
+    return success({ id, version: record.data.version, defaultMountId: projectView(record.data).defaultMountId })
+  }
+
+  withProject<T>(id: string, work: (project: Project) => Promise<Result<T>>): Promise<Result<T>> {
+    return this.store.ownership.runExclusive(policyLock(id), async () => {
+      const project = await this.get(id)
+      return project.ok ? work(project.data) : project
+    })
   }
 
   withActive<T>(id: string, work: (project: Project) => Promise<Result<T>>): Promise<Result<T>> {
-    return this.store.ownership.runExclusive(policyLock(id), async () => {
-      const project = await this.get(id)
-      if (!project.ok) return project
-      return project.data.archived ? archived() : work(project.data)
-    })
+    return this.withProject(id, async project => project.archived ? archived() : work(project))
   }
 
   private async authorizedProject(id: string, version: number): Promise<Result<StoredProject>> {
@@ -176,13 +218,15 @@ export class ProjectManager implements Manager {
   }
 
   /** Serializes a bounded file operation with policy changes to this project, including across tabs with a shared owner. */
-  withMount<T>({ id, version }: ProjectAccessSnapshot, mountId: string | undefined, access: "read" | "write",
+  withMount<T>({ id, version, defaultMountId }: ProjectAccessSnapshot, mountId: string | undefined, access: "read" | "write",
     operation: (mount: ProjectWorkspace) => Promise<Result<T>>): Promise<Result<T>> {
     return this.store.ownership.runExclusive(policyLock(id), async () => {
       const project = await this.authorizedProject(id, version)
       if (!project.ok) return project
       const { workspaces } = project.data
-      const stored = mountId === undefined ? workspaces[0] : workspaces.find(mount => mount.id === mountId)
+      const selected = mountId ?? (defaultMountId === undefined
+        ? version === project.data.version ? projectView(project.data).defaultMountId : null : defaultMountId)
+      const stored = workspaces.find(mount => mount.id === selected)
       if (!stored || stored.attachedAt > version) return failure("当前任务未获授权访问这个目录", 403)
       const mount = visibleMount(stored, version)
       if (access === "write" && mount.mode !== "read-write") return failure("当前任务对这个目录只有只读权限", 403)

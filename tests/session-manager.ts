@@ -88,7 +88,7 @@ data(await manager.clearMessages(id))
 assert(data(await manager.getHistory(id)).length === 0 && data(await sessions.load(id))?.prompt === "new instructions", "clear erased session settings")
 directory.failNext = true
 assert(!(await manager.delete(id)).ok, "did not report directory cleanup error")
-assert(data(await manager.get(id)) === null && !data(await manager.list()).length, "partial delete exposed absent state")
+assert(data(await manager.get(id)) !== null && data(await manager.list()).length === 1, "failed deletion marker must preserve the live session")
 data(await manager.delete(id))
 assert(!data(await manager.list()).length, "delete retry failed")
 data(await storage.set("smith:session:legacy-history", {

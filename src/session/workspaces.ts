@@ -1,10 +1,13 @@
 import { failure, success } from "../core/result.js"
 import { workspaceMountInputSchema } from "../interfaces/workspace.js"
+import { mountPatchSchema } from "../interfaces/project.js"
+
 import type { EventSink } from "../interfaces/events.js"
 import { emitSafely } from "../core/events.js"
 import type { Project, ProjectManager } from "../interfaces/project.js"
 import type { Result } from "../interfaces/result.js"
 import type { SessionDirectoryStore, SessionMeta, SessionOwnership, SessionWorkspace, SessionWorkspaces } from "../interfaces/session.js"
+import type { WorkspaceMount } from "../interfaces/workspace.js"
 import type { ToolScope } from "../interfaces/tools.js"
 import type { z } from "zod"
 
@@ -18,18 +21,18 @@ function directMounts(session: SessionMeta, project?: Project) {
 
 export class ManagedSessionWorkspaces implements SessionWorkspaces {
   constructor(private readonly directory: SessionDirectoryStore, private readonly owner?: SessionOwnership,
-    private readonly projects?: Pick<ProjectManager, "withActive" | "listMounts">, private readonly events?: EventSink) {}
+    private readonly projects?: Pick<ProjectManager, "withActive" | "withProject" | "listMounts">, private readonly events?: EventSink) {}
 
-  private async access<T>(id: string, work: (session: SessionMeta, project?: Project) => Promise<Result<T>>): Promise<Result<T>> {
+  private async access<T>(id: string, work: (session: SessionMeta, project?: Project) => Promise<Result<T>>, active = true): Promise<Result<T>> {
     if (!this.owner) return failure("会话工作区需要共享会话锁")
     return this.owner.runExclusive(sessionWorkspaceLock(id), async () => {
       const rows = await this.directory.read()
       if (!rows.ok) return rows
       const session = rows.data.find(item => item.id === id)
-      if (!session) return failure("会话不存在", 404)
+      if (!session || session.deleting) return failure("会话不存在或正在删除", 404)
       if (!session.projectId) return work(session)
       if (!this.projects) return failure("项目会话需要项目管理器")
-      return this.projects.withActive(session.projectId, project => work(session, project))
+      return (active ? this.projects.withActive.bind(this.projects) : this.projects.withProject.bind(this.projects))(session.projectId, project => work(session, project))
     })
   }
 
@@ -60,13 +63,29 @@ export class ManagedSessionWorkspaces implements SessionWorkspaces {
       if (index < 0) return failure("会话没有直接关联这个目录", 404)
       entry.workspaces.splice(index, 1)
       return success(undefined)
-    }))
+    }), false)
+  }
+
+  update(id: string, mountId: string, patch: { label?: string; mode?: WorkspaceMount["mode"] }) {
+    const parsed = mountPatchSchema.safeParse(patch)
+    if (!parsed.success) return Promise.resolve(failure("目录设置无效", 400))
+    return this.access(id, () => this.edit(id, entry => {
+      const mount = entry.workspaces.find(m => m.id === mountId)
+      if (!mount) return failure("会话没有直接关联这个目录", 404)
+      if (parsed.data.label !== undefined) mount.label = parsed.data.label
+      if (parsed.data.mode && parsed.data.mode !== mount.mode) {
+        mount.mode = parsed.data.mode
+        mount.id = crypto.randomUUID()
+      }
+      return success({ ...mount })
+    }), false)
   }
 
   snapshot(id: string) {
     return this.access(id, async (session, project) => success({ id, version: project?.version ?? 0,
       ...(session.membershipVersion && { membershipVersion: session.membershipVersion }),
-      sessionMounts: directMounts(session, project).map(mount => mount.id) }))
+      sessionMounts: directMounts(session, project).map(mount => mount.id),
+      defaultMountId: project ? project.defaultMountId ?? null : session.workspaces[0]?.id ?? null }))
   }
 
   private resolve<T>(id: string, scope: ToolScope | undefined, work: (mounts: SessionWorkspace[]) => Promise<Result<T>>) {
@@ -93,7 +112,8 @@ export class ManagedSessionWorkspaces implements SessionWorkspaces {
   withMount<T>(scope: ToolScope, mountId: string | undefined, access: "read" | "write",
     work: (mount: SessionWorkspace) => Promise<Result<T>>) {
     return this.resolve(scope.id, scope, async mounts => {
-      const targetId = mountId ?? (scope.version === 0 ? scope.sessionMounts?.[0] : mounts[0]?.id)
+      const targetId = mountId ?? (scope.defaultMountId === undefined
+        ? scope.version === 0 ? scope.sessionMounts?.[0] : undefined : scope.defaultMountId)
       const target = mounts.find(mount => mount.id === targetId)
       if (!target) return failure("当前任务未获授权访问这个目录", 403)
       if (access === "write" && target.mode !== "read-write") return failure("当前任务对这个目录只有只读权限", 403)
