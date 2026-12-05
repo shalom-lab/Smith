@@ -146,10 +146,7 @@ export class ProjectManager implements Manager {
     return this.change(id, project => {
       project.archived = true
       project.version++
-      for (const mount of project.workspaces) {
-        mount.attachedAt = project.version
-        mount.writeGrantedAt = mount.mode === "read-write" ? project.version : null
-      }
+      project.revokedThrough = project.version
       return success(undefined)
     })
   }
@@ -206,7 +203,7 @@ export class ProjectManager implements Manager {
     if (!record.ok) return record
     const project = record.data
     if (project.archived) return archived()
-    if (!Number.isSafeInteger(version) || version < 1 || version > project.version)
+    if (!Number.isSafeInteger(version) || version < 1 || version > project.version || version <= (project.revokedThrough ?? 0))
       return failure("任务的项目授权版本无效", 403)
     return record
   }

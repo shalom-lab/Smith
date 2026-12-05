@@ -26,9 +26,13 @@ export type Project = z.infer<typeof projectSchema>
 
 /** 存储授权的生效版本，恢复中的旧任务只能使用当时已有的授权。 */
 export const storedProjectWorkspaceSchema = workspaceMountSchema.extend({ attachedAt: version, writeGrantedAt: version.nullable() })
-export const storedProjectSchema = projectSchema.extend({ workspaces: z.array(storedProjectWorkspaceSchema) }).refine(project => {
+export const storedProjectSchema = projectSchema.extend({
+  /** 此版本及以前的任务已被生命周期操作撤销授权。 */
+  revokedThrough: z.int().nonnegative().optional(),
+  workspaces: z.array(storedProjectWorkspaceSchema)
+}).refine(project => {
   const mounts = project.workspaces
-  return (project.defaultMountId == null || mounts.some(m => m.id === project.defaultMountId)) &&
+  return (project.revokedThrough ?? 0) <= project.version && (project.defaultMountId == null || mounts.some(m => m.id === project.defaultMountId)) &&
     new Set(mounts.map(mount => mount.id)).size === mounts.length &&
     new Set(mounts.map(mount => mount.workspaceId)).size === mounts.length &&
     mounts.every(mount => mount.attachedAt <= project.version && (mount.mode === "read-only"
