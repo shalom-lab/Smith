@@ -1,0 +1,14 @@
+import { z } from "zod"
+import { success } from "../../result.js"
+import { defineTool } from "../definition.js"
+import { smithToolCategories } from "../categories.js"
+
+export const reportStatusTool = defineTool({
+  name: "report_status", category: smithToolCategories.status, readOnly: true,
+  description: "向用户报告一句当前任务的进度。界面通过当前工具调用接收这段文本。",
+  input: z.strictObject({ text: z.string().trim().min(1).max(400) }),
+  async run({ text }, ctx) {
+    ctx.progress(text)
+    return success(null)
+  }
+})
