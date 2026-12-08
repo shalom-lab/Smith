@@ -2,6 +2,18 @@
 
 Smith 的核心是一个可独立运行的 `AgentRuntime`。宿主用 `Smith` 组装依赖，运行时通过接口使用模型、会话和工具。先理解一次单 Agent 执行，再看后面的 Plan、Worker、MCP 和多 Agent 扩展。[项目介绍与启动](README.md) · [接口定义](src/interfaces/index.ts) · [公共导出](src/index.ts) · [完整 TypeScript 接口约定](docs/单Agent-TypeScript接口约定.md)
 
+## 设计决策（重建中）
+
+运行时和工具系统正在按下面五块重建。本文其余部分描述当前代码；切换完成后，这里的设计会替换对应章节。
+
+| 部分 | 要点 | 文档 |
+| --- | --- | --- |
+| 执行模型 | Turn、Task、Step 三层；只有 Task 是有身份和状态的实体 | [运行时设计](docs/design/runtime.md#一执行模型) |
+| 工具系统 | 一份工具定义、一种注册方式；目录、授权、分发器三个概念；按变化原因拆分子模块 | [工具系统设计](docs/design/tools.md) |
+| 任务生命周期 | 空闲、运行中、挂起三种状态；用户消息走输入队列，按钮类操作直接作用于任务 | [运行时设计](docs/design/runtime.md#二任务生命周期) |
+| 并发控制 | 会话锁三个方法；先支持单窗口，契约给多程序留余地 | [运行时设计](docs/design/runtime.md#三并发控制) |
+| 持久化一致性与崩溃恢复 | 每次状态变化一个事务；有副作用的工具先记账再动手 | [运行时设计](docs/design/runtime.md#四持久化一致性与崩溃恢复) |
+
 ## 宿主如何组装 Smith
 
 `new Smith(...)` 接收宿主提供的 `currentModel`，并可注入会话仓库、工具注册表、事件总线和日志器。`smith.open(...)` 为一次打开的会话创建运行控制器，指定会话 ID、系统提示词、工具授权和模型请求上限。用相同 `sessionId` 打开同一仓库可以读取原有会话。[Smith 入口](src/smith.ts) · [运行时](src/kernel/runtime/agent.ts)
