@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
 import { performance } from "node:perf_hooks"
 import { z } from "zod"
-import { AgentRuntime, MemoryOwnership, MemoryStorage, StoredSessions, ToolRegistry, success } from "../dist/src/index.js"
+import { MemoryLock, MemoryStorage, Smith, StoredSessions, defineTool, success } from "../dist/src/index.js"
 
 const file = "src/kernel/tools/registry.ts"
 const lines = (await readFile(new URL("../" + file, import.meta.url), "utf8")).split(/\r?\n/)
@@ -30,7 +30,7 @@ function seedHistory(turns) {
       { role: "tool", callId: invocation.id, result: success(excerpt(invocation.args.section)) },
       { role: "assistant", content: "Read the requested excerpt." })
   }
-  return history
+  return history.map((message, index) => ({ ...message, id: "seed-" + index }))
 }
 
 // Keep byte counting out of timed iterations.
@@ -47,26 +47,25 @@ class MeasuredStorage extends MemoryStorage {
     if (this.measure) this.bytesWritten += Buffer.byteLength(JSON.stringify(value))
     return super.set(key, value)
   }
+  async applyBatch(changes) {
+    if (this.measure) for (const change of changes) if ("value" in change) this.bytesWritten += Buffer.byteLength(JSON.stringify(change.value))
+    return super.applyBatch(changes)
+  }
 }
 
 async function benchmark(turns) {
   const storage = new MeasuredStorage()
-  const sessions = new StoredSessions(storage, undefined, new MemoryOwnership())
+  const sessions = new StoredSessions(storage, undefined, new MemoryLock())
   const sessionId = "bench"
   const history = seedHistory(turns)
-  const initial = await sessions.save(sessionId, { prompt: "Assist.", history, expanded: [],
-    remaining: [], active: false, pending: null, rounds: 0 })
+  const initial = await sessions.replace(sessionId, { conversation: { prompt: "Assist.", messages: history, offset: 0 },
+    task: null, unverified: [], approvalRules: [] })
   assert.ok(initial.ok, initial.msg)
 
   let next = turns
   let modelRequests = 0
   let executions = 0
-  const tools = new ToolRegistry()
-  const registered = tools.register(toolName, "Read a section of a source file.",
-    z.object({ section: z.number().int().min(0).max(sectionCount - 1) }),
-    async ({ section }) => { executions++; return success(excerpt(section)) })
-  assert.ok(registered.ok, registered.msg)
-  const model = { async generate(request) {
+  const adapter = { async generate(request) {
     assert.ok(budget.count(request) <= budget.window - budget.reserve)
     modelRequests++
     if (request.messages.at(-1)?.role === "user") {
@@ -75,13 +74,22 @@ async function benchmark(turns) {
     assert.equal(request.messages.at(-1)?.role, "tool")
     return success({ role: "assistant", content: "Read the requested excerpt." })
   } }
-  const runtime = new AgentRuntime({ sessionId, sessions, model, budget, systemPrompt: "Assist.",
-    maxModelRequests: 2, tools: tools.scope(new Map([[toolName, "resident"]])) })
+  const binding = { model: { providerId: "bench", modelName: "scripted" }, supportsTools: true, budget, adapter }
+  const smith = new Smith({ sessions, currentModel: () => binding })
+  const registered = smith.registry.registerAll([defineTool({
+    name: toolName, description: "Read a section of a source file.", readOnly: true,
+    input: z.strictObject({ section: z.number().int().min(0).max(sectionCount - 1) }),
+    run: async ({ section }) => { executions++; return success(excerpt(section)) }
+  })])
+  assert.ok(registered.ok, registered.msg)
+  const tools = smith.registry.access({ tools: { [toolName]: "resident" } })
+  assert.ok(tools.ok, tools.msg)
+  const runtime = smith.open({ sessionId, systemPrompt: "Assist.", maxSteps: 2, allowAskUser: false, tools: tools.data })
   const timings = []
   for (let run = 0; run < 9; run++) {
     storage.measure = run === 8
     const start = performance.now()
-    const outcome = await runtime.run("Read the next source excerpt.")
+    const outcome = await runtime.send("Read the next source excerpt.")
     const elapsed = performance.now() - start
     assert.equal(outcome.data?.status, "done", outcome.msg)
     if (run >= 3 && run < 8) timings.push(elapsed)
