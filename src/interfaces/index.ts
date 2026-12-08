@@ -16,7 +16,7 @@ export type {
 } from "./orchestration.js"
 export type { NotifyType, Result } from "./result.js"
 export type {
-  AgentApprovals, AgentContext, AgentInputQueue, AgentOperations, Outcome, RuntimeOptions, ModelSource, SessionModels, SmithOptions, SmithSessionOptions
+  AgentApprovals, AgentContext, AgentInputQueue, InputQueue, AgentOperations, Outcome, RuntimeOptions, ModelSource, SessionModels, SmithOptions, SmithSessionOptions
 } from "./runtime.js"
 export type {
   SessionOwnership, Pending, PendingApproval, Session, SessionPending, HistoryPage, SessionInputQueue,

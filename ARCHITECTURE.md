@@ -60,7 +60,7 @@ export function createSmith(
 - **公共门面**（`Smith`、`AgentRuntime`、`SessionStore`、`ToolRegistry` 等）对外返回 `Result`，不把未捕获异常交给宿主。
 - **平台适配器内部**可以 `throw`；进入公共门面时用 `describe` / `failure` / `alertFailure` 收敛。`notifyType: "alert"` 表示阻断或高危失败（如会话并发冲突、模型路由变更），普通业务失败用 `"toast"`。
 - **事件**：宿主应优先订阅 `EventBus.subscribe` 拿到的结构化 `AgentEvent`（含 `callId`、`contextUsage` 等字段）。`AgentStandardEvent` 是面向简单 UI 的薄映射，由总线在 `emit` 时同步生成；新代码不要再发明第三套事件形状。Worker 通道转发 `{ event: AgentEvent, standard: AgentStandardEvent }`。
-- **执行权与任务状态**：`AgentRuntime` 负责会话锁、控制器、取消和队列调度。取得执行权后，直接调用和输入队列消费都向 `TurnExecution` 提交同一种命令。每次命令独享事件来源和已启动任务标识。执行器负责读取检查点、推进状态、调用工具和模型，以及失败后的中断处理；执行器只接收取消信号，锁和控制器由调用方管理。[会话控制器](src/runtime/agent.ts) · [命令契约](src/runtime/types.ts) · [任务执行器](src/runtime/turn.ts)
+- **执行权与任务状态**：`AgentRuntime` 负责会话锁、控制器和取消，`InputQueueRunner` 负责队列消费调度。取得执行权后，直接调用和输入队列消费都向 `TaskExecution` 提交同一种命令。每次命令独享事件来源和已启动任务标识。执行器负责读取检查点、推进状态、调用工具和模型，以及失败后的中断处理；执行器只接收取消信号，锁和控制器由调用方管理。[会话控制器](src/runtime/agent.ts) · [命令契约](src/runtime/types.ts) · [任务执行器](src/runtime/task-execution.ts)
 - **宿主查询**：工具列表和上下文预览从 `session-view.ts` 读取，预览与正式生成共用请求构建和模型选择。实际生成在 `model-round.ts`，工具批次、审批和操作核实分别在 `tool-batch.ts`、`approval.ts` 和 `operations.ts`。
 
 ### 配置、提示词预设和斜杠命令

@@ -14,7 +14,7 @@
 | 模型请求写入，工具需要审批 | 第二条助手消息带有 `write_file` 调用。内核保存预览，等待批准 | 1 轮，2 步 |
 | 你批准，文件写入，模型回复「已保存」 | `approvals.approve(approvalId)` 处理这次写入；最后一条助手消息又计一步 | 1 轮，3 步 |
 
-下一次你独立提出「再写一份摘要」，仍可沿用同一个 `sessionId`，新任务会得到另一个 `taskId`，累计轮数变为 2。[轮步计数](src/session/manager.ts) · [任务开始与恢复](src/runtime/turn.ts)
+下一次你独立提出「再写一份摘要」，仍可沿用同一个 `sessionId`，新任务会得到另一个 `taskId`，累计轮数变为 2。[轮步计数](src/session/manager.ts) · [任务开始与恢复](src/runtime/task-execution.ts)
 
 ## 对象与计数
 
@@ -33,7 +33,7 @@
 | 模型请求轮次 | `Session.rounds`，由 `runModelRound` 更新 | 用来检查**当前任务**的模型请求预算。开始新任务时归零。“这段对话有几轮”看上一行。 |
 | 对话步 | `countConversationProgress(history).steps` | 历史中一条助手消息计一步，包括只提出工具调用的消息。一条消息可以要求调用多个工具。当前没有单独的 `stepId`。 |
 | 计划步骤 | `PlanSnapshot.steps` 中带说明和进度的一项 | 用来跟踪“收集资料、起草、校对”之类的待办，与界面按助手消息统计的步数分别计算。 |
-| 执行动作 | `TurnAction`，由 `TurnExecution` 处理 | 源码里看到 `Turn` 时要看上下文。开始输入、回答问题、处理审批都是执行动作，处理一个动作并不一定新增一轮对话。 |
+| 执行动作 | `TurnAction`，由 `TaskExecution` 处理 | 源码里看到 `Turn` 时要看上下文。开始输入、回答问题、处理审批都是执行动作，处理一个动作并不一定新增一轮对话。 |
 | 执行链路 | `EventOrigin.traceId`、`subTraceId`、`agentId` | 查日志时用：哪次链路、哪条子链路、哪个 Agent 发出了事件。委派给子 Agent 时可以共用父链路的 `traceId`，同时创建独立会话和 `subTraceId`。 |
 
 通常一个独立提问会同时开启一轮对话和一个任务，所以两者看起来很像。一个能区分它们的例子是**重试中断的工具操作**：内核可分配新的 `taskId`，而历史中没有新增独立用户消息，轮数就不增加。[会话定义](src/interfaces/session.ts) · [控制器装配](src/smith.ts) · [执行动作](src/runtime/types.ts) · [操作重试](src/runtime/operations.ts) · [子任务链路](src/orchestration/orchestrator.ts)

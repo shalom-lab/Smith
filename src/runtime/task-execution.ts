@@ -20,7 +20,7 @@ import type { Outcome, RuntimeOptions } from "../interfaces/runtime.js"
 import { toolScopeSchema } from "../interfaces/tools.js"
 
 /** Executes one admitted action under the caller's session lease. Foreground and queued turns use the same engine. */
-export class TurnExecution {
+export class TaskExecution {
   readonly services: RuntimeServices
   private modelWait?: AbortController
   interruptModel(taskId: string) {
