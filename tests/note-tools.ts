@@ -160,7 +160,7 @@ test("reopening with a new registry reissues the preview, then an interrupted wr
           success({ role: "assistant", content: "saved" })
       } }, { budget: { window: 12000, reserve: 200, count: r => JSON.stringify(r).length } }) })
   }
-  const first = (await open().run("save")).data
+  const first = (await open().send("save")).data
   assert.ok(first?.status === "waiting_approval")
   const resumed = open()
   const replacement = (await resumed.approvals.approve(first.pending.approvalId)).data

@@ -58,13 +58,13 @@ test("a follow-up in a reopened chat can locate the article from the previous la
     return smith.open({ sessionId: "article", systemPrompt: "Smith", grants })
   }
   const writer = host()
-  let outcome = value(await writer.run(subject))
+  let outcome = value(await writer.send(subject))
   for (let i = 0; i < 2; i++) {
     assert.ok(outcome.status === "waiting_approval")
     outcome = value(await writer.approvals.approve(outcome.pending.approvalId))
   }
   assert.equal(outcome.status, "done")
-  assert.deepEqual(value(await host().run("就是你刚刚生成的那篇文章")), { status: "done", text: "已读到修订后的正文。" })
+  assert.deepEqual(value(await host().send("就是你刚刚生成的那篇文章")), { status: "done", text: "已读到修订后的正文。" })
   assert.equal(value(await files.readText(path, new AbortController().signal)).text, article)
   const original = value(await sessions.load("article"))!.history
   assert.ok(JSON.stringify(original).includes("篇幅预算测试"))

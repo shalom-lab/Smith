@@ -42,7 +42,7 @@ async function runPhase(mode: string, file: string) {
       const earlier = Array.from({ length: 160 }, (_, index) => ({ role: "user" as const, content: "message " + index }))
       assert.ok((await sessions.save("s", { prompt: "test", history: earlier, expanded: [],
         remaining: [], pending: null, active: false, rounds: 0 })).ok)
-      const first = await runtime.run("ask")
+      const first = await runtime.send("ask")
       assert.ok(first.ok && first.data.status === "waiting_user_reply")
     } else if (mode === "resume") {
       const snapshot = await sessions.load("s")
@@ -54,7 +54,7 @@ async function runPhase(mode: string, file: string) {
       const final = await sessions.load("s")
       assert.ok(final.ok && final.data?.taskId === snapshot.data.taskId && final.data?.active === false)
     } else if (mode.startsWith("crash-")) {
-      await runtime.run("interrupted request")
+      await runtime.send("interrupted request")
       assert.fail("the interrupted adapter unexpectedly returned")
     } else if (mode === "resume-task") {
       const before = (await sessions.load("s")).data

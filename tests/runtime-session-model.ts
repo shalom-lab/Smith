@@ -40,7 +40,7 @@ test("a switch during generation applies after the outstanding tool returns, in 
   } })
   value(smith.registry.register("read", "read", z.object({}), async () => { executions++; return success("tool-output") }))
   const agent = smith.open({ sessionId: id, systemPrompt: "", grants: new Map([["read", "resident"]]) })
-  assert.deepEqual(value(await agent.run("begin")), { status: "done", text: "finished" })
+  assert.deepEqual(value(await agent.send("begin")), { status: "done", text: "finished" })
   assert.deepEqual(requests, ["first", "second"])
   assert.equal(executions, 1)
 })
@@ -54,15 +54,15 @@ test("failure to resolve the selected model does not send history to a fallback"
   const smith = new Smith({ sessions, currentModel: () => other, sessionModels: { directory: chats,
     resolve: () => missing ? failure("Model unavailable", 404) : success(other) } })
   const agent = smith.open({ sessionId: id, systemPrompt: "" })
-  assert.equal((await agent.run("first")).code, 404)
+  assert.equal((await agent.send("first")).code, 404)
   missing = false
-  assert.match((await agent.run("second")).msg, /绑定/)
+  assert.match((await agent.send("second")).msg, /绑定/)
   assert.equal(generated, 0)
   value(await chats.setModel(id, null))
-  assert.equal(value(await agent.run("third")).status, "done")
+  assert.equal(value(await agent.send("third")).status, "done")
   value(await chats.setModel(id, "fixture", "selected"))
   const fixed = smith.open({ sessionId: id, systemPrompt: "", currentModel: () => other })
-  assert.equal(value(await fixed.run("fourth")).status, "done")
+  assert.equal(value(await fixed.send("fourth")).status, "done")
   assert.equal(generated, 2)
 })
 
@@ -88,7 +88,7 @@ test("stopping during credential resolution prevents a late adapter from receivi
     }, signal) } })
   const agent = smith.open({ sessionId: id, systemPrompt: "" })
   held = true
-  const running = agent.run("private")
+  const running = agent.send("private")
   try {
     await waiting
     value(await agent.stop())

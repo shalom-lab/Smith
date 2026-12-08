@@ -34,7 +34,7 @@ test("session and project managers use injected stores; archiving a project pres
   value(await workspaces.add({ id: "drafts", name: "草稿", binding: "drafts" }))
   const projects = new ProjectManager(new StoredProjects(storage))
   const project = value(await projects.create("书", { workspaceId: "drafts", label: "书稿" }))
-  const directory = new StoredSessionDirectory(storage, sessions.ownership)
+  const directory = new StoredSessionDirectory(storage, sessions.lock)
   const chats = new SessionManager(directory, sessions, undefined, [], undefined, projects)
   const chat = value(await chats.create({ projectId: project.id }))
   value(await projects.archive(project.id))

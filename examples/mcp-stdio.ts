@@ -16,8 +16,10 @@ const smith = new Smith({ currentModel: () => ({
     return success({ role: "assistant", content: last?.role === "user" ? last.content : "" })
   } }
 }) })
-const api = createMcpSessionTools({ capabilities: ["run"],
-  open: abortSignal => smith.open({ sessionId: "mcp-demo", systemPrompt: "Echo the user's text.", allowAskUser: false, abortSignal }) })
+const api = createMcpSessionTools({ capabilities: ["send"], open: abortSignal => {
+  const runtime = smith.open({ sessionId: "mcp-demo", systemPrompt: "Echo the user's text.", allowAskUser: false, abortSignal })
+  return { send: text => runtime.send(text), answer: (callId, answers) => runtime.command({ kind: "answer", callId, answers }) }
+} })
 const exposed = new Set(api.listTools().tools.map(tool => tool.name))
 const idType = z.union([z.string(), z.number().int()])
 type Id = z.infer<typeof idType>

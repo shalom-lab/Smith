@@ -43,7 +43,7 @@ test("local draft previews use the projected request and freshly granted tools w
   assert.deepEqual(observed, [])
   assert.equal(value(await sessions.load("new")), null)
   assert.deepEqual([modelCalls, toolCalls, summaries], [0, 0, 0])
-  value(await agent.run("草稿🙂"))
+  value(await agent.send("草稿🙂"))
   assert.deepEqual(value(await agent.context.getUsage())?.usage, preview)
   assert.equal(modelCalls, 1)
 })
@@ -68,7 +68,7 @@ test("previewing a paged conversation reads the needed pages and leaves the pers
   assert.ok(sessions.prepends > 0)
   assert.deepEqual(value(await sessions.load("paged")), original)
   assert.equal(value(await agent.context.getUsage()), null)
-  value(await agent.run("next"))
+  value(await agent.send("next"))
   assert.deepEqual(value(await agent.context.getUsage())?.usage, projected)
 })
 

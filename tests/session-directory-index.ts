@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { IDBFactory } from "fake-indexeddb"
-import { SessionManager, EventBus, IndexedDBStorage, MemoryOwnership, MemoryStorage, PromptManager, StoredSessions,
+import { SessionManager, EventBus, IndexedDBStorage, MemoryLock, MemoryStorage, PromptManager, StoredSessions,
   type AgentEvent, type IStorage, type Result } from "../src/index.js"
 
 function value<T>(r: Result<T>): T { assert.ok(r.ok, r.msg); return r.data }
@@ -40,7 +40,7 @@ test("the sidebar loads only metadata, isolates broken snapshots, and recovers a
     }
   }
   const store = new CountReads()
-  const sessions = new StoredSessions(store, undefined, new MemoryOwnership())
+  const sessions = new StoredSessions(store, undefined, new MemoryLock())
   const chats = new SessionManager(store, sessions)
   const rows = []
   for (let i = 0; i < 40; i++) rows.push(value(await chats.create({ title: String(i) })))
@@ -64,19 +64,19 @@ test("the sidebar loads only metadata, isolates broken snapshots, and recovers a
   assert.ok(listed.every(row => !row.unreadable))
 })
 
-test("existing IndexedDB directories backfill activity once and remove the index together with the head", async () => {
+test("IndexedDB directories list activity from the index and remove it together with the head", async () => {
   const factory = new IDBFactory()
   const db = value(await IndexedDBStorage.open({ factory, name: "directory" }))
   const rows = [{ id: "old", title: "Old", workspaces: [], createdAt: 1, updatedAt: 2 },
     { id: "bad", title: "Unreadable", workspaces: [], createdAt: 1, updatedAt: 1 }]
   try {
     value(await db.set("smith:session-directory", rows))
-    value(await db.set("smith:session:old", {
-      history: [], expanded: [], active: false, rounds: 0, pending: null, prompt: "", remaining: [], updatedAt: 12
-    }))
+    const writer = new StoredSessions(db, undefined, new MemoryLock())
+    value(await writer.replace("old", { conversation: { prompt: "", messages: [], offset: 0 }, task: null, unverified: [], approvalRules: [] }))
+    const updatedAt = value(await writer.read("old"))?.snapshot.updatedAt
     value(await db.set("smith:session:bad", { historyFormat: -1 }))
-    const open = () => new SessionManager(db, new StoredSessions(db, undefined, new MemoryOwnership()))
-    assert.deepEqual(value(await open().list()), [{ ...rows[0], updatedAt: 12, workspaces: [] },
+    const open = () => new SessionManager(db, new StoredSessions(db, undefined, new MemoryLock()))
+    assert.deepEqual(value(await open().list()), [{ ...rows[0], updatedAt, workspaces: [] },
       { ...rows[1], unreadable: true, workspaces: [] }])
     const index = value(await db.keys("smith:session-activity:"))
     assert.equal(index.length, 1)
@@ -87,7 +87,7 @@ test("existing IndexedDB directories backfill activity once and remove the index
 })
 
 test("appending and changing the prompt preserve sealed pages and existing message IDs", async () => {
-  const store = new CountPageReads(), sessions = new StoredSessions(store, undefined, new MemoryOwnership())
+  const store = new CountPageReads(), sessions = new StoredSessions(store, undefined, new MemoryLock())
   const prompts = new PromptManager(store)
   const chats = new SessionManager(store, sessions, prompts)
   const { id } = value(await chats.create())
@@ -103,7 +103,7 @@ test("appending and changing the prompt preserve sealed pages and existing messa
   const currentPages = value(await store.keys(prefix))
   assert.equal(currentPages.length, pages.length + 1)
   assert.ok(pages.every(key => currentPages.includes(key)))
-  assert.equal(value(await sessions.loadRecent(id))?.prompt, "Review this.")
+  assert.equal(value(await sessions.read(id))?.snapshot.conversation.prompt, "Review this.")
   const all = value(await chats.getHistory(id))
   assert.deepEqual(all.slice(0, -1), initial)
   assert.equal(all.length, 97)
@@ -111,7 +111,7 @@ test("appending and changing the prompt preserve sealed pages and existing messa
 
 test("clearing or deleting a paged chat needs only a healthy idle checkpoint, even when an older page is unreadable", async () => {
   const store = new CountPageReads()
-  const sessions = new StoredSessions(store, undefined, new MemoryOwnership())
+  const sessions = new StoredSessions(store, undefined, new MemoryLock())
   const chats = new SessionManager(store, sessions)
   for (const action of ["clear", "delete"]) {
     const { id } = value(await chats.create({ title: "研究记录", providerId: "p", modelName: "m", systemPrompt: "记录出处" }))
@@ -132,11 +132,11 @@ test("clearing or deleting a paged chat needs only a healthy idle checkpoint, ev
       assert.equal(entry.title, "研究记录")
       assert.deepEqual(value(await chats.getModel(id)), { providerId: "p", modelName: "m" })
       assert.deepEqual(value(await chats.getHistory(id)), [])
-      assert.equal(value(await sessions.load(id))?.prompt, "记录出处")
+      assert.equal(value(await sessions.read(id))?.snapshot.conversation.prompt, "记录出处")
       value(await chats.delete(id))
     } else {
       value(await chats.delete(id))
-      assert.equal(value(await sessions.load(id)), null)
+      assert.equal(value(await sessions.read(id)), null)
     }
     assert.equal(store.pageReads, 0)
     assert.deepEqual(value(await store.keys(prefix)), [])
@@ -149,7 +149,7 @@ test("a throwing persistence observer cannot change a committed Result; lifecycl
   const events = new EventBus()
   const observed: AgentEvent[] = []
   events.subscribe(e => observed.push(e))
-  const sessions = new StoredSessions(store, { emit() { throw Error("unavailable observer") } }, new MemoryOwnership())
+  const sessions = new StoredSessions(store, { emit() { throw Error("unavailable observer") } }, new MemoryLock())
   const chats = new SessionManager(store, sessions, undefined, [], events)
   const { id } = value(await chats.create())
   value(await chats.rename(id, "new name"))

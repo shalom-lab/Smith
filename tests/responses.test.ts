@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { z } from "zod"
 import {
+  defineTool,
   createOpenAIAdapter, createSummarizingContextBuilder, buildContext, SessionManager, MemoryStorage, MemorySessions, OpenAICompatibleAdapter,
   OpenAIResponsesAdapter, resolveOpenAIProtocol, Smith, success, type Message, type ModelBinding
 } from "../src/index.js"
@@ -39,13 +40,16 @@ test("a real Smith turn replays encrypted reasoning and tool outputs with no ser
   const sessions = new MemorySessions()
   const smith = new Smith({ sessions, currentModel: () => binding(adapter) })
   let executions = 0
-  const tool = smith.registry.register("echo", "Echo text", z.object({ text: z.string().optional() }), async ({ text }) => {
-    executions++
-    return success(text)
-  })
+  const tool = smith.registry.register(defineTool({ name: "echo", description: "Echo text", readOnly: true,
+    input: z.object({ text: z.string().optional() }), async run({ text }) {
+      executions++
+      return success(text)
+    } }))
   assert.ok(tool.ok)
-  const open = () => smith.open({ sessionId: "chat", systemPrompt: "Use tools.", grants: new Map([["echo", "resident"]]) })
-  const result = await open().run("begin")
+  const access = smith.registry.access({ tools: { echo: "resident" } })
+  assert.ok(access.ok)
+  const open = () => smith.open({ sessionId: "chat", systemPrompt: "Use tools.", tools: access.data })
+  const result = await open().send("begin")
   assert.ok(result.ok, result.msg)
   assert.deepEqual(result.data, { status: "done", text: "finished" })
   assert.equal(executions, 1)
@@ -62,7 +66,7 @@ test("a real Smith turn replays encrypted reasoning and tool outputs with no ser
   const transcript = await new SessionManager(new MemoryStorage(), sessions).getHistory("chat")
   assert.ok(transcript.ok, transcript.msg)
   assert.ok(!JSON.stringify(transcript.data).includes(encrypted))
-  const resumed = await open().run("continue")
+  const resumed = await open().send("continue")
   assert.ok(resumed.ok, resumed.msg)
   assert.ok(requests[2].input.some((item: any) => item.role === "user" && item.content === "begin"))
 })

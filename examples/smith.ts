@@ -116,7 +116,7 @@ async function answerQuestions(ask: Ask, read: ReadLine): Promise<Answer[]> {
 }
 
 async function runTurn(runtime: AgentRuntime, text: string, read: ReadLine): Promise<Result<string>> {
-  let result = await runtime.run(text)
+  let result = await runtime.send(text)
   while (result.ok) {
     const outcome = result.data
     if (outcome.status === "done") return success(outcome.text)

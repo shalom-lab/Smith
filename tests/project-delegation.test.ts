@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { MemoryStorage, Orchestrator, ProjectManager, Smith, StorageWorkspaceFiles, registerProjectFileTools, success,
-  type AgentRole, type Grant, type LLMAdapter, type ModelBinding, type Reply, type Result } from "../src/index.js"
+import { MemoryStorage, Orchestrator, ProjectManager, Smith, StorageWorkspaceFiles, projectFileTools, success,
+  type AgentRole, type JsonValue, type LLMAdapter, type ModelBinding, type Reply, type Result, type ToolGrantRules } from "../src/index.js"
 
 function value<T>(result: Result<T>): T {
   assert.ok(result.ok, result.msg)
@@ -11,7 +11,7 @@ function model(generate: LLMAdapter["generate"]): ModelBinding {
   return { adapter: { generate }, supportsTools: true, model: { providerId: "test", modelName: "test" },
     budget: { window: 8000, reserve: 100, count: () => 2 } }
 }
-const call = (name: string, args: object): Result<Reply> => success({
+const call = (name: string, args: JsonValue): Result<Reply> => success({
   role: "assistant", content: "", calls: [{ id: "call", name, args }]
 })
 
@@ -25,17 +25,17 @@ test("delegated responders and their nested workers share the granting task's pr
     }
     return success({ role: "assistant", content: "done" })
   })
-  const grants = new Map<string, Grant>([["list_mounts", "resident"]])
+  const grants: ToolGrantRules = { tools: { list_mounts: "resident" } }
   const smith = new Smith({ currentModel: () => root })
   const files = new StorageWorkspaceFiles(store, "test")
-  value(registerProjectFileTools(smith.registry, projects, project.id, () => files))
+  value(smith.registry.registerAll(projectFileTools(projects, project.id, () => files)))
   let observed: unknown
   const roles = new Map<string, AgentRole>([
-    ["reviewer", { grants, delegates: ["reader"], maxModelRequests: 2, systemPrompt: "review",
+    ["reviewer", { grants, delegates: ["reader"], maxSteps: 2, systemPrompt: "review",
       currentModel: () => model(async ({ messages }) => messages.at(-1)?.role === "user"
         ? call("spawn_agent", { role: "reader", task: "list" })
         : success({ role: "assistant", content: JSON.stringify([{ questionId: "q", text: "read" }]) })) }],
-    ["reader", { grants, maxModelRequests: 2, systemPrompt: "read",
+    ["reader", { grants, maxSteps: 2, systemPrompt: "read",
       currentModel: () => model(async ({ messages }) => {
         const last = messages.at(-1)
         if (last?.role !== "tool") return call("list_mounts", {})
@@ -44,9 +44,9 @@ test("delegated responders and their nested workers share the granting task's pr
       }) }]
   ])
   const pool = new Orchestrator(smith, { roles, concurrency: 2, maxDepth: 2 })
-  const parent = smith.open({ sessionId: "parent", systemPrompt: "", grants,
-    captureToolScope: () => projects.snapshot(project.id), delegation: pool.delegation(grants, ["reviewer"]) })
-  assert.equal(value(await parent.run("ask")).status, "done")
+  const parent = smith.open({ sessionId: "parent", systemPrompt: "", tools: value(smith.registry.access(grants)),
+    captureToolScope: () => projects.snapshot(project.id), delegation: pool.delegation(["reviewer"]) })
+  assert.equal(value(await parent.send("ask")).status, "done")
   assert.ok(observed)
   assert.match(JSON.stringify(observed), /original/)
   assert.doesNotMatch(JSON.stringify(observed), /late/)

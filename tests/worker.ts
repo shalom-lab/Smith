@@ -15,7 +15,7 @@ if (!isMainThread) {
       const last = messages.at(-1)
       if (last?.role === "user" && last.content === "privacy") {
         const sibling = smith.open({ sessionId: "foreign", systemPrompt: "独立会话" })
-        const reply = await sibling.run("other")
+        const reply = await sibling.send("other")
         if (!reply.ok) return reply
       }
       if (last?.role === "user" && last.content === "wait") {

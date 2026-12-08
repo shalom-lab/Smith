@@ -1,5 +1,5 @@
 import {
-  AgentRuntime, EventBus, MemorySessions, ToolRegistry, success,
+  AgentRuntime, EventBus, MemorySessions, ToolRegistry, failure, success, type DispatchResult, type TaskScope,
   type AgentEvent, type JsonValue, type LLMAdapter, type ModelRequest, type Reply, type Result, type RuntimeOptions,
   type SessionStore, type ToolDefinition, type ToolGrantRules
 } from "../../src/index.js"
@@ -82,3 +82,22 @@ export function gate() {
 }
 
 export const tick = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms))
+
+/** 不经过运行时直接调用工具。可审批的工具默认自动批准；approve 为 false 时返回原始分发结果。 */
+export function toolbox(defs: readonly ToolDefinition[], rules?: ToolGrantRules, registry = new ToolRegistry()) {
+  must(registry.registerAll(defs))
+  const access = must(registry.access(rules ?? { tools: Object.fromEntries(defs.map(def => [def.name, "resident"])) }))
+  const dispatcher = must(registry.dispatcher(access))
+  const dispatch = (name: string, args: unknown, options: { task?: Partial<TaskScope>; operationId?: string; signal?: AbortSignal; approvedToken?: string } = {}) =>
+    dispatcher.dispatch({ id: "call", name, args: args as JsonValue }, {
+      signal: options.signal ?? new AbortController().signal, operationId: options.operationId ?? crypto.randomUUID(),
+      task: { sessionId: "s1", taskId: "t1", ...options.task }, expanded: [], approvalRules: [], progress() {}, expand() {},
+      ...(options.approvedToken !== undefined && { approvedToken: options.approvedToken })
+    })
+  async function call(name: string, args: unknown, options: Parameters<typeof dispatch>[2] = {}): Promise<Result<unknown>> {
+    let result: DispatchResult = await dispatch(name, args, options)
+    if (result.kind === "approval") result = await dispatch(name, args, { ...options, approvedToken: result.preview.token })
+    return result.kind === "done" ? result.result : failure("工具挂起：" + result.kind)
+  }
+  return { registry, dispatcher, access, dispatch, call }
+}

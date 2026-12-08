@@ -32,7 +32,7 @@ test("report_status publishes one progress event scoped by the runtime", async (
   smith.events.subscribeStandard(event => { if (event.phase === "tool_progress") events.push(event) })
   const agent = smith.open({ sessionId: "current", systemPrompt: "Smith", agentId: "agent", traceId: "trace",
     grants: new Map([["report_status", "resident"]]) })
-  assert.equal((await agent.run("执行")).data?.status, "done")
+  assert.equal((await agent.send("执行")).data?.status, "done")
   assert.deepEqual(events.map(({ sessionId, callId, traceId, agentId, content }) => ({ sessionId, callId, traceId, agentId, content })),
     [{ sessionId: "current", callId: "status-1", traceId: "trace", agentId: "agent", content: "正在检查记录" }])
 

@@ -41,7 +41,7 @@ test("context usage tracks the request in flight and persists the last attempt a
     if (event.phase === "context_ready") emitted = event.contextUsage
   })
   const before = sessions.writes
-  const turn = open().run("HIDDEN_INPUT")
+  const turn = open().send("HIDDEN_INPUT")
   await started
   try {
     assert.ok(request)
@@ -88,10 +88,10 @@ test("adapter errors checkpoint usage and failed metering does not break custom 
   const agent = smith.open({ sessionId: "a", systemPrompt: "", buildContext(_prompt, history, tools) {
     return success({ model: { providerId: "test", modelName: "custom" }, messages: history, tools })
   } })
-  assert.equal((await agent.run("first")).ok, false)
+  assert.equal((await agent.send("first")).ok, false)
   assert.ok(value(await getSessionContextUsage(new StoredSessions(storage, undefined, owner), "a")))
   meterFails = true
-  assert.deepEqual(value(await agent.run("second")), { status: "done", text: "normal reply" })
+  assert.deepEqual(value(await agent.send("second")), { status: "done", text: "normal reply" })
   assert.equal(value(await agent.context.getUsage()), null)
   assert.equal(events.length, 2)
   const latest = events.at(-1)!
@@ -105,13 +105,13 @@ test("cancelling a prepared request from its event does not replace the last dis
     adapter: { async generate() { requests++; return success({ role: "assistant", content: "ok" }) } } }
   const smith = new Smith({ sessions, events, currentModel: () => model })
   const options = { sessionId: "cancel", systemPrompt: "" }
-  value(await smith.open(options).run("first"))
+  value(await smith.open(options).send("first"))
   const prior = value(await getSessionContextUsage(sessions, "cancel"))
   for (const phase of ["context_ready", "model_start"] as const) {
     const controller = new AbortController()
     const detach = events.subscribe(event => { if (event.type === phase) controller.abort() })
     try {
-      const result = await smith.open({ ...options, abortSignal: controller.signal }).run("never dispatched " + phase)
+      const result = await smith.open({ ...options, abortSignal: controller.signal }).send("never dispatched " + phase)
       assert.equal(result.ok, false)
       assert.equal(requests, 1)
       assert.deepEqual(value(await getSessionContextUsage(sessions, "cancel")), prior)

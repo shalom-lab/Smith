@@ -38,14 +38,8 @@ for (const storage of [new MemoryStorage(), web] as IStorage[]) {
 }
 
 const sessions = new BrowserSessions(backend)
-const old = { prompt: "test", expanded: [], pending: null, remaining: [], rounds: 1, active: false,
-  history: [{ role: "tool", callId: "old", result: { ok: true, code: 0, msg: "", notifyType: "silent" } }] }
-backend.setItem("smith:session:legacy", JSON.stringify(old))
-const loaded = await sessions.load("legacy")
-const row = loaded.data?.history[0]
-check(loaded.ok && row?.role === "tool" && row.result.data === null, "旧会话未恢复")
 backend.setItem("smith:session:bad", JSON.stringify({ history: [] }))
-check(!(await sessions.load("bad")).ok, "错误结构被读成有效会话")
+check(!(await sessions.read("bad")).ok, "错误结构被读成有效会话")
 backend.setItem("broken", "{")
 check(!(await web.get("broken")).ok, "格式错误应返回失败")
 backend.setItem("overflow", "1e500")

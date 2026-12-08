@@ -101,7 +101,7 @@ async function toolData(id: string) {
   check(!JSON.stringify(state.data.history).includes("仅子会话持有的读取结果"), "原始子会话数据泄露到根会话")
   return calls[0].result.data
 }
-check((await open("root-one").run("单项")).ok && reads === 1 && forbiddenWrites === 0, "单项委派失败")
+check((await open("root-one").send("单项")).ok && reads === 1 && forbiddenWrites === 0, "单项委派失败")
 const first = await toolData("root-one") as AgentReport
 check(first.text === "评审完成" && first.sessionId !== "root-one", "根工具结果缺少子任务信息")
 const childHistory = await smith.sessions.load(first.sessionId)
@@ -109,19 +109,19 @@ check(childHistory.ok && childHistory.data?.origin?.traceId === "root-trace" && 
   "子会话未继承主 trace 或未独立生成 subTraceId")
 check(events.some(e => e.phase === "done" && e.sessionId === first.sessionId && e.agentId === "reviewer" &&
   e.subTraceId === first.subTraceId && e.traceId === "root-trace"), "子事件没有链路关联")
-check((await open("root-batch").run("批量")).ok, "批量委派失败")
+check((await open("root-batch").send("批量")).ok, "批量委派失败")
 const batch = await toolData("root-batch") as { ok: boolean; data: AgentReport }[]
 check(peak === 2 && batch.every(r => r.ok) && batch.map(r => r.data.text).join() === "完成A,完成B,完成C,完成D" &&
   new Set(batch.map(r => r.data.sessionId)).size === 4 && new Set(batch.map(r => r.data.subTraceId)).size === 4,
   "批量结果错序、会话混用或并发上限失效")
-const answered = await open("root-ask").run("问角色")
+const answered = await open("root-ask").send("问角色")
 check(answered.ok && answered.data.status === "done" && JSON.stringify(await toolData("root-ask")).includes("成立"), "角色回答未回填")
 const transcript = await orchestrator.discuss("主题", ["甲", "乙"], grants, new AbortController().signal, "discussion-trace")
 check(transcript.ok && speakers.join() === "甲,乙" && transcript.data.map(r => r.text).join() === "首位意见,复核意见",
   "讨论发言未依次记录")
 
 const cancelRoot = open("root-cancel")
-const pending = cancelRoot.run("取消")
+const pending = cancelRoot.send("取消")
 await slowStarted
 await cancelRoot.stop()
 check(!(await pending).ok && slowCalls < 3, "取消时仍运行全部排队任务")
@@ -171,7 +171,7 @@ const custom: Delegation = {
 }
 async function customToolReply(prompt: string, delegation: Delegation = custom) {
   const sessionId = crypto.randomUUID()
-  const result = await smith.open({ sessionId, systemPrompt: "根", delegation }).run(prompt)
+  const result = await smith.open({ sessionId, systemPrompt: "根", delegation }).send(prompt)
   check(result.ok && result.data.status === "done", "宿主返回格式错误导致模型循环中断")
   const state = await smith.sessions.load(sessionId)
   const message = state.data?.history.find(row => row.role === "tool")

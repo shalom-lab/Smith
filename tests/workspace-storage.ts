@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { IDBFactory } from "fake-indexeddb"
 import { failure, type Result } from "../src/kernel/result.js"
-import { MemoryOwnership } from "../src/kernel/session/ownership.js"
+import { MemoryLock } from "../src/kernel/session/lock.js"
 import { IndexedDBStorage } from "../src/adapters/browser/indexeddb.js"
 import { MemoryStorage, type JsonValue } from "../src/kernel/storage/storage.js"
 import { StorageWorkspaceFiles } from "../src/adapters/browser/storage-workspace.js"
@@ -49,12 +49,12 @@ test("listing uses the complete workspace identity and only reads keys", async (
   storage.get = async () => { throw new Error("unexpected file read") }
   assert.deepEqual(value(await files.listPaths(signal)), ["a/note.md", "z.md"])
   assert.equal((await files.listPaths(AbortSignal.abort())).code, 499)
-  const legacy = new StorageWorkspaceFiles({ get: storage.get, set: storage.set, remove: storage.remove }, "legacy")
+  const legacy = new StorageWorkspaceFiles({ get: storage.get, set: storage.set, remove: storage.remove, applyBatch: storage.applyBatch.bind(storage) }, "legacy")
   assert.equal((await legacy.listPaths(signal)).code, 501)
 })
 
 test("virtual file changes persist across independent IndexedDB connections", async () => {
-  const factory = new IDBFactory(), owner = new MemoryOwnership()
+  const factory = new IDBFactory(), owner = new MemoryLock()
   const open = async () => value(await IndexedDBStorage.open({ name: "workspace-files", factory }))
   const first = await open(), second = await open()
   try {

@@ -207,7 +207,7 @@ test("a task snapshots roots before generation and cannot regain write permissio
     return success({ role: "assistant", content: "", calls: [{ id: "write", name: "write_file",
       args: { path: "same.md", mountId: writable.id, text: "pending" } }] })
   })
-  const pending = value(await first.run("预览写入"))
+  const pending = value(await first.send("预览写入"))
   assert.ok(pending.status === "waiting_approval")
   value(await projects.updateMount(p.id, writable.id, { mode: "read-only" }))
   value(await projects.updateMount(p.id, writable.id, { mode: "read-write" }))
@@ -217,6 +217,6 @@ test("a task snapshots roots before generation and cannot regain write permissio
   assert.equal((await extra.readText("same.md", signal)).code, 404)
   const receipt = value(await sessions.load(chat.id))!.history.find(m => m.role === "tool" && m.callId === "write")
   assert.ok(receipt?.role === "tool" && receipt.result.code === 403)
-  value(await reopened.run("下一任务"))
+  value(await reopened.send("下一任务"))
   assert.equal(snapshots, 2)
 })
