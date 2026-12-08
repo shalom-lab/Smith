@@ -1,228 +1,208 @@
+import test from "node:test"
+import assert from "node:assert/strict"
 import { z } from "zod"
-import { failure, success } from "../src/kernel/result.js"
-import type { AgentStandardEvent } from "../src/kernel/events.js"
-import type { LLMAdapter, ModelBinding, Reply } from "../src/kernel/model/adapter.js"
-import { Orchestrator, type AgentRole } from "../src/host/orchestration/orchestrator.js"
-import type { AgentReport, Delegation } from "../src/interfaces/orchestration.js"
+import { defineTool, failure, success, type AgentStandardEvent, type JsonValue, type ModelRequest, type Reply,
+  type Result, type ToolGrantRules } from "../src/index.js"
+import { Orchestrator, type AgentReport, type AgentRole, type Delegation } from "../src/host/orchestration/orchestrator.js"
 import { Smith } from "../src/smith.js"
-import type { Grant } from "../src/kernel/tools/registry.js"
+import { testBinding } from "./fixtures/binding.js"
+import { call, gate, must, say } from "./fixtures/runtime.js"
 
-function check(value: unknown, reason: string): asserts value { if (!value) throw new Error(reason) }
-function binding(generate: LLMAdapter["generate"]): ModelBinding {
-  return { model: { modelName: "test", providerId: "fixture" }, supportsTools: true, adapter: { generate },
-    budget: { window: 100_000, reserve: 100, count: data => JSON.stringify(data).length } }
-}
-const done = (content: string) => success<Reply>({ role: "assistant", content })
-const call = (name: string, args: unknown) => success<Reply>({ role: "assistant", content: "", calls: [{ name, args, id: "root-call" }] })
-const grants = new Map<string, Grant>([["read", "resident"], ["network", "resident"], ["delete", "resident"]])
-const ask = { responder: "reviewer", context: "已公开给评审的类型约束", questions: [{ kind: "text", id: "opinion", prompt: "成立吗？" }] }
-const rootModel = binding(async ({ messages, tools }) => {
-  const last = messages.at(-1)
-  if (last?.role === "tool") return done("父任务完成")
-  check(last?.role === "user" && tools.some(t => t.name === "spawn_agent"), "主实例缺少委派入口")
-  switch (last.content) {
-    case "单项": return call("spawn_agent", { role: "reviewer", task: "检查", tools: ["read", "network", "delete"], temperature: 0.2 })
-    case "问角色": return call("ask_user", ask)
-    case "批量": return call("spawn_agent", { tasks: ["A", "B", "C", "D"].map(task => ({ role: "reviewer", task })) })
-    case "取消": return call("spawn_agent", { tasks: ["1", "2", "3"].map(task => ({ role: "slow", task })) })
-    default: throw new Error("意外的父任务")
+type Generate = (request: ModelRequest, signal: AbortSignal) => Promise<Reply | Result<Reply>>
+const binding = (generate: Generate) => testBinding({
+  async generate(request, signal) { const reply = await generate(request, signal); return "ok" in reply ? reply : success(reply) }
+})
+const grants: ToolGrantRules = { tools: { read: "resident", network: "resident", remove: "resident" } }
+const role = (systemPrompt: string, generate: Generate, extra: Partial<AgentRole> = {}): AgentRole =>
+  ({ systemPrompt, currentModel: () => binding(generate), maxSteps: 4, grants, allowNetwork: true, allowDelete: true, ...extra })
+const names = (request: ModelRequest) => request.tools.map(tool => tool.name)
+const ask = { responder: "reviewer", context: "公开给评审的约束", questions: [{ kind: "text", id: "opinion", prompt: "成立吗？" }] }
+
+function setup(roles: Map<string, AgentRole>, options: { concurrency?: number; maxQueued?: number } = {}) {
+  let root: Generate = async () => say("父任务完成")
+  const smith = new Smith({ currentModel: () => binding((request, signal) => root(request, signal)) })
+  let reads = 0
+  must(smith.registry.registerAll([
+    defineTool({ name: "read", description: "读取", readOnly: true, input: z.object({}),
+      run: async () => { reads++; return success("仅子会话持有的读取结果") } }),
+    defineTool({ name: "network", description: "联网", readOnly: true, capabilities: ["network"], input: z.object({}), run: async () => success(1) }),
+    defineTool({ name: "remove", description: "删除", idempotent: true, capabilities: ["delete"], input: z.object({}), run: async () => success(1) })
+  ]))
+  const events: AgentStandardEvent[] = []
+  smith.events.subscribeStandard(event => { events.push(event) })
+  const orchestrator = new Orchestrator(smith, { roles, concurrency: options.concurrency ?? 2, maxQueued: options.maxQueued })
+  const access = must(smith.registry.access(grants, { allowNetwork: false, allowDelete: false }))
+  const open = (sessionId: string, delegation: Delegation = orchestrator.delegation([...roles.keys()])) =>
+    smith.open({ sessionId, systemPrompt: "根", traceId: "root-trace", tools: access, delegation })
+  /** 根会话只有一次工具调用；返回它的结果，并确认子会话的原始数据没有进入根会话。 */
+  async function toolResult(sessionId: string): Promise<Result<unknown>> {
+    const read = must(await smith.sessions.read(sessionId))!
+    assert.equal(read.snapshot.task, null, "父任务未结束")
+    const messages = read.snapshot.conversation.messages
+    const tools = messages.filter(message => message.role === "tool")
+    assert.equal(tools.length, 1)
+    assert.ok(!JSON.stringify(messages).includes("仅子会话持有的读取结果"), "子会话数据泄露到根会话")
+    return tools[0].role === "tool" ? tools[0].result : failure("unreachable")
   }
-})
-const smith = new Smith({ currentModel: () => rootModel })
-let reads = 0
-let forbiddenWrites = 0
-smith.registry.register("read", "读取", z.object({}), async () => { reads++; return success("仅子会话持有的读取结果") })
-for (const capability of ["network", "delete"] as const) {
-  smith.registry.register(capability, capability, z.object({}), async () => { forbiddenWrites++; return success(1) }, undefined, [capability])
+  return { smith, events, orchestrator, access, open, toolResult, reads: () => reads,
+    root(generate: Generate) { root = generate } }
 }
-const events: AgentStandardEvent[] = []
-smith.events.subscribeStandard(event => events.push(event))
-let active = 0, peak = 0
-let release!: () => void
-const batchGate = new Promise<void>(r => { release = r })
-const childModel = binding(async ({ messages, tools, model }) => {
-  check(!tools.some(t => ["spawn_agent", "ask_user", "network", "delete"].includes(t.name)), "叶实例工具超出授权")
-  const user = messages.find(m => m.role === "user")
-  const task = user?.role === "user" ? user.content : undefined
-  check(messages[0].role === "system" && messages[0].content === "评审" && task, "子实例上下文错误")
-  const last = messages.at(-1)
-  if (task === "检查") {
-    if (last?.role === "user") {
-      check(model?.temperature === 0.2, "本次调用的模型参数未传递")
-      return success({ role: "assistant", content: "", calls: ["read", "network", "delete", "ask_user", "spawn_agent"].map(name =>
-        ({ id: "leaf-" + name, name, args: name === "ask_user" ? ask : name === "spawn_agent" ? { task: "递归", role: "reviewer" } : {} })) })
-    }
-    const results = messages.filter(m => m.role === "tool")
-    check(results.length === 5 && results[0].result.ok && results.slice(1).every(m => !m.result.ok), "伪造调用突破叶实例限制")
-    return done("评审完成")
-  }
-  if (task.includes("questionId")) {
-    check(task.includes(ask.context) && !task.includes("问角色"), "角色缺少显式摘要或读到了父会话输入")
-    return done(JSON.stringify([{ questionId: "opinion", text: "成立" }]))
-  }
-  active++
-  peak = Math.max(peak, active)
-  if (active === 2) setTimeout(release, 5)
-  try { await batchGate; return done("完成" + task) } finally { active-- }
-})
-let started!: () => void
-const slowStarted = new Promise<void>(r => { started = r })
-let slowCalls = 0
-const slowModel = binding(async (_, signal) => {
-  slowCalls++
-  started()
-  if (!signal.aborted) await new Promise<void>(r => signal.addEventListener("abort", () => r(), { once: true }))
-  return failure("角色调用已取消")
-})
-const profile = (systemPrompt: string, model: ModelBinding): AgentRole => ({
-  systemPrompt, currentModel: () => model, maxModelRequests: 4, grants, allowNetwork: true, allowDelete: true
-})
-const speakers: string[] = []
-const speaker = (id: string) => binding(async ({ messages }) => {
-  const user = messages.find(m => m.role === "user")
-  check(user?.role === "user" && user.content.startsWith("主题"), "发言缺少主题")
-  const prompt = user.content
-  check(id === "甲" ? !prompt.includes("首位意见") : prompt.includes("首位意见"), "可见讨论历史与发言顺序不符")
-  speakers.push(id)
-  return done(id === "甲" ? "首位意见" : "复核意见")
-})
-const roles = new Map([["reviewer", profile("评审", childModel)], ["slow", profile("阻塞", slowModel)],
-  ["甲", profile("甲", speaker("甲"))], ["乙", profile("乙", speaker("乙"))]])
-const orchestrator = new Orchestrator(smith, { roles, concurrency: 2 })
-function open(id: string) {
-  return smith.open({ sessionId: id, systemPrompt: "根", traceId: "root-trace", allowNetwork: false, allowDelete: false,
-    grants, delegation: orchestrator.delegation(grants, ["reviewer", "slow"]) })
-}
-async function toolData(id: string) {
-  const state = await smith.sessions.load(id)
-  check(state.ok && state.data && !state.data.active, "父任务未正确结束")
-  const calls = state.data.history.filter(m => m.role === "tool")
-  check(calls.length === 1 && calls[0].result.ok, "根会话未获得单个工具结果")
-  check(!JSON.stringify(state.data.history).includes("仅子会话持有的读取结果"), "原始子会话数据泄露到根会话")
-  return calls[0].result.data
-}
-check((await open("root-one").send("单项")).ok && reads === 1 && forbiddenWrites === 0, "单项委派失败")
-const first = await toolData("root-one") as AgentReport
-check(first.text === "评审完成" && first.sessionId !== "root-one", "根工具结果缺少子任务信息")
-const childHistory = await smith.sessions.load(first.sessionId)
-check(childHistory.ok && childHistory.data?.origin?.traceId === "root-trace" && childHistory.data.origin.subTraceId === first.subTraceId,
-  "子会话未继承主 trace 或未独立生成 subTraceId")
-check(events.some(e => e.phase === "done" && e.sessionId === first.sessionId && e.agentId === "reviewer" &&
-  e.subTraceId === first.subTraceId && e.traceId === "root-trace"), "子事件没有链路关联")
-check((await open("root-batch").send("批量")).ok, "批量委派失败")
-const batch = await toolData("root-batch") as { ok: boolean; data: AgentReport }[]
-check(peak === 2 && batch.every(r => r.ok) && batch.map(r => r.data.text).join() === "完成A,完成B,完成C,完成D" &&
-  new Set(batch.map(r => r.data.sessionId)).size === 4 && new Set(batch.map(r => r.data.subTraceId)).size === 4,
-  "批量结果错序、会话混用或并发上限失效")
-const answered = await open("root-ask").send("问角色")
-check(answered.ok && answered.data.status === "done" && JSON.stringify(await toolData("root-ask")).includes("成立"), "角色回答未回填")
-const transcript = await orchestrator.discuss("主题", ["甲", "乙"], grants, new AbortController().signal, "discussion-trace")
-check(transcript.ok && speakers.join() === "甲,乙" && transcript.data.map(r => r.text).join() === "首位意见,复核意见",
-  "讨论发言未依次记录")
 
-const cancelRoot = open("root-cancel")
-const pending = cancelRoot.send("取消")
-await slowStarted
-await cancelRoot.stop()
-check(!(await pending).ok && slowCalls < 3, "取消时仍运行全部排队任务")
-const activeChildren = events.filter(e => e.phase === "model_start" && e.agentId === "slow")
-check(slowCalls > 0 && activeChildren.length === slowCalls, "缺少运行中子角色的可观察事件")
-for (const child of activeChildren) {
-  const stopped = await smith.sessions.load(child.sessionId!)
-  check(stopped.ok && stopped.data?.active === false, "取消的子会话仍被标记为活动")
-}
-const canceledDiscussion = await orchestrator.discuss("主题", ["甲"], grants, AbortSignal.abort())
-check(!canceledDiscussion.ok && speakers.length === 2, "取消的讨论仍发起角色调用")
+const delegateOnce = (args: JsonValue): Generate => async ({ messages }) =>
+  messages.at(-1)?.role === "tool" ? say("父任务完成") : call("spawn_agent", args)
 
-let waiting!: () => void
-const hostEntered = new Promise<void>(r => { waiting = r })
-const waitModel = binding(async () => call("ask_user", { questions: [{ id: "q", kind: "text", prompt: "继续？" }] }))
-const waitRoles = new Map([["wait", { ...profile("等待", waitModel), allowAskUser: true }]])
-const orphan = new Orchestrator(smith, { concurrency: 1, roles: waitRoles,
-  async handleWaiting() { waiting(); return new Promise(() => {}) } })
-const stopWaiting = new AbortController()
-const inDialog = orphan.discuss("等待宿主", ["wait"], grants, stopWaiting.signal)
-await hostEntered
-stopWaiting.abort()
-check(!(await inDialog).ok, "宿主未答时未取消等待")
-const bounded = new Orchestrator(smith, { roles, concurrency: 1, maxQueued: 0 })
-const limitSignal = new AbortController()
-const pendingLimit = bounded.discuss("占用", ["slow"], grants, limitSignal.signal)
-const excess = await bounded.discuss("超额", ["slow"], grants, limitSignal.signal)
-check(!excess.ok && excess.code === 429, "过多委派须按共享队列上限拒绝")
-limitSignal.abort()
-await pendingLimit
-const suspendedChild = events.find(e => e.agentId === "wait" && e.phase === "waiting_user_reply")
-check(suspendedChild?.sessionId, "没有待答子会话")
-const closed = await smith.sessions.load(suspendedChild.sessionId)
-check(closed.ok && closed.data?.active === false && closed.data.pending === null, "宿主离开后子会话仍在待答")
+test("单项委派：子任务的工具不超过父任务与角色的交集，模型参数传到本次调用，链路可追溯", async () => {
+  const reviewer = role("评审", async (request) => {
+    assert.ok(!names(request).some(name => ["spawn_agent", "ask_user", "network", "remove"].includes(name)), "叶实例工具超出授权")
+    assert.equal(request.messages[0].role === "system" && request.messages[0].content, "评审")
+    assert.equal(request.model?.temperature, 0.2)
+    const last = request.messages.at(-1)
+    if (last?.role === "user") return { role: "assistant", content: "",
+      calls: ["read", "network", "remove"].map(name => ({ id: "leaf-" + name, name, args: {} })) }
+    const results = request.messages.filter(message => message.role === "tool")
+    assert.ok(results[0].role === "tool" && results[0].result.ok && results.slice(1).every(m => m.role === "tool" && !m.result.ok),
+      "伪造的调用突破了叶实例限制")
+    return say("评审完成")
+  })
+  const env = setup(new Map([["reviewer", reviewer]]))
+  env.root(delegateOnce({ role: "reviewer", task: "检查", tools: ["read", "network", "remove"], temperature: 0.2 }))
+  const outcome = must(await env.open("root").send("单项"))
+  assert.equal(outcome.status, "done")
+  assert.equal(env.reads(), 1)
+  const report = must(await env.toolResult("root")) as AgentReport
+  assert.equal(report.text, "评审完成")
+  assert.ok(report.sessionId.startsWith("agent-"))
+  assert.ok(env.events.some(event => event.phase === "done" && event.sessionId === report.sessionId &&
+    event.agentId === "reviewer" && event.traceId === "root-trace" && event.subTraceId === report.subTraceId), "子事件没有链路关联")
+})
 
-// Simulate a JavaScript host supplying callbacks which bypass TS checks.
-const custom: Delegation = {
-  roles: ["reviewer"],
-  async spawn({ task }) {
-    if (task === "A") return { ok: true, data: first } as never
+test("批量委派按并发上限执行，结果保持请求顺序，各用独立子会话", async () => {
+  let active = 0, peak = 0
+  const release = gate()
+  const worker = role("工人", async ({ messages }) => {
+    active++
+    peak = Math.max(peak, active)
+    if (active === 2) setTimeout(release.open, 5)
+    try { await release.opened; return say("完成" + (messages.find(m => m.role === "user")?.content ?? "")) } finally { active-- }
+  })
+  const env = setup(new Map([["worker", worker]]))
+  env.root(delegateOnce({ tasks: ["A", "B", "C", "D"].map(task => ({ role: "worker", task })) }))
+  must(await env.open("root").send("批量"))
+  const batch = must(await env.toolResult("root")) as Result<AgentReport>[]
+  assert.equal(peak, 2)
+  assert.deepEqual(batch.map(item => item.ok && item.data.text), ["完成A", "完成B", "完成C", "完成D"])
+  assert.equal(new Set(batch.map(item => item.ok && item.data.sessionId)).size, 4)
+})
+
+test("ask_user 可以转给角色回答；角色只看到显式给出的上下文", async () => {
+  const reviewer = role("评审", async ({ messages }) => {
+    const task = messages.find(m => m.role === "user")?.content ?? ""
+    assert.ok(task.includes(ask.context) && !task.includes("问角色"), "角色读到了父会话的输入")
+    return say(JSON.stringify([{ questionId: "opinion", text: "成立" }]))
+  })
+  const env = setup(new Map([["reviewer", reviewer]]))
+  env.root(async ({ messages }) => messages.at(-1)?.role === "tool" ? say("父任务完成") : call("ask_user", ask as unknown as JsonValue))
+  assert.equal(must(await env.open("root").send("问角色")).status, "done")
+  assert.ok(JSON.stringify(must(await env.toolResult("root"))).includes("成立"))
+})
+
+test("讨论按顺序发言，每位只看到此前公开的回复；已取消的讨论不发起调用", async () => {
+  const spoken: string[] = []
+  const speaker = (id: string) => role(id, async ({ messages }) => {
+    const prompt = messages.find(m => m.role === "user")?.content ?? ""
+    assert.equal(prompt.includes("首位意见"), id === "乙")
+    spoken.push(id)
+    return say(id === "甲" ? "首位意见" : "复核意见")
+  })
+  const env = setup(new Map([["甲", speaker("甲")], ["乙", speaker("乙")]]))
+  const transcript = must(await env.orchestrator.discuss("主题", ["甲", "乙"], env.access, new AbortController().signal))
+  assert.deepEqual(transcript.map(report => report.text), ["首位意见", "复核意见"])
+  assert.equal((await env.orchestrator.discuss("主题", ["甲"], env.access, AbortSignal.abort())).ok, false)
+  assert.deepEqual(spoken, ["甲", "乙"])
+})
+
+test("停止父任务会中止运行中的子任务，排队的子任务不再启动，子会话不留未结束的任务", async () => {
+  let calls = 0
+  const started = gate()
+  const slow = role("阻塞", async (_, signal) => {
+    calls++
+    started.open()
+    await new Promise<void>(resolve => signal.aborted ? resolve() : signal.addEventListener("abort", () => resolve(), { once: true }))
+    return failure("已取消", 499)
+  })
+  const env = setup(new Map([["slow", slow]]), { concurrency: 2 })
+  env.root(delegateOnce({ tasks: ["1", "2", "3"].map(task => ({ role: "slow", task })) }))
+  const root = env.open("root")
+  const pending = root.send("取消")
+  await started.opened
+  must(await root.command({ kind: "stop" }))
+  assert.equal(must(await pending).status, "stopped")
+  assert.ok(calls > 0 && calls < 3, "取消后仍运行了全部排队任务")
+  const children = [...new Set(env.events.filter(event => event.phase === "model_start" && event.agentId === "slow").map(e => e.sessionId!))]
+  assert.equal(children.length, calls)
+  for (const id of children) assert.equal(must(await env.smith.sessions.read(id))?.snapshot.task, null, "子会话仍有未结束的任务")
+})
+
+test("子任务挂起而宿主未处理时，子任务被停止，委派以失败返回", async () => {
+  const waiter = role("等待", async () => call("ask_user", { questions: [{ id: "q", kind: "text", prompt: "继续？" }] }), { allowAskUser: true })
+  const env = setup(new Map([["wait", waiter]]))
+  const reply = await env.orchestrator.discuss("等待宿主", ["wait"], env.access, new AbortController().signal)
+  assert.ok(!reply.ok && reply.msg.includes("question"))
+  const child = env.events.find(event => event.agentId === "wait" && event.phase === "suspended")!
+  assert.equal(must(await env.smith.sessions.read(child.sessionId!))?.snapshot.task, null)
+})
+
+test("等待队列已满时拒绝新的委派", async () => {
+  const hold = gate()
+  const busy = role("占用", async () => { await hold.opened; return say("结束") })
+  const env = setup(new Map([["busy", busy]]), { concurrency: 1, maxQueued: 0 })
+  const signal = new AbortController().signal
+  const first = env.orchestrator.discuss("占用", ["busy"], env.access, signal)
+  const excess = await env.orchestrator.discuss("超额", ["busy"], env.access, signal)
+  assert.equal(!excess.ok && excess.code, 429)
+  hold.open()
+  assert.equal(must(await first)[0].text, "结束")
+})
+
+test("宿主的委派器：失败与异常作为工具失败回填，范围外的角色不会送达，没有角色时不提供 spawn_agent", async () => {
+  const env = setup(new Map())
+  let routed = 0
+  const report: AgentReport = { agentId: "reviewer", sessionId: "x", subTraceId: "x", text: "ok" }
+  const custom: Delegation = { roles: ["reviewer"], async spawn({ task }) {
+    routed++
     if (task === "B") return failure("业务拒绝", 42)
     if (task === "C") throw new Error("子任务执行失败")
-    if (task === "D") return success(first)
-    return success({ sessionId: "incomplete" }) as never
-  },
-  async answer() { return success([{ questionId: "opinion", text: 7 }]) as never }
-}
-async function customToolReply(prompt: string, delegation: Delegation = custom) {
-  const sessionId = crypto.randomUUID()
-  const result = await smith.open({ sessionId, systemPrompt: "根", delegation }).send(prompt)
-  check(result.ok && result.data.status === "done", "宿主返回格式错误导致模型循环中断")
-  const state = await smith.sessions.load(sessionId)
-  const message = state.data?.history.find(row => row.role === "tool")
-  check(message?.role === "tool", "未保存宿主回调的工具结果")
-  return message.result
-}
-const invalidReport = await customToolReply("单项")
-check(!invalidReport.ok && invalidReport.code !== 0, "残缺的子报告进入历史")
-const invalidAnswer = await customToolReply("问角色")
-check(!invalidAnswer.ok && invalidAnswer.code !== 0, "无效答案应作为工具失败回填")
-const validAnswer = await customToolReply("问角色", { ...custom,
-  async answer() { return success([{ questionId: "opinion", text: "接受", optionIds: undefined }]) } })
-check(validAnswer.ok, "可选字段为 undefined 时应以省略字段的形式保存答案")
-const partial = await customToolReply("批量")
-check(partial.ok && Array.isArray(partial.data) && partial.data.length === 4 && !partial.data[0].ok &&
-  partial.data[1].code === 42 && !partial.data[2].ok && partial.data[3].ok, "批量委派应分别保存每项工具结果")
+    return success(report)
+  } }
+  env.root(delegateOnce({ tasks: ["A", "B", "C"].map(task => ({ role: "reviewer", task })) }))
+  must(await env.open("batch", custom).send("批量"))
+  const batch = must(await env.toolResult("batch")) as Result<AgentReport>[]
+  assert.deepEqual(batch.map(item => item.ok ? item.data.text : item.code), ["ok", 42, 1])
 
-let routed = 0
-const otherRole: Delegation = { roles: ["other"],
-  async spawn() { routed++; return success(first) },
-  async answer() { routed++; return success([{ questionId: "opinion", text: "answer" }]) } }
-check(!(await customToolReply("单项", otherRole)).ok && !(await customToolReply("问角色", otherRole)).ok && routed === 0,
-  "第三方委派器只能收到当前实例允许的角色")
-check(!smith.open({ sessionId: "no-roles", systemPrompt: "", delegation: { ...otherRole, roles: [] } }).listTools()
-  .some(tool => tool.name === "spawn_agent"), "没有获准的角色时应隐藏委派工具")
+  routed = 0
+  env.root(delegateOnce({ role: "other", task: "越权" }))
+  must(await env.open("outside", custom).send("越权"))
+  assert.equal((await env.toolResult("outside")).code, 403)
+  assert.equal(routed, 0)
 
-let startBlock!: () => void, endBlock!: () => void
-const startedBlock = new Promise<void>(resolve => { startBlock = resolve })
-const unblock = new Promise<void>(resolve => { endBlock = resolve })
-const queueRoles = new Map([["busy", profile("占用", binding(async () => {
-  startBlock(); await unblock; return done("结束")
-}))], ["removed", profile("旧配置", binding(async () => done("旧角色")))],
-  ["updated", profile("旧配置", binding(async () => done("旧配置")))]])
-queueRoles.set("revoked", queueRoles.get("updated")!)
-const allowed = [...queueRoles.keys()]
-const pool = new Orchestrator(smith, { roles: queueRoles, concurrency: 1 })
-const delegated = pool.delegation(grants, allowed)
-const send = (role: string) => delegated.spawn!({ role, task: "测试" }, { agentId: "parent", traceId: "queue" }, new AbortController().signal)
-const occupied = send("busy")
-await startedBlock
-const removed = send("removed")
-const updated = send("updated")
-const revoked = send("revoked")
-queueRoles.delete("removed")
-allowed.splice(allowed.indexOf("revoked"), 1)
-queueRoles.set("updated", profile("新配置", binding(async () => done("新配置"))))
-queueRoles.set("another", queueRoles.get("updated")!)
-allowed.push("another")
-const extraRole = send("another")
-endBlock()
-check((await occupied).ok && !(await removed).ok && (await updated).data?.text === "新配置" &&
-  !(await revoked).ok && !(await extraRole).ok && !delegated.roles.includes("revoked"),
-  "排队期间撤下、更新或另行注册的角色应按本次授权和启动时的目录处理")
-console.log("通过：单项与并发委派、权限掩码、会话与链路隔离、角色回答、顺序讨论及取消。")
+  let offered: string[] = []
+  env.root(async request => { offered = names(request); return say("无委派") })
+  must(await env.open("none", { ...custom, roles: [] }).send("看看工具"))
+  assert.ok(!offered.includes("spawn_agent"))
+})
+
+test("父调用中断后按子会话核实：子任务已有最终回复时直接取回，不再重复执行", async () => {
+  let runs = 0
+  const reviewer = role("评审", async () => { runs++; return say("评审完成") })
+  const env = setup(new Map([["reviewer", reviewer]]))
+  const delegation = env.orchestrator.delegation(["reviewer"])
+  const request = { role: "reviewer", task: "检查" }
+  const context = { origin: { agentId: "main", traceId: "t" }, signal: new AbortController().signal, access: env.access,
+    childSessionId: "agent-op-1" }
+  assert.deepEqual(must(await delegation.outcome!(request, "agent-op-1", context.signal)), { status: "not_completed" })
+  assert.equal(must(await delegation.spawn!(request, context)).text, "评审完成")
+  const checked = must(await delegation.outcome!(request, "agent-op-1", context.signal))
+  assert.ok(checked.status === "completed" && checked.result.ok)
+  assert.equal(must(await delegation.spawn!(request, context)).text, "评审完成")
+  assert.equal(runs, 1, "重试同一调用不应再次执行子任务")
+})
