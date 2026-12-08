@@ -36,7 +36,7 @@
 | `SessionOwnership.runExclusive(id, action)` | 所有访问同一后端的协作写入方须共享同一锁域 |
 | `tryRunExclusive?` | 已有所有者时立即返回 `undefined`，调用方可以推迟执行 |
 
-单进程演示可以用内存实现；浏览器持久化可以选 IndexedDB，Node 宿主可以选 SQLite。后端存储和并发协调是两个独立契约。[存储签名](https://github.com/shalom-lab/Smith/blob/83b3636/src/kernel/storage/storage.ts) · [会话所有权](https://github.com/shalom-lab/Smith/blob/83b3636/src/kernel/session/ownership.ts)
+单进程演示可以用内存实现；浏览器持久化可以选 IndexedDB，Node 宿主可以选 SQLite。后端存储和并发协调是两个独立契约。[存储签名](https://github.com/shalom-lab/Smith/blob/83b3636/src/storage/storage.ts) · [会话所有权](https://github.com/shalom-lab/Smith/blob/83b3636/src/session/ownership.ts)
 
 ## 历史、笔记与排队输入
 

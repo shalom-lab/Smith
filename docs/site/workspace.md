@@ -62,7 +62,7 @@ interface WorkspaceFiles extends Partial<WorkspaceDirectoryListing> {
 
 模型调用 `list_mounts` 可以看到本次任务可用的工作区。传 `mountId` 就能访问指定工作区，省略它会使用任务开始时选定的默认目录。项目可以没有工作区，也可以全部只读，`defaultMountId: null` 表示没有默认目录，此时工具调用需要指定 `mountId`。任务开始时保存 `ProjectAccessSnapshot { id, version, defaultMountId }`，之后每次访问由 `withMount` 检查权限。进行中的任务可以失去权限，新增授权从后续任务起生效。
 
-宿主用 `registerFileTools` 安装单工作区工具，或用 `registerProjectFileTools` 安装项目文件工具。Node 可从 `smith-agent-harness/workspace/node` 引入驱动，浏览器目录与 Tauri 驱动由根入口导出。文件树、预览和选择目录的交互由宿主实现。[项目策略](https://github.com/shalom-lab/Smith/blob/83b3636/src/project/manager.ts) · [文件工具接线](https://github.com/shalom-lab/Smith/blob/83b3636/src/workspace/tools.ts) · [项目文件测试](https://github.com/shalom-lab/Smith/blob/83b3636/tests/project-file-tools.test.ts)
+宿主用 `registerFileTools` 安装单工作区工具，或用 `registerProjectFileTools` 安装项目文件工具。Node 可从 `smith-agent-harness/workspace/node` 引入驱动，浏览器目录与 Tauri 驱动由根入口导出。文件树、预览和选择目录的交互由宿主实现。[项目策略](https://github.com/shalom-lab/Smith/blob/83b3636/src/workspace/projects.ts) · [文件工具接线](https://github.com/shalom-lab/Smith/blob/83b3636/src/tools/workspace.ts) · [项目文件测试](https://github.com/shalom-lab/Smith/blob/83b3636/tests/project-file-tools.test.ts)
 
 ## 删除、归档与权限修改
 

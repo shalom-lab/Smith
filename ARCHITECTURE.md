@@ -45,15 +45,16 @@ export function createSmith(
 
 **`examples/` 是参考宿主，不是内核。** `npm run smith` 跑的 CLI 演示如何组装 Smith；产品代码应复制其装配思路，而不是依赖 `examples` 目录。当前 CLI 由 `SessionManager` 新建会话 ID，`MemorySessions` 保存对话，`SessionNotes` 和 `PlanStore` 使用进程内的 `MemoryStorage`，SQLite 保存跨进程复用的提示词预设。CLI 订阅当前会话的 `tool_progress` 并显示进度。离线演示的 `append_note` 只服务统计审批路径；正式宿主请用内核 `registerNoteTools` 的 `save_note` / `list_notes` / `read_note`。两者可共用同一 `SessionNotes` 实例，但不要再增加第三套笔记工具。诊断日志与多模型目录由需要它们的宿主装配。[CLI 宿主](examples/smith.ts) · [CLI 工具](examples/cli-tools.ts) · [预设存储](examples/cli-presets.ts)
 
-### 公共导出分层
+### 源码分层与公共导出
 
-根入口 `smith-agent-harness` 仍导出完整表面以保持兼容。新宿主建议按边界取用：
+源码按契约、内核、领域、适配器、宿主分层，只允许向内依赖，由 `tests/architecture.test.ts` 检查。契约集中在 `src/interfaces/`，它不依赖任何实现，也不声明类；只有某个驱动使用的平台类型写在驱动文件里。各层职责见[模块地图](docs/site/module-map.md)。
 
 | 边界 | 推荐引入 | 内容 |
 | --- | --- | --- |
-| Core | `smith-agent-harness/core` 中的 `Smith` / `AgentRuntime` / `Result` / `EventBus` / `SessionStore` / `ToolRegistry` / `LLMAdapter` | 稳定内核契约 |
-| Adapters | `smith-agent-harness/adapters/openai`、`.../adapters/storage`、`.../workspace/node` | 模型与平台驱动 |
-| Host helpers | 根导出中的 `slash` / `worker` / `config` / 编排 | 可选产品接线 |
+| 契约 | `smith-agent-harness/interfaces` | `LLMAdapter`、`SessionStore`、`IStorage`、`WorkspaceFiles`、`Delegation` 等类型 |
+| 内核 | `smith-agent-harness/kernel` | `AgentRuntime`、`ToolRegistry`、上下文构建、`Result`、`EventBus` |
+| 适配器 | `smith-agent-harness/adapters/openai`、`.../adapters/storage`、`.../adapters/browser`、`.../adapters/node`、`.../adapters/tauri` | 模型与平台驱动 |
+| 完整入口 | `smith-agent-harness` | 以上全部，加 `Smith` 组合根、会话、工作区、项目和宿主组件 |
 
 ### 错误与事件约定
 
@@ -139,7 +140,7 @@ NO_PROXY=localhost,127.0.0.1,::1
 
 ## 存储、会话与日志
 
-`IStorage` 提供异步的 `get`、`set`、`remove`，存储值限于可无损表示的 JSON。驱动可实现 `keys(prefix)`，按字面前缀枚举数据。`StoredSessions`（实现 `PagedSessionStore`）保存提示词快照、消息、剩余工具调用和待办。`Session` 快照直接描述持久化字段，待办互斥约束由 `SessionPending` 表达。追问、待审批和已派发但未提交结果的调用三者互斥。快照解码、运行时读写及状态查询遇到冲突会返回 409，保留原记录供宿主检查。宿主可以给设置、会话、日志分别传入驱动，也可用 `openHostStorage()` 选择配置和记录后端。[存储契约](src/kernel/storage/storage.ts) · [宿主选择逻辑](src/host/storage.ts)
+`IStorage` 提供异步的 `get`、`set`、`remove`，存储值限于可无损表示的 JSON。驱动可实现 `keys(prefix)`，按字面前缀枚举数据。`StoredSessions`（实现 `PagedSessionStore`）保存提示词快照、消息、剩余工具调用和待办。`Session` 快照直接描述持久化字段，待办互斥约束由 `SessionPending` 表达。追问、待审批和已派发但未提交结果的调用三者互斥。快照解码、运行时读写及状态查询遇到冲突会返回 409，保留原记录供宿主检查。宿主可以给设置、会话、日志分别传入驱动，也可用 `openHostStorage()` 选择配置和记录后端。[存储契约](src/kernel/storage/storage.ts) · [宿主选择逻辑](src/adapters/open-storage.ts)
 
 会话历史按每页 32 条消息存放。运行时追加消息时，先写满页，再用一次写入同时提交页索引、尾页和运行状态。重启后从已提交的位置恢复。旧版单键会话可直接读取，下次保存时转为分页格式。`load()` 和 `getHistory()` 可读取完整历史。核实旧工具结果时也会读取完整历史，按原消息位置回填。[分页存储](src/session/history-pages.ts) · [恢复测试](tests/runtime-history.ts)
 
@@ -150,7 +151,7 @@ CLI 按最近轮次向前取页，并为模型输出预留空间。当前轮的�
 | 驱动 | 数据放在哪里 | 典型用法 |
 | --- | --- | --- |
 | [MemoryStorage](src/kernel/storage/storage.ts) | 当前实例的内存 | CLI 临时会话、测试 |
-| [WebStorage](src/kernel/storage/storage.ts) | 宿主传入的 `localStorage` 或 `sessionStorage` | 浏览器设置、偏好，生命周期跟随传入对象 |
+| [WebStorage](src/adapters/browser/web-storage.ts) | 宿主传入的 `localStorage` 或 `sessionStorage` | 浏览器设置、偏好，生命周期跟随传入对象 |
 | [IndexedDBStorage](src/adapters/browser/indexeddb.ts) | 浏览器 IndexedDB 数据库 | 浏览器持久化会话、消息和日志 |
 | [SQLiteStorage](src/adapters/sqlite.ts) | 宿主提供的 SQLite 连接 | CLI 或桌面应用用数据库文件跨重启续聊 |
 

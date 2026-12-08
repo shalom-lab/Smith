@@ -115,12 +115,14 @@ import type { LLMAdapter, SessionStore, WorkspaceFiles } from 'smith-agent-harne
 
 | 包入口 | 主要用途 |
 | --- | --- |
-| `smith-agent-harness` | 内核、工具、项目与可选宿主组件的公共入口 |
-| `smith-agent-harness/interfaces` | 跨模块的 TypeScript 类型 |
-| `smith-agent-harness/core` | Smith、AgentRuntime 和内核工具 |
+| `smith-agent-harness` | 内核、领域、适配器与可选宿主组件的完整入口 |
+| `smith-agent-harness/interfaces` | 跨模块的契约类型 |
+| `smith-agent-harness/kernel` | AgentRuntime、工具注册表、上下文构建、`Result` 和事件 |
 | `smith-agent-harness/adapters/openai` | OpenAI 兼容适配器与协议选择 |
 | `smith-agent-harness/adapters/storage` | 存储驱动与宿主存储工厂 |
-| `smith-agent-harness/workspace/node` | Node 本地目录驱动 |
+| `smith-agent-harness/adapters/browser` | IndexedDB、Web Storage、Web Locks 与浏览器目录驱动 |
+| `smith-agent-harness/adapters/node` | Node 本地目录驱动 |
+| `smith-agent-harness/adapters/tauri` | Tauri 本地目录驱动 |
 
 ## Promise 和失败值
 

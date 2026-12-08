@@ -15,7 +15,7 @@
 | `agent → session-io.readRecent/loadForUpdate` | `SessionIoOptions { sessions, sessionId, requireExisting? }`，可选事件来源；返回快照或空值 | 常规读取使用近期历史；若需要更新的快照有在途调用或待核实操作，则读取完整历史 |
 | `session-io.saveSession` | 当前快照、I/O 选项、可选 `SaveHooks`，返回 `Result<void>` | 按快照类型完整保存或增量保存。活动任务的检查点写入成功后才通知补充输入可以入队 |
 
-[运行循环](https://github.com/shalom-lab/Smith/blob/83b3636/src/kernel/runtime/agent.ts) · [快照读写](https://github.com/shalom-lab/Smith/blob/83b3636/src/kernel/runtime/session-io.ts)
+[运行循环](https://github.com/shalom-lab/Smith/blob/83b3636/src/runtime/agent.ts) · [快照读写](https://github.com/shalom-lab/Smith/blob/83b3636/src/runtime/session-io.ts)
 
 ## 工具执行前后
 
@@ -30,4 +30,4 @@
 | `input-queue` | 追加输入、读取并消费回执、唤醒后续任务 | 校验目标任务或模型路由，避免补充输入进入错误会话进度 |
 | `interruption` | 通过会话仓库和保存回调记录中断 | 保留待核实操作的信息，供宿主重新载入检查 |
 
-[运行时服务](https://github.com/shalom-lab/Smith/blob/83b3636/src/kernel/runtime/services.ts) · [审批](https://github.com/shalom-lab/Smith/blob/83b3636/src/kernel/runtime/approval.ts) · [输入调度](https://github.com/shalom-lab/Smith/blob/83b3636/src/runtime/inbox-queue.ts) · [中断](https://github.com/shalom-lab/Smith/blob/83b3636/src/kernel/runtime/interruption.ts)
+[运行时服务](https://github.com/shalom-lab/Smith/blob/83b3636/src/runtime/services.ts) · [审批](https://github.com/shalom-lab/Smith/blob/83b3636/src/runtime/approval.ts) · [输入调度](https://github.com/shalom-lab/Smith/blob/83b3636/src/runtime/inbox-queue.ts) · [中断](https://github.com/shalom-lab/Smith/blob/83b3636/src/runtime/interruption.ts)

@@ -44,4 +44,4 @@ if (result.ok && result.data.status === 'done') console.log(result.data.text)
 
 `smith.events.subscribe((event, standard) => …)` 返回取消订阅函数。用 `event.type` 区分模型增量、工具结果和等待事件；用 `standard.traceId` 关联执行链。工具事件带有 `callId`。关闭界面组件时取消订阅，关闭宿主时调用 `smith.close()` 解绑日志器。
 
-[装配实现](https://github.com/shalom-lab/Smith/blob/83b3636/src/smith.ts) · [事件定义](https://github.com/shalom-lab/Smith/blob/83b3636/src/kernel/events.ts) · [CLI 接入示例](https://github.com/shalom-lab/Smith/blob/83b3636/examples/smith.ts)
+[装配实现](https://github.com/shalom-lab/Smith/blob/83b3636/src/smith.ts) · [事件定义](https://github.com/shalom-lab/Smith/blob/83b3636/src/core/events.ts) · [CLI 接入示例](https://github.com/shalom-lab/Smith/blob/83b3636/examples/smith.ts)

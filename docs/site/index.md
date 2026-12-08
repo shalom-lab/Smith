@@ -10,14 +10,12 @@ Smith 把模型、会话和工具装配成可嵌入的 Agent。宿主可以是�
 
 | 代码目录 | 子模块与职责 | 查阅 |
 | --- | --- | --- |
-| `src/interfaces/` | 按领域查看内核与宿主共享的类型 | [公开接口索引](./interfaces) |
-| `src/smith.ts`、`src/core/` | 装配入口、统一结果、事件总线 | [宿主接入](./host) |
-| `src/runtime/` | `agent` 控制执行循环，`ask-user` 和 `approval` 处理等待，`session-io` 与 `interruption` 保存进度 | [内部协作接口](./internals) |
-| `src/session/`、`src/storage/` | 会话快照、历史分页、输入队列和执行权；底层 JSON 存储驱动 | [持久化](./sessions) · [刷新恢复](./recovery) |
-| `src/model/`、`src/config/` | 上下文预算、协议编码、供应商配置与模型选择 | [模型与上下文](./models) |
-| `src/tools/` | 工具注册、可见性与权限，文件、计划、笔记和 MCP 工具 | [工具契约](./tools) · [审批实作](./approval-walkthrough) |
-| `src/workspace/` | 项目目录策略、文件版本契约，以及 Node、浏览器和 Tauri 驱动 | [项目与工作区](./workspace) |
-| `src/orchestration/`、`src/host/` | 角色委派、并发调度，以及可选的 Worker 和命令接线 | [多 Agent 与 Worker](./orchestration) |
+| `src/interfaces/` | 契约：按领域查看内核与宿主共享的类型和数据 schema | [公开接口索引](./interfaces) · [模块地图](./module-map) |
+| `src/smith.ts`、`src/kernel/` | 装配入口；运行时、工具注册与授权、上下文构建、统一结果和事件总线 | [宿主接入](./host) · [内部协作接口](./internals) |
+| `src/session/` | 会话快照、历史分页、输入队列、笔记和计划，以及对应工具 | [持久化](./sessions) · [刷新恢复](./recovery) |
+| `src/workspace/`、`src/project/` | 文件端口策略、工作区登记、项目授权版本和文件工具 | [项目与工作区](./workspace) |
+| `src/adapters/` | OpenAI 协议、SQLite、浏览器、Node、Tauri 和 MCP 的实现 | [模型与上下文](./models) · [工具契约](./tools) |
+| `src/host/` | 配置与提示词、诊断日志、多 Agent 编排、Worker 和斜杠命令 | [多 Agent 与 Worker](./orchestration) |
 
 ## 从一次文件修改看模块分工
 

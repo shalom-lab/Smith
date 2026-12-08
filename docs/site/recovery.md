@@ -55,4 +55,4 @@ npm run build
 node --test dist/tests/sqlite-restart.js
 ```
 
-[状态查询实现](https://github.com/shalom-lab/Smith/blob/83b3636/src/kernel/session/status.ts) · [副作用核实实现](https://github.com/shalom-lab/Smith/blob/83b3636/src/kernel/runtime/approval.ts) · [跨进程测试](https://github.com/shalom-lab/Smith/blob/83b3636/tests/sqlite-restart.ts)
+[状态查询实现](https://github.com/shalom-lab/Smith/blob/83b3636/src/session/status.ts) · [副作用核实实现](https://github.com/shalom-lab/Smith/blob/83b3636/src/runtime/approval.ts) · [跨进程测试](https://github.com/shalom-lab/Smith/blob/83b3636/tests/sqlite-restart.ts)

@@ -175,7 +175,7 @@ const editor = smith.open({ sessionId: "chat-001", systemPrompt: "你是项目�
 
 | 宿主 | 注入给 `registerFileTools` 的实现 |
 | --- | --- |
-| CLI / Node | 从 `smith-agent-harness/workspace/node` 导入 `NodeWorkspaceFiles`，传入 `new NodeWorkspaceFiles(projectRoot)`。CLI 中对应 `npm run smith -- --workspace .` |
+| CLI / Node | 从 `smith-agent-harness/adapters/node` 导入 `NodeWorkspaceFiles`，传入 `new NodeWorkspaceFiles(projectRoot)`。CLI 中对应 `npm run smith -- --workspace .` |
 | Web 虚拟工作区 | `new StorageWorkspaceFiles(storage, workspaceId)`。每个完整路径对应一条独立记录，例如 `docs` 与 `docs/guide.md` 可以同时存在。浏览器跨标签页写入使用 Web Locks，其他多进程宿主可通过第三个参数提供共享锁 |
 | Web 本地文件夹 | 在用户点击时调用 `showDirectoryPicker({ mode: "readwrite" })`，把返回的目录句柄传入 `new BrowserDirectoryWorkspaceFiles(handle, workspaceId)`。宿主用原生 IndexedDB 单独保存句柄，恢复访问时检查浏览器授权。文件正文直接在授权目录内读写。|
 | Tauri 桌面目录 | 从 `smith-agent-harness` 导入 `TauriWorkspaceFiles`，从 `@tauri-apps/plugin-fs` 导入 `* as fs`，传入 `new TauriWorkspaceFiles(selectedDirectory, fs)`。应用为已选目录配置插件作用域以及打开、读取、写入、查询状态、重命名和清理临时文件的权限。[Tauri 文件插件](https://v2.tauri.app/reference/javascript/fs/) |
