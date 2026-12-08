@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { IndexedDBStorage } from "../src/adapters/browser/indexeddb.js"
 import { SQLiteStorage, type SQLiteDatabase } from "../src/adapters/sqlite.js"
 import type { IStorage, JsonValue } from "../src/kernel/storage/storage.js"
-import { openHostStorage } from "../src/host/storage.js"
+import { openHostStorage } from "../src/adapters/open-storage.js"
 import { StoredLogs } from "../src/host/logging/logger.js"
 
 function check(condition: unknown, message: string): asserts condition {

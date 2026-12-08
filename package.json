@@ -2,11 +2,13 @@
   "name": "smith-agent-harness", "version": "0.1.0", "private": true,
   "type": "module", "exports": {
     ".": "./dist/src/index.js",
-    "./core": "./dist/src/core.js",
+    "./kernel": "./dist/src/kernel/index.js",
     "./interfaces": "./dist/src/interfaces/index.js",
-    "./adapters/openai": "./dist/src/adapters/openai.js",
+    "./adapters/openai": "./dist/src/adapters/openai/index.js",
     "./adapters/storage": "./dist/src/adapters/storage.js",
-    "./workspace/node": "./dist/src/workspace/node.js"
+    "./adapters/browser": "./dist/src/adapters/browser/index.js",
+    "./adapters/node": "./dist/src/adapters/node/workspace.js",
+    "./adapters/tauri": "./dist/src/adapters/tauri/workspace.js"
   }, "types": "./dist/src/index.d.ts",
   "scripts": {
     "build": "tsc -p tsconfig.json",

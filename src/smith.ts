@@ -2,12 +2,35 @@ import { EventBus } from "./kernel/events.js"
 import { AgentRuntime } from "./kernel/runtime/agent.js"
 import { MemorySessions } from "./session/store.js"
 import { ToolRegistry } from "./kernel/tools/registry.js"
-import { attachLogger } from "./host/logging/logger.js"
+import { attachLogger } from "./kernel/logging/attach.js"
 import { failure, success } from "./kernel/result.js"
-import type { SmithOptions, SmithSessionOptions } from "./interfaces/runtime.js"
+import type { RuntimeSessionOptions, SessionModels } from "./interfaces/runtime.js"
+import type { Logger } from "./interfaces/logging.js"
+import type { ToolGrants } from "./interfaces/tools.js"
+import type { ModelBinding } from "./interfaces/model.js"
 import type { SessionStore } from "./interfaces/session.js"
 
-export type { SessionModels, SmithOptions, SmithSessionOptions } from "./interfaces/runtime.js"
+export type { SessionModels } from "./interfaces/runtime.js"
+
+/** 宿主创建 Smith 时装配的共享依赖。currentModel 提供默认模型，也可以传入仓库、工具注册表和日志。 */
+export interface SmithOptions {
+  currentModel(): ModelBinding
+  sessionModels?: SessionModels
+  sessions?: SessionStore
+  events?: EventBus
+  registry?: ToolRegistry
+  logger?: Logger
+  onLogFailure?: (message: string) => void
+}
+
+/** 打开某个会话时使用的配置。sessionId 指向对话，本次的系统提示、权限和模型选择在这里给出。 */
+export interface SmithSessionOptions extends RuntimeSessionOptions {
+  grants?: ToolGrants
+  allowNetwork?: boolean
+  allowDelete?: boolean
+  maxModelRequests?: number
+  currentModel?: () => ModelBinding
+}
 
 /** One composition root per host. Each open call creates an independent execution controller. */
 export class Smith {

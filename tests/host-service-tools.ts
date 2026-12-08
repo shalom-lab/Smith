@@ -6,7 +6,9 @@ import { failure, success } from "../src/kernel/result.js"
 import { StoredLogs, type LogEntry } from "../src/host/logging/logger.js"
 import { Smith } from "../src/smith.js"
 import { MemoryStorage } from "../src/kernel/storage/storage.js"
-import { registerDiagnosticsTool, registerModelCatalogTool, registerStatusTool } from "../src/kernel/tools/status.js"
+import { registerStatusTool } from "../src/kernel/tools/status.js"
+import { registerDiagnosticsTool } from "../src/host/logging/tools.js"
+import { registerModelCatalogTool } from "../src/host/config/tools.js"
 import { ToolRegistry } from "../src/kernel/tools/registry.js"
 
 const signal = new AbortController().signal

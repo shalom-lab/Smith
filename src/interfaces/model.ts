@@ -2,11 +2,6 @@ import { z } from "zod"
 import type { Result } from "./result.js"
 import type { JsonValue } from "./storage.js"
 
-export const OPENAI_PROTOCOLS = ["responses", "chat-completions"] as const
-
-/** 适配器调用的 API 协议。它决定消息、工具和回复按哪种格式传输。 */
-export type OpenAIProtocol = typeof OPENAI_PROTOCOLS[number]
-
 export const budgetUnits = ["tokens", "bytes", "units"] as const
 
 export const contextContentKinds = ["system", "instructions", "memory", "plan", "workspace", "conversation", "toolCalls", "toolResults", "tools"] as const
@@ -32,39 +27,11 @@ export type ContextUsage = z.infer<typeof contextUsageSchema>
 /** 上下文用量的分项名称，可用来判断空间主要花在历史消息、工具定义还是其他材料上。 */
 export type ContextUsageCategory = z.infer<typeof category>
 
-const providerName = z.string().trim().min(1)
-const modelIds = z.array(providerName).refine(list => new Set(list).size === list.length)
-const endpoint = providerName.refine(value => {
-  try {
-    const url = new URL(value)
-    return ["https:", "http:"].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash
-  } catch { return false }
-})
-
-export const providerSchema = z.strictObject({
-  id: providerName, name: providerName, baseUrl: endpoint, models: modelIds.nonempty(), textOnlyModels: modelIds.optional(),
-  modelProtocols: z.record(providerName, z.enum(OPENAI_PROTOCOLS)).optional(),
-  protocol: z.enum(OPENAI_PROTOCOLS).optional(), timeoutMs: z.number().int().positive().optional(), credentialRef: providerName.optional()
-}).refine(item => item.textOnlyModels?.every(id => item.models.includes(id)) ?? true)
-  .refine(item => Object.keys(item.modelProtocols ?? {}).every(id => item.models.includes(id)))
-
-export const providerSelectionSchema = z.object({ providerId: providerName, modelName: providerName })
+const modelId = z.string().trim().min(1)
+export const providerSelectionSchema = z.object({ providerId: modelId, modelName: modelId })
 
 /** 用服务商 ID 和模型名称记录用户的选择，供宿主下次打开会话时恢复。 */
 export type ProviderSelection = z.infer<typeof providerSelectionSchema>
-/** 宿主创建或更新模型连接时提交的配置，包含服务地址和可选模型。凭据可用引用指定。 */
-export type ProviderInput = Omit<z.input<typeof providerSchema>, "models" | "textOnlyModels"> & {
-  models: readonly string[]
-  textOnlyModels?: readonly string[]
-}
-
-/** 展示给宿主的连接信息，包含可用模型和协议。hasCredential 表示是否配置了凭据。 */
-export type ProviderInfo = Omit<ProviderInput, "credentialRef" | "protocol" | "textOnlyModels"> & {
-  hasCredential: boolean
-  protocol: OpenAIProtocol
-  textOnlyModels: readonly string[]
-}
-
 /** 发给模型的工具说明，列出工具名称、用途和参数格式。 */
 export interface ToolSpec { name: string; description: string; inputSchema: object }
 /** 模型提出的一次工具调用请求。工具结果通过同一个调用 ID 与它配对。 */
@@ -153,23 +120,3 @@ export type ContextSections = readonly ContextSection[] |
 
 /** 历史过长时，将选定的旧消息概括为一段文字的回调。 */
 export type HistorySummarizer = (omitted: readonly Message[], signal: AbortSignal) => Promise<Result<string>>
-
-/** 宿主用凭据引用到密钥库、系统钥匙串或环境变量中取得实际密钥。 */
-export type CredentialResolver = (ref: string, providerId: string, signal?: AbortSignal) => Promise<Result<string>>
-/** 宿主用给定配置和凭据试连模型服务，返回连接是否成功。 */
-export type ConnectionProbe = (config: ProviderInfo, apiKey: string | undefined, signal: AbortSignal) => Promise<Result<void>>
-
-/** 创建 OpenAI 协议适配器时使用的连接设置，包括 API 地址、鉴权方式、超时和流式选项。 */
-export interface OpenAICompatibleOptions {
-  /** 服务的 API 根地址，例如 https://api.openai.com/v1。 */
-  baseUrl: string
-  modelName?: string
-  getApiKey?: (signal: AbortSignal) => string | undefined | Promise<string | undefined>
-  fetch?: typeof fetch
-  timeoutMs?: number
-  /** 控制是否流式接收回复。省略时，如果调用方要求逐段文字，默认启用流式接收。 */
-  stream?: boolean
-  /** 在 Chat Completions 的流式请求中要求服务返回用量。官方 OpenAI 地址默认启用。 */
-  includeStreamUsage?: boolean
-  maxTokensField?: "max_completion_tokens" | "max_tokens"
-}

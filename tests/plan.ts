@@ -1,6 +1,7 @@
 import { MemoryOwnership } from "../src/kernel/session/ownership.js"
 import { MemoryStorage } from "../src/kernel/storage/storage.js"
-import { PlanStore, registerPlanTool } from "../src/session/tools/plan.js"
+import { PlanStore } from "../src/session/plan.js"
+import { registerPlanTool } from "../src/session/tools/plan.js"
 import { SessionManager } from "../src/session/manager.js"
 import { MemorySessions } from "../src/session/store.js"
 import { ToolRegistry } from "../src/kernel/tools/registry.js"

@@ -1,10 +1,24 @@
 import { z } from "zod"
 import { failure, success } from "../../kernel/result.js"
 import { maxTimerMs, waitWithSignal } from "../../kernel/abort.js"
-import type { OpenAICompatibleOptions, ModelCatalogAdapter, DiscoveredModel } from "../../interfaces/model.js"
+import type { ModelCatalogAdapter, DiscoveredModel } from "../../interfaces/model.js"
 import type { Result } from "../../interfaces/result.js"
 
-export type { OpenAICompatibleOptions } from "../../interfaces/model.js"
+/** 创建 OpenAI 协议适配器时使用的连接设置，包括 API 地址、鉴权方式、超时和流式选项。 */
+export interface OpenAICompatibleOptions {
+  /** 服务的 API 根地址，例如 https://api.openai.com/v1。 */
+  baseUrl: string
+  modelName?: string
+  getApiKey?: (signal: AbortSignal) => string | undefined | Promise<string | undefined>
+  fetch?: typeof fetch
+  timeoutMs?: number
+  /** 控制是否流式接收回复。省略时，如果调用方要求逐段文字，默认启用流式接收。 */
+  stream?: boolean
+  /** 在 Chat Completions 的流式请求中要求服务返回用量。官方 OpenAI 地址默认启用。 */
+  includeStreamUsage?: boolean
+  maxTokensField?: "max_completion_tokens" | "max_tokens"
+}
+
 
 const textField = z.string().nullish()
 const modelDirectory = z.object({ data: z.array(z.object({

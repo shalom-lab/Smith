@@ -1,7 +1,7 @@
 import { waitWithSignal } from "../abort.js"
 import { describe, failure } from "../result.js"
 import { buildContext as defaultBuildContext } from "../model/context.js"
-import { isPagedSessionStore } from "../../session/store.js"
+import { isPagedSessionStore } from "../session/paging.js"
 import { finalModelRequest, modelContext, selectModel } from "./model-request.js"
 import { readRecent } from "./session-io.js"
 import { listBuiltinSpecs } from "./tool-builtins.js"

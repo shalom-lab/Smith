@@ -1,6 +1,6 @@
 import { checkCheckpoint } from "../session/checkpoint.js"
 import { failure } from "../result.js"
-import { isPagedSessionStore } from "../../session/store.js"
+import { isPagedSessionStore } from "../session/paging.js"
 import { liveContextUsage } from "../session/context-usage.js"
 import type { Result } from "../../interfaces/result.js"
 import type { EventOrigin } from "../../interfaces/events.js"

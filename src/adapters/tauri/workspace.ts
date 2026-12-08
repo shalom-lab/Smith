@@ -2,13 +2,41 @@ import { failure, success } from "../../kernel/result.js"
 import { MAX_WORKSPACE_BYTES, validateWorkspaceText } from "../../workspace/files.js"
 import { validateNativeWorkspacePath, withWorkspaceCleanup } from "../../workspace/native-policy.js"
 import type {
-  TauriWorkspaceFS, WorkspaceDirectoryListing, WorkspaceEntry, WorkspaceFiles, WorkspaceText,
+  WorkspaceDirectoryListing, WorkspaceEntry, WorkspaceFiles, WorkspaceText,
   WorkspaceWrite
 } from "../../interfaces/workspace.js"
 import type { Result } from "../../interfaces/result.js"
 
-export type { TauriWorkspaceFS } from "../../interfaces/workspace.js"
-type FileInfo = Awaited<ReturnType<TauriWorkspaceFS["lstat"]>>
+interface FileInfo {
+  isFile: boolean
+  isDirectory: boolean
+  isSymlink: boolean
+  size: number
+  mode: number | null
+  nlink: number | null
+  fileAttributes: number | null
+  readonly?: boolean
+  mtime: Date | null
+  birthtime?: Date | null
+  ino: number | null
+  dev: number | null
+}
+
+/** 桌面宿主从 Tauri 文件系统插件 v2 提供的操作，供工作区驱动访问本机文件。 */
+export interface TauriWorkspaceFS {
+  exists(path: string): Promise<boolean>
+  lstat(path: string): Promise<FileInfo>
+  readDir?(path: string): Promise<readonly { name: string; isFile: boolean; isDirectory: boolean; isSymlink: boolean }[]>
+  open(path: string, options: { read?: boolean; write?: boolean; createNew?: boolean; mode?: number }): Promise<{
+    stat(): Promise<FileInfo>
+    read(buffer: Uint8Array): Promise<number | null>
+    write(buffer: Uint8Array): Promise<number>
+    close(): Promise<void>
+  }>
+  rename(from: string, to: string): Promise<void>
+  remove(path: string): Promise<void>
+}
+
 
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 const encoder = new TextEncoder()

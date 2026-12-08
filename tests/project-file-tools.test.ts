@@ -3,7 +3,7 @@ import test from "node:test"
 import type { Result } from "../src/kernel/result.js"
 import { MemoryStorage } from "../src/kernel/storage/storage.js"
 import { ToolRegistry, type ExecutionScope, type Grant } from "../src/kernel/tools/registry.js"
-import { registerProjectFileTools } from "../src/workspace/tools.js"
+import { registerProjectFileTools } from "../src/project/tools.js"
 import { ProjectManager } from "../src/project/manager.js"
 import { StorageWorkspaceFiles } from "../src/adapters/browser/storage-workspace.js"
 

@@ -8,9 +8,9 @@ import type { IStorage } from "../../interfaces/storage.js"
 import type { SessionOwnership } from "../../interfaces/session.js"
 import {
   type PromptTemplate, type PromptKind, promptTemplateSchema, type PromptInput, promptInputSchema
-} from "../../interfaces/host.js"
+} from "../../interfaces/config.js"
 
-export type { PromptTemplate, PromptInput, PromptKind } from "../../interfaces/host.js"
+export type { PromptTemplate, PromptInput, PromptKind } from "../../interfaces/config.js"
 
 export class PromptManager {
   private readonly catalog: Catalog<PromptTemplate[]>

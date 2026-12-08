@@ -1,12 +1,20 @@
 import { describe, failure, success } from "../../kernel/result.js"
 import { toJsonValue } from "../../kernel/storage/storage.js"
 import { resourceId } from "../../kernel/storage/coordination.js"
-import type { IndexedDBOptions, IStorage, JsonValue, StorageChange } from "../../interfaces/storage.js"
 import type { Result } from "../../interfaces/result.js"
+import type { IStorage, JsonValue, StorageChange } from "../../interfaces/storage.js"
+
+/** 打开浏览器数据库的设置。可指定数据库名，或传入宿主提供的 IndexedDB 工厂。 */
+export interface IndexedDBOptions {
+  name?: string
+  factory?: IDBFactory
+  /** 数据库升级时，在同一事务中按宿主规则处理已有记录。 */
+  version?: number
+  upgrade?: (records: IDBObjectStore, oldVersion: number) => void
+}
 
 const objectStore = "kv"
 
-export type { IndexedDBOptions } from "../../interfaces/storage.js"
 
 export class IndexedDBStorage implements IStorage {
   readonly coordinationId: string

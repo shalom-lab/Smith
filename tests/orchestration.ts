@@ -3,7 +3,7 @@ import { failure, success } from "../src/kernel/result.js"
 import type { AgentStandardEvent } from "../src/kernel/events.js"
 import type { LLMAdapter, ModelBinding, Reply } from "../src/kernel/model/adapter.js"
 import { Orchestrator, type AgentRole } from "../src/host/orchestration/orchestrator.js"
-import type { AgentReport, Delegation } from "../src/host/orchestration/protocol.js"
+import type { AgentReport, Delegation } from "../src/interfaces/orchestration.js"
 import { Smith } from "../src/smith.js"
 import type { Grant } from "../src/kernel/tools/registry.js"
 

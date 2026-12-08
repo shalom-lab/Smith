@@ -1,17 +1,31 @@
 import { describe, failure, success } from "../../kernel/result.js"
-import { Smith } from "../../smith.js"
+import type { Smith, SmithSessionOptions } from "../../smith.js"
+import type { AgentRuntime } from "../../kernel/runtime/agent.js"
 import type { Result } from "../../interfaces/result.js"
 import type { EventOrigin } from "../../interfaces/events.js"
-import type { Outcome, SmithSessionOptions } from "../../interfaces/runtime.js"
+import type { Outcome } from "../../interfaces/runtime.js"
 import type { Answer, ToolScope, Grant } from "../../interfaces/tools.js"
 import {
-  type SpawnRequest, spawnSchema, type OrchestratorOptions, type AgentReport, type CallerPermissions,
+  type SpawnRequest, spawnSchema, type AgentRole, type AgentReport, type CallerPermissions,
   type Delegation
 } from "../../interfaces/orchestration.js"
 import { validateAnswers } from "../../kernel/tools/questions.js"
 
 type Grants = NonNullable<SmithSessionOptions["grants"]>
-export type { AgentRole, OrchestratorOptions } from "../../interfaces/orchestration.js"
+export type { AgentRole } from "../../interfaces/orchestration.js"
+export {
+  spawnSchema, spawnToolSchema, type SpawnRequest, type CallerPermissions, type AgentReport, type Delegation
+} from "../../interfaces/orchestration.js"
+
+/** 配置多 Agent 的调度方式，包括可用角色、同时执行的任务数、排队上限及等待时的处理方式。 */
+export interface OrchestratorOptions {
+  roles: ReadonlyMap<string, AgentRole>
+  concurrency: number
+  /** 顶层委派等待空位的数量上限。池已满时拒绝嵌套任务继续排队等待。 */
+  maxQueued?: number
+  maxDepth?: number
+  handleWaiting?: (runtime: AgentRuntime, outcome: Extract<Outcome, { pending: unknown }>, signal: AbortSignal) => Promise<Result<Outcome>>
+}
 
 class AgentPool {
   private active = 0

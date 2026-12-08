@@ -7,15 +7,14 @@ import type { EventSink } from "../../interfaces/events.js"
 import type { Result } from "../../interfaces/result.js"
 import type { SessionOwnership } from "../../interfaces/session.js"
 import type { IStorage } from "../../interfaces/storage.js"
+import { providerSelectionSchema, type ProviderSelection } from "../../interfaces/model.js"
 import {
-  providerSchema, providerSelectionSchema, type ProviderInput, type ProviderInfo,
-  type ProviderSelection, type CredentialResolver, type ConnectionProbe
-} from "../../interfaces/model.js"
+  providerSchema, type ProviderInput, type ProviderInfo, type CredentialResolver, type ConnectionProbe
+} from "../../interfaces/config.js"
 import { resolveOpenAIProtocol } from "../../adapters/openai/protocol.js"
 
-export type {
-  ProviderSelection, ProviderInput, ProviderInfo, CredentialResolver, ConnectionProbe
-} from "../../interfaces/model.js"
+export type { ProviderSelection } from "../../interfaces/model.js"
+export type { ProviderInput, ProviderInfo, CredentialResolver, ConnectionProbe } from "../../interfaces/config.js"
 
 const catalogSchema = z.object({
   providers: z.array(providerSchema), selection: providerSelectionSchema.nullable(),

@@ -1,6 +1,7 @@
 import { z } from "zod"
 import { success, failure } from "../src/kernel/result.js"
-import { BrowserOwnership, MemoryOwnership } from "../src/kernel/session/ownership.js"
+import { MemoryOwnership } from "../src/kernel/session/ownership.js"
+import { BrowserOwnership } from "../src/adapters/browser/ownership.js"
 import { ToolRegistry, STALE_APPROVAL, type Grant } from "../src/kernel/tools/registry.js"
 
 function check(condition: unknown, message: string): asserts condition {

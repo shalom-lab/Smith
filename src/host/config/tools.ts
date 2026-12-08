@@ -1,6 +1,8 @@
 import { smithToolCategories } from "../../kernel/tools/categories.js"
 import { z } from "zod"
 import type { PromptManager } from "./prompts.js"
+import type { ProviderManager } from "./providers.js"
+import { redactText } from "../../kernel/logging/redact.js"
 import { waitWithSignal } from "../../kernel/abort.js"
 import { failure, success } from "../../kernel/result.js"
 import { splitsCharacter } from "../../kernel/text.js"
@@ -51,4 +53,45 @@ export function registerPromptPresetTools(registry: ToolRegistry,
           nextOffset: end < preset.content.length ? end : null })
       })
   })
+}
+
+const modelPage = {
+  cursor: z.number().int().nonnegative().optional(),
+  limit: z.number().int().min(1).max(32).optional()
+}
+
+function displayName(value: string) {
+  const text = redactText(value)
+  return text.length > 256 ? text.slice(0, 255) + "…" : text
+}
+
+interface ModelCatalogPage {
+  items: { providerId: string; providerName: string; modelName: string }[]
+  nextCursor: number | null
+}
+
+export function registerModelCatalogTool(registry: ToolRegistry, providers: Pick<ProviderManager, "list">): Result<void> {
+  return registry.registerBuiltinGroup(smithToolCategories.model, group => group.register("list_models",
+    "列出宿主配置的 Provider 和模型名称。每行一个模型，超过 256 字符的名称以省略号结尾。用 nextCursor 继续读取。",
+    z.strictObject(modelPage),
+    async ({ cursor = 0, limit = 10 }, signal): Promise<Result<ModelCatalogPage>> => {
+      try {
+        const result = await waitWithSignal(signal, () => providers.list())
+        if (!result.ok) return failure("读取模型目录失败")
+        const items: ModelCatalogPage["items"] = []
+        let offset = cursor
+        for (const { id, name, models } of result.data) {
+          if (offset >= models.length) {
+            offset -= models.length
+            continue
+          }
+          for (let index = offset; index < models.length; index++) {
+            if (items.length === limit) return success({ items, nextCursor: cursor + items.length })
+            items.push({ providerId: displayName(id), providerName: displayName(name), modelName: displayName(models[index]) })
+          }
+          offset = 0
+        }
+        return success({ items, nextCursor: null })
+      } catch { return failure(signal.aborted ? "读取模型目录已取消" : "读取模型目录失败") }
+    }))
 }

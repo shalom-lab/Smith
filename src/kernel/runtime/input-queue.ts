@@ -7,7 +7,7 @@ import type { TurnAction } from "./types.js"
 import type { Result } from "../../interfaces/result.js"
 import type { AgentInputQueue, Outcome, RuntimeOptions } from "../../interfaces/runtime.js"
 import type { InputRoute, InputQueueEntry, Session } from "../../interfaces/session.js"
-import { sameInputRoute } from "../../session/input-queue.js"
+import { sameInputRoute } from "../session/route.js"
 
 export async function appendInput(
   services: RuntimeServices,

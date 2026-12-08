@@ -1,11 +1,18 @@
 import { describe, failure, success } from "../kernel/result.js"
-import { IndexedDBStorage } from "../adapters/browser/indexeddb.js"
-import { SQLiteStorage } from "../adapters/sqlite.js"
-import { MemoryStorage, WebStorage } from "../kernel/storage/storage.js"
-import type { HostStorage, SQLiteDatabase } from "../interfaces/storage.js"
+import { IndexedDBStorage } from "./browser/indexeddb.js"
+import { SQLiteStorage, type SQLiteDatabase } from "./sqlite.js"
+import { MemoryStorage } from "../kernel/storage/storage.js"
+import { WebStorage } from "./browser/web-storage.js"
+import type { IStorage } from "../interfaces/storage.js"
 import type { Result } from "../interfaces/result.js"
 
-export type { HostStorage } from "../interfaces/storage.js"
+/** 宿主选好的存储组合。config 存配置，records 存记录，close 用于释放资源。 */
+export interface HostStorage {
+  config: IStorage
+  records: IStorage
+  backend: "sqlite" | "indexeddb" | "web-storage" | "memory"
+  close(): void
+}
 
 /** Convenience for host composition. Explicit drivers always remain available to each manager. */
 export async function openHostStorage(options: { sqlite?: SQLiteDatabase; databaseName?: string;

@@ -10,7 +10,7 @@ import type {
   Message, ModelBinding, ModelRequest, ToolSpec, ContextBuilder, ContextSections
 } from "../../interfaces/model.js"
 import type { InputRoute, Session, SessionStore } from "../../interfaces/session.js"
-import { sameInputRoute } from "../../session/input-queue.js"
+import { sameInputRoute } from "../session/route.js"
 
 export function finalModelRequest(request: ModelRequest, scope?: string): ModelRequest {
   return { ...request, ...(request.model && { model: { ...request.model } }),

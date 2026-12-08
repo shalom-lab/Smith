@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { waitWithSignal } from "../../kernel/abort.js"
 import { describe, failure, success } from "../../kernel/result.js"
-import { BrowserOwnership } from "../../kernel/session/ownership.js"
+import { BrowserOwnership } from "./ownership.js"
 import { storageOwner } from "../../kernel/storage/coordination.js"
 import { validateWorkspacePath, validateWorkspaceText } from "../../workspace/files.js"
 import type { Result } from "../../interfaces/result.js"

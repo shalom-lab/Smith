@@ -290,3 +290,12 @@ export interface MessageExcerpt extends Pick<HistoryMatch, "messageId" | "role" 
   totalLength: number
   nextOffset?: number
 }
+
+export const planStepsSchema = z.array(z.strictObject({
+  description: z.string().trim().min(1), status: z.enum(["pending", "in_progress", "completed"])
+}))
+
+export const planSchema = z.strictObject({ version: z.number().int().nonnegative(), steps: planStepsSchema })
+
+/** 某次任务的计划及版本。更新方可据此检查是否有人先修改了计划。 */
+export type PlanSnapshot = z.infer<typeof planSchema>

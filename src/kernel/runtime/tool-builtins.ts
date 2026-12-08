@@ -9,7 +9,7 @@ import type { ToolCall, ToolSpec } from "../../interfaces/model.js"
 import type { Session } from "../../interfaces/session.js"
 import { answersSchema } from "../../interfaces/tools.js"
 import { type SpawnRequest, spawnSchema, type AgentReport, type Delegation } from "../../interfaces/orchestration.js"
-import { spawnToolSchema } from "../../host/orchestration/protocol.js"
+import { spawnToolSchema } from "../../interfaces/orchestration.js"
 
 const parseReport = createToolResultParser(z.object({
   agentId: z.string(), sessionId: z.string(), subTraceId: z.string(), text: z.string()

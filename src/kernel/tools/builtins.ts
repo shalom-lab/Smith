@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { spawnToolSchema } from "../../host/orchestration/protocol.js"
+import { spawnToolSchema } from "../../interfaces/orchestration.js"
 import type { ToolSpec } from "../../interfaces/model.js"
 import { toolCategorySchema, askSchema } from "../../interfaces/tools.js"
 

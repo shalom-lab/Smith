@@ -1,7 +1,6 @@
 import { z } from "zod"
 import { StoredSessionDirectory } from "./store.js"
 import { ManagedSessionWorkspaces, sessionWorkspaceLock } from "./workspaces.js"
-import type { PromptManager } from "../host/config/prompts.js"
 import { emitSafely } from "../kernel/events.js"
 import { failure, success } from "../kernel/result.js"
 import { forContinuationScope } from "../kernel/model/continuation.js"
@@ -9,6 +8,7 @@ import { toJsonValue } from "../kernel/storage/storage.js"
 import { storedMessageSchema } from "./codec.js"
 import { loadIndexedHistory } from "./history-reader.js"
 import type { ProjectManager } from "../interfaces/project.js"
+import type { PromptSource } from "../interfaces/config.js"
 import type { EventSink } from "../interfaces/events.js"
 import type { Result } from "../interfaces/result.js"
 import type { IStorage } from "../interfaces/storage.js"
@@ -59,7 +59,7 @@ export class SessionManager implements Manager {
   private readonly directory: SessionDirectoryStore
   private readonly unreadable = new Set<string>()
   constructor(metadata: SessionDirectoryStore | IStorage, private readonly sessions: ManagedSessionStore,
-    private readonly prompts?: Pick<PromptManager, "get" | "getDefault"> & Partial<Pick<PromptManager, "kind">>,
+    private readonly prompts?: PromptSource,
     private readonly resources: readonly SessionResource[] = [], private readonly events?: EventSink,
     private readonly projects?: Pick<ProjectManager, "withActive" | "withProject" | "listMounts">) {
     this.directory = "edit" in metadata ? metadata : new StoredSessionDirectory(metadata, sessions.ownership)

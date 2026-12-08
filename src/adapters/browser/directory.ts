@@ -1,5 +1,5 @@
 import { failure, success } from "../../kernel/result.js"
-import { BrowserOwnership } from "../../kernel/session/ownership.js"
+import { BrowserOwnership } from "./ownership.js"
 import { MAX_WORKSPACE_BYTES, validateWorkspaceText } from "../../workspace/files.js"
 import { validateNativeWorkspacePath } from "../../workspace/native-policy.js"
 import type { Result } from "../../interfaces/result.js"

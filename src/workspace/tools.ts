@@ -6,10 +6,8 @@ import { splitsCharacter } from "../kernel/text.js"
 import { validateWorkspacePath, validateWorkspaceText } from "./files.js"
 import { boundGuardRevision, STALE_APPROVAL, type ToolRegistry } from "../kernel/tools/registry.js"
 import type { Result } from "../interfaces/result.js"
-import type { ApprovalBinding, ExecutionScope, GuardedTool } from "../interfaces/tools.js"
-import type { WorkspaceEntry, WorkspaceFiles, WorkspaceText } from "../interfaces/workspace.js"
-import type { SessionWorkspaces } from "../interfaces/session.js"
-import type { ProjectManager, ProjectWorkspace } from "../interfaces/project.js"
+import type { ApprovalBinding, ExecutionScope, GuardedTool, ToolScope } from "../interfaces/tools.js"
+import type { WorkspaceEntry, WorkspaceFiles, WorkspaceMount, WorkspaceText } from "../interfaces/workspace.js"
 
 const pathSchema = z.string().min(1).describe("Path relative to the host workspace. Use / between components.")
   .transform((path, ctx) => {
@@ -105,13 +103,20 @@ const mountsInput = z.strictObject({
   cursor: z.string().min(1).optional(),
   limit: z.number().int().min(1).max(64).default(16)
 })
-type ScopedFiles = {
+/** Mount lookups a project or session grants to file tools. Access is checked against the task's scope. */
+export interface MountAccess {
+  listMounts(scope: ToolScope): Promise<Result<readonly (WorkspaceMount & { source?: "project" | "session" })[]>>
+  withMount<T>(scope: ToolScope, mountId: string | undefined, access: "read" | "write",
+    work: (mount: WorkspaceMount) => Promise<Result<T>>): Promise<Result<T>>
+}
+/** kind selects the approval revision and whether the task scope must carry session mounts. */
+export interface MountedFiles {
   kind: "session" | "project"
-  mounts: Pick<ProjectManager, "withMount" | "listMounts">
+  mounts: MountAccess
   scopeId: string
   resolveWorkspace: (workspaceId: string) => WorkspaceFiles
 }
-type MountTarget = { scopeId: string; mount: ProjectWorkspace }
+type MountTarget = { scopeId: string; mount: WorkspaceMount }
 type SelectedMount = { mountId?: string }
 
 /** A single workspace retains its original schemas, result shapes and persisted write approvals. */
@@ -119,19 +124,12 @@ export function registerFileTools(registry: ToolRegistry, files: WorkspaceFiles,
   return installFiles(registry, { files }, binding)
 }
 
-/** Bind a registry to one project and resolve only mounts authorized for the current task. */
-export function registerProjectFileTools(registry: ToolRegistry, projects: ScopedFiles["mounts"], projectId: string,
-  resolveWorkspace: (workspaceId: string) => WorkspaceFiles, binding?: ApprovalBinding): Result<void> {
-  return installFiles(registry, { kind: "project", mounts: projects, scopeId: projectId, resolveWorkspace }, binding)
+/** Install file tools whose root is resolved per call from the mounts granted to the current task. */
+export function registerMountedFileTools(registry: ToolRegistry, source: MountedFiles, binding?: ApprovalBinding): Result<void> {
+  return installFiles(registry, source, binding)
 }
 
-/** Install file tools for the combined project and session workspace grants. */
-export function registerSessionFileTools(registry: ToolRegistry, mounts: Pick<SessionWorkspaces, "listMounts" | "withMount">,
-  sessionId: string, resolveWorkspace: (workspaceId: string) => WorkspaceFiles, binding?: ApprovalBinding): Result<void> {
-  return installFiles(registry, { kind: "session", mounts, scopeId: sessionId, resolveWorkspace }, binding)
-}
-
-function installFiles(registry: ToolRegistry, source: { files: WorkspaceFiles } | ScopedFiles, binding?: ApprovalBinding) {
+function installFiles(registry: ToolRegistry, source: { files: WorkspaceFiles } | MountedFiles, binding?: ApprovalBinding) {
   const scoped = "mounts" in source ? source : undefined
   const accessDenied = () => failure("本次任务没有对应的目录授权", 403)
   async function withFiles<T>(mountId: string | undefined, execution: ExecutionScope | undefined, access: "read" | "write",

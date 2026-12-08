@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { sameInputRoute } from "../kernel/session/route.js"
 import { describe, failure, success } from "../kernel/result.js"
 import type { Result } from "../interfaces/result.js"
 import type { IStorage } from "../interfaces/storage.js"
@@ -8,10 +9,6 @@ import {
 
 export { expectedModelSchema, type InputRoute, type InputQueueEntry } from "../interfaces/session.js"
 
-export function sameInputRoute(actual: InputRoute | undefined, expected: InputRoute | undefined): boolean {
-  return !expected || (!!actual && actual.providerId === expected.providerId && actual.modelName === expected.modelName &&
-    (expected.routeKey === undefined || expected.routeKey === actual.routeKey))
-}
 const storedInputs = z.array(inputQueueEntrySchema)
 
 /** 用宿主存储保存每个会话的输入。队列使用独立的锁，模型运行期间仍可提交消息。 */

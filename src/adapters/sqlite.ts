@@ -1,9 +1,20 @@
 import { describe, failure, success } from "../kernel/result.js"
 import { toJsonValue } from "../kernel/storage/storage.js"
-import type { SQLiteDatabase, IStorage, JsonValue } from "../interfaces/storage.js"
 import type { Result } from "../interfaces/result.js"
+import type { IStorage, JsonValue } from "../interfaces/storage.js"
 
-export type { SQLiteDatabase } from "../interfaces/storage.js"
+/** SQLite 存储驱动向宿主借用的数据库操作。打开数据库、准备语句是同步的，语句读写可以异步完成。 */
+export interface SQLiteDatabase {
+  /** 返回稳定的主数据库绝对路径，例如 node:sqlite 提供的路径。 */
+  location?(): string | null
+  exec(sql: string): void | SQLiteDatabase
+  prepare(sql: string): {
+    get(...parameters: string[]): unknown
+    run(...parameters: string[]): unknown
+    all?(...parameters: string[]): unknown
+  }
+}
+
 type Statement = ReturnType<SQLiteDatabase["prepare"]>
 
 // TEXT preserves existing keys. A distinct SQL storage class represents JS strings

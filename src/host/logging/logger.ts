@@ -1,18 +1,19 @@
 import { z } from "zod"
-import type { EventBus } from "../../kernel/events.js"
 import { describe, failure, success } from "../../kernel/result.js"
 import { storageOwner } from "../../kernel/storage/coordination.js"
 import { toJsonValue } from "../../kernel/storage/storage.js"
-import { redactData, redactText } from "./redact.js"
+import { redactData, redactText } from "../../kernel/logging/redact.js"
+import { eventMessage } from "../../kernel/logging/attach.js"
 import type { Result } from "../../interfaces/result.js"
 import type { SessionOwnership } from "../../interfaces/session.js"
-import type { IStorage, JsonValue } from "../../interfaces/storage.js"
+import type { IStorage } from "../../interfaces/storage.js"
 import {
   logEntrySchema, type LogEntry, type LogFilter, type LogLevel, type LogContext, type LogPage,
   type Logger, type LogStore
 } from "../../interfaces/logging.js"
 
 export type { LogEntry, LogLevel, LogContext, LogFilter, LogPage, Logger, LogStore } from "../../interfaces/logging.js"
+export { attachLogger } from "../../kernel/logging/attach.js"
 
 const countKey = "smith:logs:v1:count"
 const pageKey = (index: number) => `smith:logs:v1:page:${index}`
@@ -21,9 +22,6 @@ const retentionKey = "smith:logs:v1:retention"
 const retentionSchema = z.strictObject({ first: z.number().int().nonnegative(), cleaned: z.number().int().nonnegative() })
 const archiveSchema = z.strictObject({ version: z.literal(1), entries: z.array(logEntrySchema) })
 
-function eventMessage(phase: unknown, message: string): string {
-  return phase === "model_delta" || phase === "done" || phase === "output_truncated" || phase === "tool_progress" ? phase : message
-}
 
 function redactEntry(entry: LogEntry): LogEntry {
   const data = entry.data
@@ -203,23 +201,3 @@ export class DiagnosticLogger implements Logger {
 }
 
 /** A diagnostic subscriber observes events without interrupting their producers. */
-export function attachLogger(bus: Pick<EventBus, "subscribe">, logger: Logger,
-  onFailure?: (message: string) => unknown): () => void {
-  return bus.subscribe((event, standard) => {
-    const { agentId, sessionId, traceId, subTraceId, callId, timestamp, phase, type, content } = standard
-    // A token stream may split credentials across arbitrary boundaries. The bus still serves
-    // the raw stream to UI subscribers; diagnostics record the model_start/end boundary instead.
-    if (phase === "model_delta") return
-    const failedTool = event.type === "tool_result" && event.code !== 0
-    const level = type === "error" || failedTool ? "error" : "info"
-    const data: JsonValue = event.type === "tool_result" ? { phase, type, code: event.code } : { phase, type }
-    try {
-      const message = redactText(eventMessage(phase, content))
-      const result = logger.log(level, message, { agentId, sessionId, traceId, subTraceId, callId, timestamp, data })
-      if (result) return result.then(
-        logged => { if (!logged.ok) return onFailure?.(logged.msg) },
-        error => onFailure?.(describe(error))
-      )
-    } catch (error) { return onFailure?.(describe(error)) }
-  })
-}

@@ -3,21 +3,17 @@ import { z } from "zod"
 import { Catalog } from "../kernel/storage/catalog.js"
 import { sessionMetaSchema, type SessionMeta, type SessionDirectoryStore, type ManagedSessionStore } from "../interfaces/session.js"
 import type { IStorage } from "../interfaces/storage.js"
-import { MemoryStorage, WebStorage, WebStorageReaderWriter } from "../kernel/storage/storage.js"
+import { MemoryStorage } from "../kernel/storage/storage.js"
 import { SessionHistoryPages, type SessionStorage } from "./history-pages.js"
-import { BrowserOwnership, MemoryOwnership } from "../kernel/session/ownership.js"
+import { MemoryOwnership } from "../kernel/session/ownership.js"
 import { StoredSessionInputQueue } from "./input-queue.js"
-import type { Session, SessionStore, PagedSessionStore, SessionOwnership } from "../interfaces/session.js"
+import type { Session, PagedSessionStore, SessionOwnership } from "../interfaces/session.js"
 import type { Result } from "../interfaces/result.js"
 import type { EventSink, EventOrigin } from "../interfaces/events.js"
 export type {
   Pending, PendingApproval, Session, SessionPending, HistoryPage, SessionStore, PagedSessionStore
 } from "../interfaces/session.js"
 
-export function isPagedSessionStore(store: SessionStore): store is PagedSessionStore {
-  return typeof store.loadRecent === "function" && typeof store.saveRecent === "function" &&
-    typeof store.prependHistory === "function" && typeof store.archivedCallIds === "function"
-}
 const localAccess = new MemoryOwnership()
 export class StoredSessionDirectory extends Catalog<SessionMeta[]> implements SessionDirectoryStore {
   constructor(storage: IStorage, ownership?: SessionOwnership) {
@@ -82,15 +78,3 @@ export class StoredSessions implements PagedSessionStore, ManagedSessionStore {
 export class MemorySessions extends StoredSessions {
   constructor(events?: EventSink) { super(new MemoryStorage(), events, new MemoryOwnership()) }
 }
-type SessionWebStorage = Pick<Storage, "getItem" | "setItem"> & Partial<Pick<Storage, "removeItem">>
-function hasRemoveItem(storage: SessionWebStorage): storage is Required<SessionWebStorage> {
-  return typeof storage.removeItem === "function"
-}
-export class BrowserSessions extends StoredSessions {
-  constructor(storage: SessionWebStorage, events?: EventSink, ownership?: SessionOwnership) {
-    super(hasRemoveItem(storage) ? new WebStorage(storage) : new WebStorageReaderWriter(storage), events, ownership ?? new BrowserOwnership())
-    // Legacy direct snapshot access also works in hosts without the Web Locks API.
-    if (!ownership && !globalThis.navigator?.locks) this.pageOwner = undefined
-  }
-}
-
