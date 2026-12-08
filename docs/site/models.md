@@ -21,7 +21,47 @@ type ContextBuilder = (
 ) => Result<ModelRequest> | Promise<Result<ModelRequest>>
 ```
 
-`Budget.window`、`reserve` 和 `count(request)` 必须使用同一计量单位。预算包含工具声明，并为输出预留空间。裁剪历史时要把 assistant 的工具调用和对应结果一起保留。当前任务的调用和结果保持完整。已经结束的旧工具轮放不下时，换成工具的 `receipt` 短纸条，不改正式历史。分页历史允许从最近一页向前扩展。宿主可用 `context.previewUsage(draft)` 在用户发送前估算请求大小。[上下文选择](https://github.com/shalom-lab/Smith/blob/main/src/kernel/model/context.ts) · [分页预算测试](https://github.com/shalom-lab/Smith/blob/main/tests/paged-context.ts)
+`Budget.window`、`reserve` 和 `count(request)` 必须使用同一计量单位。预算包含工具声明，并为输出预留空间。裁剪历史时要把 assistant 的工具调用和对应结果一起保留。当前任务的调用和结果保持完整。已经结束的旧工具轮放不下时，换成工具的 `receipt` 短纸条，不改正式历史。分页历史允许从最近一页向前扩展。宿主可用 `context.previewUsage(draft)` 在用户发送前估算请求大小。窗口里哪一段会真正发给模型，见下一节。[上下文选择](https://github.com/shalom-lab/Smith/blob/main/src/kernel/model/context.ts) · [用量估算](https://github.com/shalom-lab/Smith/blob/main/src/kernel/model/context-usage.ts) · [分页预算测试](https://github.com/shalom-lab/Smith/blob/main/tests/paged-context.ts)
+
+## 窗口里实际发出去的是哪一段
+
+> **通俗解释**：窗口是模型的容量，不是每次请求的长度。发出去的只有这次挑中的内容。预留和空位留在我们自己的账本上。
+
+会话保存完整历史，可以比窗口长。每一步问模型之前，从历史里挑出放得下的部分，体积记为 `used`。`reserved` 是故意留给模型写回复的空间，`remaining` 是还没用上的余量。这两段都不会变成请求正文。
+
+`remaining = window − used − reserved`。只减 `used` 会把输出预留误当成还能继续塞历史的空位。`used + reserved` 超过 `window` 时，这次请求直接失败，不会悄悄裁掉当前任务。
+
+下面用一组凑整的数字。真实会话的数字来自宿主的 `budget.count`，单位可以是 `tokens`、`bytes` 或 `units`。
+
+| 名字 | 数量 | 占窗口 | 会不会发给模型 |
+| --- | --- | --- | --- |
+| `window` | 100,000 | 100% | 否。这是容量上限 |
+| `used` | 68,000 | 68% | 是。只有这一段走线上 |
+| `reserved` | 16,000 | 16% | 否。留给模型写回复 |
+| `remaining` | 16,000 | 16% | 否。还空着 |
+
+模型的回复回来后，整段写入会话历史，不写入这张用量图。下一步按变长之后的历史重新挑，`used` 的内容会变，窗口大小不变。用量随回复存在会话上，界面用 `runtime.context.getUsage()` 读取；发送前可以用 `previewUsage(draft)` 估算。
+
+### `used` 里面有什么
+
+保存下来的 `breakdown` 只含 `used`，不含 `reserved` 和 `remaining`。每一项的 `percent` 都是占整个窗口的比例，加起来等于 `usedPercent`，不是把已用部分再归一成 100%。某类这次没出现就不会进列表。
+
+| 分项 | 这份例子 | 占窗口 | 放的是什么 |
+| --- | --- | --- | --- |
+| `overhead` | 2,000 | 2% | 空请求本身的开销，例如模型名等固定外壳 |
+| `system` | 4,000 | 4% | 会话自己的系统提示 |
+| `instructions` | 2,000 | 2% | 宿主另加的指令，和系统提示放在一起 |
+| `memory` | 3,000 | 3% | 宿主给的会话记忆，按参考资料放进去 |
+| `plan` | 2,000 | 2% | 当前任务计划 |
+| `workspace` | 3,000 | 3% | 工作区环境说明 |
+| `conversation` | 22,000 | 22% | 对话正文：用户的话和模型的文字回复 |
+| `toolCalls` | 6,000 | 6% | 模型发出的工具调用 |
+| `toolResults` | 16,000 | 16% | 工具返回的结果。旧轮放不下时这里变成短纸条 |
+| `tools` | 8,000 | 8% | 这次对模型可见的工具定义 |
+
+计数器无法逐项相减时，整份并成一条 `unattributed`。宿主把 `budget.usageBreakdown` 设为 `false` 时也只给这一条。
+
+供应商回复里的 `inputTokens` / `outputTokens` 是另一份数，只出现在回复和 `model_end` 事件里，不拆进这些分项，也不改 `usedPercent`。这份图的 `estimated` 固定为 `true`。
 
 ## 生成契约与协议路由
 
