@@ -18,7 +18,7 @@ export type { AgentReport, Delegation, DelegationContext, AgentRole, SpawnReques
 export type { NotifyType, Result } from "./result.js"
 export type { AgentContext, RuntimeOptions, ModelSource, SessionModels, RuntimeSessionOptions } from "./runtime.js"
 export type {
-  SessionManager, SessionDirectoryStore, SessionResource, SessionStatus, SessionNote,
+  SessionDirectoryStore, SessionResource, SessionStatus, SessionNote,
   SessionNotePage, HistoryMatch, HistorySearchPage, MessageExcerpt, NewSession, SessionMeta, SessionWorkspace, SessionWorkspaces,
   ContextUsageSnapshot, SessionNoteInput, SessionNoteSummary, HistorySearch, MessageRead, PlanSnapshot
 } from "./session.js"
@@ -38,6 +38,6 @@ export type {
 } from "./tools.js"
 export type {
   WorkspaceText, WorkspaceWrite, WorkspaceEntry, WorkspaceDirectoryListing, WorkspaceFiles,
-  Workspace, WorkspaceMount, WorkspaceRecord, WorkspaceStore, WorkspaceManager
+  Workspace, WorkspaceMount, WorkspaceRecord, WorkspaceStore
 } from "./workspace.js"
-export type { ProjectAccessSnapshot, Project, ProjectWorkspace, ProjectWorkspaceMode, StoredProject, ProjectManager, ProjectStore } from "./project.js"
+export type { ProjectAccessSnapshot, Project, ProjectWorkspace, ProjectWorkspaceMode, StoredProject, ProjectStore } from "./project.js"

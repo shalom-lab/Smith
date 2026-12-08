@@ -2,6 +2,13 @@
 export * from "./kernel/index.js"
 export * from "./smith.js"
 
+// Contracts: the types every layer depends on, plus the codes and schemas hosts check against.
+export * from "./interfaces/index.js"
+export {
+  STOPPED_CALL, UNKNOWN_OUTCOME, INVALID_COMMAND, SUSPEND_REASONS, taskCommandSchema, taskOutcomeSchema, taskStateSchema
+} from "./interfaces/task.js"
+export { TOOL_ERRORS } from "./interfaces/tools.js"
+
 // Domains: each owns its schemas, storage and tool definitions.
 export * from "./session/store.js"
 export * from "./session/manager.js"
