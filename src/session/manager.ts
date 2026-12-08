@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { StoredSessionDirectory } from "./store.js"
 import { ManagedSessionWorkspaces, sessionWorkspaceLock } from "./workspaces.js"
-import { emitSafely } from "../kernel/events.js"
+import { emitHost } from "../kernel/events.js"
 import { failure, success } from "../kernel/result.js"
 import { forContinuationScope } from "../kernel/model/continuation.js"
 import { toJsonValue } from "../kernel/storage/storage.js"
@@ -132,7 +132,7 @@ export class SessionManager implements Manager {
         await this.forget(id)
         return saved
       }
-      emitSafely(this.events, { type: "session_created", sessionId: id, detail: "会话已创建" })
+      emitHost(this.events, { type: "session_created", sessionId: id, detail: "会话已创建" })
       return success(meta)
     })
   }
@@ -231,7 +231,7 @@ export class SessionManager implements Manager {
       changed = true
       return success(undefined)
     }, () => {
-      if (changed) emitSafely(this.events, { type: "session_model_changed", sessionId: id, detail: "会话模型已更新" })
+      if (changed) emitHost(this.events, { type: "session_model_changed", sessionId: id, detail: "会话模型已更新" })
     })
   }
 
@@ -255,7 +255,7 @@ export class SessionManager implements Manager {
         changed = true
         return success(undefined)
       }, () => {
-        if (changed) emitSafely(this.events, { type: "session_project_changed", sessionId: id, detail: "会话所属项目已更新" })
+        if (changed) emitHost(this.events, { type: "session_project_changed", sessionId: id, detail: "会话所属项目已更新" })
       })
       if (projectId === null) return commit()
       if (!this.projects) return failure("设置会话所属项目需要项目管理器", 400)
@@ -271,7 +271,7 @@ export class SessionManager implements Manager {
       item.title = title.trim()
       item.updatedAt = Date.now()
       return success(undefined)
-    }, () => emitSafely(this.events, { type: "session_renamed", sessionId: id, detail: "会话已重命名" }))
+    }, () => emitHost(this.events, { type: "session_renamed", sessionId: id, detail: "会话已重命名" }))
   }
 
   /** 编辑会话需要空闲：没有任务，也没有人持有会话锁。持锁期间运行时无法开始新任务。 */
@@ -305,7 +305,7 @@ export class SessionManager implements Manager {
     const forgotten = await this.sessions.lock.run(sessionWorkspaceLock(id), () => this.forget(id))
     if (forgotten.ok) {
       this.unreadable.delete(id)
-      emitSafely(this.events, { type: "session_deleted", sessionId: id, detail: "会话已删除" })
+      emitHost(this.events, { type: "session_deleted", sessionId: id, detail: "会话已删除" })
     }
     return forgotten
   }
@@ -397,7 +397,7 @@ export class SessionManager implements Manager {
     })
     if (cleared.ok) {
       this.unreadable.delete(id)
-      emitSafely(this.events, { type: "session_cleared", sessionId: id, detail: "聊天记录已清空" })
+      emitHost(this.events, { type: "session_cleared", sessionId: id, detail: "聊天记录已清空" })
     }
     return cleared
   }

@@ -13,8 +13,8 @@ const page = {
 }
 
 const diagnosticPhases: ReadonlySet<string> = new Set<AgentEvent["type"]>([
-  "session_loaded", "session_saved", "session_model_changed", "session_project_changed", "session_workspaces_changed", "session_error", "notes_changed",
-  "context_ready", "model_capabilities", "model_start", "model_end", "task_started",
+  "session_saved", "session_model_changed", "session_project_changed", "session_workspaces_changed", "session_error", "notes_changed",
+  "context_ready", "model_start", "model_end", "task_started",
   "suspended", "tool_call", "tool_progress", "tool_result", "error", "stopped", "done", "output_truncated"
 ])
 

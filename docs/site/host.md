@@ -44,4 +44,6 @@ if (result.ok && result.data.status === 'done') console.log(result.data.text)
 
 `smith.events.subscribe((event, standard) => …)` 返回取消订阅函数。用 `event.type` 区分模型增量、工具结果和挂起事件；用 `standard.traceId` 关联执行链。工具事件带有 `callId`。关闭界面组件时取消订阅，关闭宿主时调用 `smith.close()` 解绑日志器。
 
+事件仍走同一条总线。`KernelEvent` 是任务正在做的事：模型生成、工具调用、挂起和结束，以及工具目录的注册和撤销。`HostEvent` 是配置、提示词、供应商、项目、工作区文件、会话管理和输入队列。运行时不根据宿主事件做决定。`AgentEvent` 是两者的并集，界面不用订两次。
+
 [装配实现](https://github.com/shalom-lab/Smith/blob/main/src/smith.ts) · [事件定义](https://github.com/shalom-lab/Smith/blob/main/src/interfaces/events.ts) · [CLI 接入示例](https://github.com/shalom-lab/Smith/blob/main/examples/smith.ts)

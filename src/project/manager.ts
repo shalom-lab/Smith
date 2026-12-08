@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { workspaceMountInputSchema } from "../interfaces/workspace.js"
 import { StoredProjects } from "./store.js"
-import { emitSafely } from "../kernel/events.js"
+import { emitHost } from "../kernel/events.js"
 import { failure, success } from "../kernel/result.js"
 import type { EventSink } from "../interfaces/events.js"
 import type { Result } from "../interfaces/result.js"
@@ -49,7 +49,7 @@ export class ProjectManager implements Manager {
 
   private async edit<T>(change: (projects: StoredProject[]) => Result<T>) {
     const result = await this.store.edit(change)
-    if (result.ok) emitSafely(this.events, { type: "projects_changed", detail: "项目已更新" })
+    if (result.ok) emitHost(this.events, { type: "projects_changed", detail: "项目已更新" })
     return result
   }
 

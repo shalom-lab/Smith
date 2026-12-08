@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { emitSafely } from "../kernel/events.js"
+import { emitHost } from "../kernel/events.js"
 import { describe, failure, success } from "../kernel/result.js"
 import { storageLock } from "../kernel/storage/coordination.js"
 import { removeIfPresent } from "../kernel/storage/remove.js"
@@ -103,7 +103,7 @@ export class SessionNotes {
         const confirmed = await this.count(sessionId)
         if (!confirmed.ok || confirmed.data !== sequence) return published
       }
-      emitSafely(this.events, { type: "notes_changed", sessionId, detail: "saved" })
+      emitHost(this.events, { type: "notes_changed", sessionId, detail: "saved" })
       return success(summary)
     })
   }
@@ -162,7 +162,7 @@ export class SessionNotes {
         if (!unlisted.ok) return unlisted
       }
       const removed = await removeIfPresent(this.storage, headerKey)
-      if (removed.ok && count > 0) emitSafely(this.events, { type: "notes_changed", sessionId, detail: "cleared" })
+      if (removed.ok && count > 0) emitHost(this.events, { type: "notes_changed", sessionId, detail: "cleared" })
       return removed
     })
   }

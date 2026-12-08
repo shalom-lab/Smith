@@ -1,4 +1,4 @@
-export type { AgentEvent, EventOrigin, AgentStandardEvent, EventSink } from "./events.js"
+export type { AgentEvent, KernelEvent, HostEvent, EventOrigin, AgentStandardEvent, EventSink } from "./events.js"
 export type { WorkerPort, SlashCommand, SlashOutcome } from "./host.js"
 export type {
   OpenAIProtocol, ProviderInput, ProviderInfo, CredentialResolver, ConnectionProbe,

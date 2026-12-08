@@ -1,4 +1,4 @@
-import { emitSafely } from "../events.js"
+import { emitKernel } from "../events.js"
 import { failure, success } from "../result.js"
 import { inspectDefinition, isApprovable } from "./definition.js"
 import { buildAccess } from "./access.js"
@@ -56,18 +56,18 @@ export class ToolRegistry implements ToolCatalog {
         for (const tool of [...this.entries.values()]) {
           if (tool.connection !== connection) continue
           this.entries.delete(tool.def.name)
-          emitSafely(this.events, { type: "tool_unregistered", detail: tool.def.name })
+          emitKernel(this.events, { type: "tool_unregistered", detail: tool.def.name })
         }
       }, { once: true })
     }
     for (const tool of installed) this.entries.set(tool.def.name, tool)
-    for (const tool of installed) emitSafely(this.events, { type: "tool_registered", detail: tool.def.name })
+    for (const tool of installed) emitKernel(this.events, { type: "tool_registered", detail: tool.def.name })
     return success(undefined)
   }
 
   unregister(name: string): Result<void> {
     if (!this.entries.delete(name)) return failure("工具尚未注册", 404)
-    emitSafely(this.events, { type: "tool_unregistered", detail: name })
+    emitKernel(this.events, { type: "tool_unregistered", detail: name })
     return success(undefined)
   }
 

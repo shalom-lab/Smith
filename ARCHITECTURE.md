@@ -59,7 +59,7 @@ export function createSmith(currentModel: () => ModelBinding, sessionData: IStor
 
 - **公共门面**（`Smith`、`AgentRuntime`、`SessionStore`、`ToolRegistry` 等）返回 `Result`，不把未捕获异常交给宿主。不合法的任务命令返回 409 并附上当前状态。
 - **平台适配器内部**可以 `throw`；进入公共门面时用 `describe` / `failure` / `alertFailure` 收敛。`notifyType: "alert"` 表示阻断或高危失败，普通业务失败用 `"toast"`。
-- **事件**：宿主优先订阅 `EventBus.subscribe` 拿到的结构化 `AgentEvent`；`AgentStandardEvent` 是面向简单 UI 的薄映射，由总线在 `emit` 时同步生成。Worker 通道转发 `{ event, standard }`。
+- **事件**：一条总线。`KernelEvent` 是任务执行和工具目录，`HostEvent` 是配置、项目、工作区和会话管理；订阅方拿到的 `AgentEvent` 是两者的并集。`AgentStandardEvent` 是面向简单 UI 的薄映射，由总线在 `emit` 时同步生成。Worker 通道转发 `{ event, standard }`。
 - **运行时内部**：`agent.ts` 是入口，负责会话锁、停止和命令路由；`commands.ts` 校验命令并生成状态变化；`runner.ts` 驱动步循环；`step.ts` 执行一步模型请求；`tool-calls.ts` 执行工具调用；`stop.ts` 收尾；`operations.ts` 核实结果未知的操作。[运行时目录](src/kernel/runtime/)
 
 ### 配置、提示词预设和斜杠命令

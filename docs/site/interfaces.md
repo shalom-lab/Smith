@@ -49,7 +49,7 @@ import type { LLMAdapter, SessionStore, WorkspaceFiles } from 'smith-agent-harne
 | [存储](./sessions) | `IStorage`、`StorageChange` | 将会话和配置所用的 JSON 数据写入宿主选择的后端。 |
 | [MCP](./tools) | `McpToolClient`、`McpCatalogOptions`、`McpSessionHost` | 接入远端工具时由宿主提供已连接的客户端。向外提供会话时由宿主选定会话和权限。 |
 | [多 Agent 编排](./orchestration) | `Delegation`、`AgentRole`、`OrchestratorOptions` | 父 Agent 在授权范围内把任务交给子 Agent，再收取结果。 |
-| [事件](./host) | `AgentEvent`、`EventOrigin`、`EventSink` | 把生成、工具调用和等待状态告知订阅方。 |
+| [事件](./host) | `KernelEvent`、`HostEvent`、`AgentEvent`、`EventOrigin`、`EventSink` | 一条总线。内核事件报告生成、工具和等待；宿主事件报告配置和会话管理。 |
 | [结果](./host) | `Result<T>` | 调用者根据 `ok` 决定读取数据还是处理失败。 |
 | [日志](./host) | `Logger`、`LogStore` | 宿主可以接收诊断消息，也可以保存下来供以后查询。 |
 | [宿主交互](./orchestration) | `WorkerPort`、`SlashCommand` | 让 Worker 收发消息，让宿主命令处理用户输入。 |

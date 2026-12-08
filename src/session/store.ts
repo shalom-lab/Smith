@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { emitSafely } from "../kernel/events.js"
+import { emitHost } from "../kernel/events.js"
 import { failure, success } from "../kernel/result.js"
 import { Catalog } from "../kernel/storage/catalog.js"
 import { MemoryStorage, toJsonValue } from "../kernel/storage/storage.js"
@@ -64,7 +64,7 @@ export class StoredSessions implements ManagedSessionStore {
           item.text = text
           return success([])
         })
-        if (done.ok) emitSafely(this.events, { type: "input_queue_changed", sessionId: id, detail: "edited" })
+        if (done.ok) emitHost(this.events, { type: "input_queue_changed", sessionId: id, detail: "edited" })
         return done.ok ? success(undefined) : done
       },
       remove: async (id, messageId) => {
@@ -73,7 +73,7 @@ export class StoredSessions implements ManagedSessionStore {
           head.queue = head.queue.filter(entry => entry.id !== messageId)
           return head.queue.length === before ? failure("消息已被取走或撤回", 404) : success([])
         })
-        if (done.ok) emitSafely(this.events, { type: "input_queue_changed", sessionId: id, detail: "removed" })
+        if (done.ok) emitHost(this.events, { type: "input_queue_changed", sessionId: id, detail: "removed" })
         return done.ok ? success(undefined) : done
       }
     }
@@ -129,9 +129,9 @@ export class StoredSessions implements ManagedSessionStore {
       return this.apply(id, head, decided.data)
     })
     const origin = result.ok ? result.data.task?.origin : undefined
-    emitSafely(this.events, { type: result.ok ? "session_saved" : "session_error", sessionId: id, detail: result.msg }, origin)
+    emitHost(this.events, { type: result.ok ? "session_saved" : "session_error", sessionId: id, detail: result.msg }, origin)
     if (result.ok && (applied?.enqueue?.length || applied?.dequeue?.length))
-      emitSafely(this.events, { type: "input_queue_changed", sessionId: id, detail: "queue" }, origin)
+      emitHost(this.events, { type: "input_queue_changed", sessionId: id, detail: "queue" }, origin)
     return result.ok ? success(record(result.data)) : result
   }
 
@@ -219,7 +219,7 @@ export class StoredSessions implements ManagedSessionStore {
       if (previous) changes.push(...this.drop(id, previous))
       return this.storage.applyBatch(changes)
     })
-    emitSafely(this.events, { type: result.ok ? "session_saved" : "session_error", sessionId: id, detail: result.msg },
+    emitHost(this.events, { type: result.ok ? "session_saved" : "session_error", sessionId: id, detail: result.msg },
       snapshot.task?.origin)
     return result
   }

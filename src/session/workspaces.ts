@@ -3,7 +3,7 @@ import { workspaceMountInputSchema } from "../interfaces/workspace.js"
 import { mountPatchSchema } from "../interfaces/project.js"
 
 import type { EventSink } from "../interfaces/events.js"
-import { emitSafely } from "../kernel/events.js"
+import { emitHost } from "../kernel/events.js"
 import type { Project, ProjectManager } from "../interfaces/project.js"
 import type { Result } from "../interfaces/result.js"
 import type { SessionDirectoryStore, SessionMeta, SessionWorkspace, SessionWorkspaces } from "../interfaces/session.js"
@@ -41,7 +41,7 @@ export class ManagedSessionWorkspaces implements SessionWorkspaces {
     return this.directory.edit(rows => {
       const session = rows.find(item => item.id === id)
       return session ? change(session) : failure("会话不存在", 404)
-    }, () => emitSafely(this.events, { type: "session_workspaces_changed", sessionId: id, detail: "会话关联目录已更新" }))
+    }, () => emitHost(this.events, { type: "session_workspaces_changed", sessionId: id, detail: "会话关联目录已更新" }))
   }
 
   async attach(id: string, input: z.input<typeof workspaceMountInputSchema>) {
