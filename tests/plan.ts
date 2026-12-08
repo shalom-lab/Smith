@@ -10,8 +10,8 @@ import { toolbox } from "./fixtures/runtime.js"
 
 function check(value: unknown, message: string): asserts value { if (!value) throw new Error(message) }
 const storage = new MemoryStorage()
-const ownership = new MemoryLock()
-const tools = toolbox([planTool(new PlanStore(storage, ownership))])
+const lock = new MemoryLock()
+const tools = toolbox([planTool(new PlanStore(storage, lock))])
 const write = { action: "replace", expectedVersion: 0, steps: [{ description: "验证接口", status: "completed" }] }
 const signal = new AbortController().signal
 const execution = { sessionId: "conversation", taskId: "task" }
@@ -25,7 +25,7 @@ for (const context of [{ ...execution, sessionId: "other" }, { ...execution, tas
   check(other.ok && JSON.stringify(other.data) === '{"version":0,"steps":[]}', "发生跨任务计划泄露")
 }
 check(!(await run({ ...write, expectedVersion: 1, taskId: "next" })).ok, "模型可切换计划命名空间")
-const plans = new PlanStore(storage, ownership)
+const plans = new PlanStore(storage, lock)
 const initialPlan = await plans.execute("direct", "task", { action: "replace", expectedVersion: 0,
   steps: [{ description: "  验证接口  ", status: "pending" }] }, signal)
 check(initialPlan.ok && initialPlan.data.steps[0].description === "验证接口", "宿主直调应规范化描述")
@@ -60,14 +60,14 @@ const oldDriver: IStorage = {
   },
   applyBatch: changes => records.applyBatch(changes)
 }
-const openPlans = () => new PlanStore(oldDriver, ownership)
+const openPlans = () => new PlanStore(oldDriver, lock)
 const openDirectory = () => new SessionManager(metadata, sessions, { resources: [openPlans()] })
 const first = await openDirectory().create(), second = await openDirectory().create()
 check(first.ok && second.ok, "cannot create test sessions")
 const planId = (sessionId: string, id: string) => JSON.stringify(["smith:plan", sessionId, id])
 for (const sessionId of [first.data.id, second.data.id]) {
-  for (const executionId of ["first", "next", "last"]) {
-    check((await openPlans().execute(sessionId, executionId, { action: "replace", expectedVersion: 0, steps: [] }, signal)).ok,
+  for (const taskId of ["first", "next", "last"]) {
+    check((await openPlans().execute(sessionId, taskId, { action: "replace", expectedVersion: 0, steps: [] }, signal)).ok,
       "failed to index a plan")
   }
 }
