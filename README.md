@@ -11,7 +11,7 @@ Smith 是一个可嵌入终端、浏览器和桌面应用的 TypeScript Agent �
 已有模型绑定 `binding: ModelBinding` 时，可以用内存会话完成第一轮对话。宿主只需给对话一个可复用的 `sessionId`。
 
 ```ts
-import { Smith } from "smith-agent-harness/core"
+import { Smith } from "smith-agent-harness"
 import type { ModelBinding } from "smith-agent-harness/interfaces"
 
 async function firstTurn(binding: ModelBinding) {
@@ -77,13 +77,14 @@ SMITH_API_KEY=
 
 编译后可运行 `node --env-file-if-exists=.env scripts/eval-long-task.mjs`，用配置的真实模型评测任务中断恢复。脚本在失败回执落盘后退出子进程，新进程用 `resumeTask(taskId)` 继续执行。验收覆盖任务与链路标识、计划、重测记录和 1,001 个金额的折扣结果。
 
-推荐按边界引入模块（根导出仍可用，便于兼容旧代码）：
+根入口导出完整表面，也可以按边界引入。源码分层见[模块地图](docs/site/module-map.md)。
 
 ```ts
-import { Smith, AgentRuntime, EventBus } from "smith-agent-harness"
+import { Smith } from "smith-agent-harness"
+import { AgentRuntime, EventBus } from "smith-agent-harness/kernel"
 import { createOpenAIAdapter } from "smith-agent-harness/adapters/openai"
 import { openHostStorage } from "smith-agent-harness/adapters/storage"
-import { NodeWorkspaceFiles } from "smith-agent-harness/workspace/node"
+import { NodeWorkspaceFiles } from "smith-agent-harness/adapters/node"
 ```
 
 - **接入应用**　运行第一个 Agent，了解模型、存储和工具权限分别在哪里配置。[创建与运行 Agent](docs/创建与运行Agent.md) · [宿主装配示例](ARCHITECTURE.md#宿主如何组装-smith)

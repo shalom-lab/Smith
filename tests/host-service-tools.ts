@@ -1,13 +1,15 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { ProviderManager } from "../src/config/providers.js"
-import type { AgentStandardEvent } from "../src/core/events.js"
-import { failure, success } from "../src/core/result.js"
-import { StoredLogs, type LogEntry } from "../src/logging/logger.js"
+import { ProviderManager } from "../src/host/config/providers.js"
+import type { AgentStandardEvent } from "../src/kernel/events.js"
+import { failure, success } from "../src/kernel/result.js"
+import { StoredLogs, type LogEntry } from "../src/host/logging/logger.js"
 import { Smith } from "../src/smith.js"
-import { MemoryStorage } from "../src/storage/storage.js"
-import { registerDiagnosticsTool, registerModelCatalogTool, registerStatusTool } from "../src/tools/host-services.js"
-import { ToolRegistry } from "../src/tools/registry.js"
+import { MemoryStorage } from "../src/kernel/storage/storage.js"
+import { registerStatusTool } from "../src/kernel/tools/status.js"
+import { registerDiagnosticsTool } from "../src/host/logging/tools.js"
+import { registerModelCatalogTool } from "../src/host/config/tools.js"
+import { ToolRegistry } from "../src/kernel/tools/registry.js"
 
 const signal = new AbortController().signal
 const execution = { sessionId: "current", executionId: "task" }

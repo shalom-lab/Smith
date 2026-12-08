@@ -1,5 +1,5 @@
-import { describe, failure, success } from "../core/result.js"
-import { createResultParser } from "../core/result-schema.js"
+import { describe, failure, success } from "../kernel/result.js"
+import { createResultParser } from "../kernel/result-schema.js"
 import type { Result } from "../interfaces/result.js"
 import { slashOutcomeSchema, type SlashOutcome, type SlashCommand } from "../interfaces/host.js"
 

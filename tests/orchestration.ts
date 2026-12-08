@@ -1,11 +1,11 @@
 import { z } from "zod"
-import { failure, success } from "../src/core/result.js"
-import type { AgentStandardEvent } from "../src/core/events.js"
-import type { LLMAdapter, ModelBinding, Reply } from "../src/model/adapter.js"
-import { Orchestrator, type AgentRole } from "../src/orchestration/orchestrator.js"
-import type { AgentReport, Delegation } from "../src/orchestration/protocol.js"
+import { failure, success } from "../src/kernel/result.js"
+import type { AgentStandardEvent } from "../src/kernel/events.js"
+import type { LLMAdapter, ModelBinding, Reply } from "../src/kernel/model/adapter.js"
+import { Orchestrator, type AgentRole } from "../src/host/orchestration/orchestrator.js"
+import type { AgentReport, Delegation } from "../src/interfaces/orchestration.js"
 import { Smith } from "../src/smith.js"
-import type { Grant } from "../src/tools/registry.js"
+import type { Grant } from "../src/kernel/tools/registry.js"
 
 function check(value: unknown, reason: string): asserts value { if (!value) throw new Error(reason) }
 function binding(generate: LLMAdapter["generate"]): ModelBinding {

@@ -48,14 +48,6 @@ export const answersSchema = z.array(answerSchema.transform(({ questionId, text,
 /** 对某一道问题的回答。questionId 指回原题，选项题用选项 ID 表示选择。 */
 export type Answer = z.infer<typeof answersSchema>[number]
 
-export const planStepsSchema = z.array(z.strictObject({
-  description: z.string().trim().min(1), status: z.enum(["pending", "in_progress", "completed"])
-}))
-
-export const planSchema = z.strictObject({ version: z.number().int().nonnegative(), steps: planStepsSchema })
-
-/** 某次任务的计划及版本。更新方可据此检查是否有人先修改了计划。 */
-export type PlanSnapshot = z.infer<typeof planSchema>
 /** 控制模型怎样发现工具。resident 常驻，discoverable 可搜索后展开，internal 供工具内部调用。 */
 export type Visibility = "resident" | "discoverable" | "internal"
 /** 控制调用是否获准。allow 允许执行，ask 先取得批准，deny 拒绝调用。 */

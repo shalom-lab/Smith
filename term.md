@@ -14,7 +14,7 @@
 | 模型请求写入，工具需要审批 | 第二条助手消息带有 `write_file` 调用。内核保存预览，等待批准 | 1 轮，2 步 |
 | 你批准，文件写入，模型回复「已保存」 | `approvals.approve(approvalId)` 处理这次写入；最后一条助手消息又计一步 | 1 轮，3 步 |
 
-下一次你独立提出「再写一份摘要」，仍可沿用同一个 `sessionId`，新任务会得到另一个 `taskId`，累计轮数变为 2。[轮步计数](src/session/manager.ts) · [任务开始与恢复](src/runtime/turn.ts)
+下一次你独立提出「再写一份摘要」，仍可沿用同一个 `sessionId`，新任务会得到另一个 `taskId`，累计轮数变为 2。[轮步计数](src/session/manager.ts) · [任务开始与恢复](src/kernel/runtime/turn.ts)
 
 ## 对象与计数
 
@@ -36,7 +36,7 @@
 | 执行动作 | `TurnAction`，由 `TurnExecution` 处理 | 源码里看到 `Turn` 时要看上下文。开始输入、回答问题、处理审批都是执行动作，处理一个动作并不一定新增一轮对话。 |
 | 执行链路 | `EventOrigin.traceId`、`subTraceId`、`agentId` | 查日志时用：哪次链路、哪条子链路、哪个 Agent 发出了事件。委派给子 Agent 时可以共用父链路的 `traceId`，同时创建独立会话和 `subTraceId`。 |
 
-通常一个独立提问会同时开启一轮对话和一个任务，所以两者看起来很像。一个能区分它们的例子是**重试中断的工具操作**：内核可分配新的 `taskId`，而历史中没有新增独立用户消息，轮数就不增加。[会话定义](src/interfaces/session.ts) · [控制器装配](src/smith.ts) · [执行动作](src/runtime/types.ts) · [操作重试](src/runtime/operations.ts) · [子任务链路](src/orchestration/orchestrator.ts)
+通常一个独立提问会同时开启一轮对话和一个任务，所以两者看起来很像。一个能区分它们的例子是**重试中断的工具操作**：内核可分配新的 `taskId`，而历史中没有新增独立用户消息，轮数就不增加。[会话定义](src/interfaces/session.ts) · [控制器装配](src/smith.ts) · [执行动作](src/kernel/runtime/types.ts) · [操作重试](src/kernel/runtime/operations.ts) · [子任务链路](src/host/orchestration/orchestrator.ts)
 
 ## 工具、授权与审批
 
@@ -51,6 +51,6 @@
 | 请求审批 | `PendingApproval` → `Session.approval` → `approvals.approve(approvalId)` 或 `approvals.deny(approvalId)` | “同意这次写入吗？”`approvalId` 指向这份预览。目标变化导致预览过期时，需要重新确认。 |
 | 操作标识 | `operationId` | 工具已经派发、任务却中断时，用它核实外部操作有没有完成，避免把同一次写入又做一遍。 |
 
-**说“拒绝”时要说清对象。** “把工具权限设为 `deny`”会持续拒绝该工具，直到授权改变。“拒绝本次审批”会记入当前任务的 `Session.denied`：同一工具用相同参数重试会被拦下；新任务清除这项记录。如果授权仍是 `ask`，下次遇到需审批的操作还会再问。[权限计算](src/tools/registry.ts) · [提问与审批分支](src/runtime/tool-batch.ts) · [审批决定](src/runtime/approval.ts)
+**说“拒绝”时要说清对象。** “把工具权限设为 `deny`”会持续拒绝该工具，直到授权改变。“拒绝本次审批”会记入当前任务的 `Session.denied`：同一工具用相同参数重试会被拦下；新任务清除这项记录。如果授权仍是 `ask`，下次遇到需审批的操作还会再问。[权限计算](src/kernel/tools/registry.ts) · [提问与审批分支](src/kernel/runtime/tool-batch.ts) · [审批决定](src/kernel/runtime/approval.ts)
 
-**说“始终允许”时要说清范围和期限。** 当前内核由宿主在 `smith.open({ sessionId, grants, ... })` 时传入授权，执行时再查询。`approvals.approve()` 只处理一次调用。若产品决定“仅此会话始终允许，刷新后仍有效”，宿主需要按会话保存并恢复该工具的授权；两个控制器共用同一张可变授权表时，修改会影响两者。这是后续需要对齐的产品选择。[会话授权装配](src/smith.ts) · [授权查询接口](src/interfaces/tools.ts) · [授权快照](src/tools/category-grants.ts)
+**说“始终允许”时要说清范围和期限。** 当前内核由宿主在 `smith.open({ sessionId, grants, ... })` 时传入授权，执行时再查询。`approvals.approve()` 只处理一次调用。若产品决定“仅此会话始终允许，刷新后仍有效”，宿主需要按会话保存并恢复该工具的授权；两个控制器共用同一张可变授权表时，修改会影响两者。这是后续需要对齐的产品选择。[会话授权装配](src/smith.ts) · [授权查询接口](src/interfaces/tools.ts) · [授权快照](src/kernel/tools/grants.ts)

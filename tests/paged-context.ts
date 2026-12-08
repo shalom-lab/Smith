@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { buildContext, buildPagedContext, type Budget } from "../src/model/context.js"
-import type { Message, ModelBinding } from "../src/model/adapter.js"
-import { failure, success } from "../src/core/result.js"
+import { buildContext, buildPagedContext, type Budget } from "../src/kernel/model/context.js"
+import type { Message, ModelBinding } from "../src/kernel/model/adapter.js"
+import { failure, success } from "../src/kernel/result.js"
 import { budgetBinding } from "./fixtures/binding.js"
 
 const signal = new AbortController().signal

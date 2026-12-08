@@ -1,5 +1,5 @@
-import { failure, success } from "../core/result.js"
-import { splitsCharacter } from "../core/text.js"
+import { failure, success } from "../kernel/result.js"
+import { splitsCharacter } from "../kernel/text.js"
 import type { Result } from "../interfaces/result.js"
 import {
   type HistorySearch, searchHistorySchema, type MessageRead, readMessageSchema, type Session,

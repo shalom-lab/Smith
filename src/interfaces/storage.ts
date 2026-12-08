@@ -23,31 +23,3 @@ export interface IStorage {
   applyBatch?(changes: readonly StorageChange[]): Promise<Result<void>>
 }
 
-/** SQLite 存储驱动向宿主借用的数据库操作。打开数据库、准备语句是同步的，语句读写可以异步完成。 */
-export interface SQLiteDatabase {
-  /** 返回稳定的主数据库绝对路径，例如 node:sqlite 提供的路径。 */
-  location?(): string | null
-  exec(sql: string): void | SQLiteDatabase
-  prepare(sql: string): {
-    get(...parameters: string[]): unknown
-    run(...parameters: string[]): unknown
-    all?(...parameters: string[]): unknown
-  }
-}
-
-/** 打开浏览器数据库的设置。可指定数据库名，或传入宿主提供的 IndexedDB 工厂。 */
-export interface IndexedDBOptions {
-  name?: string
-  factory?: IDBFactory
-  /** 数据库升级时，在同一事务中按宿主规则处理已有记录。 */
-  version?: number
-  upgrade?: (records: IDBObjectStore, oldVersion: number) => void
-}
-
-/** 宿主选好的存储组合。config 存配置，records 存记录，close 用于释放资源。 */
-export interface HostStorage {
-  config: IStorage
-  records: IStorage
-  backend: "sqlite" | "indexeddb" | "web-storage" | "memory"
-  close(): void
-}

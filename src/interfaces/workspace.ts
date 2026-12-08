@@ -51,33 +51,3 @@ export interface WorkspaceFiles extends Partial<WorkspaceDirectoryListing> {
   /** 新建时传 null，修改时传上次读到的 revision。目标不符合预期时返回 409，并保留现有内容。 */
   writeText(path: string, text: string, expectedRevision: string | null, signal: AbortSignal): Promise<Result<WorkspaceWrite>>
 }
-
-interface FileInfo {
-  isFile: boolean
-  isDirectory: boolean
-  isSymlink: boolean
-  size: number
-  mode: number | null
-  nlink: number | null
-  fileAttributes: number | null
-  readonly?: boolean
-  mtime: Date | null
-  birthtime?: Date | null
-  ino: number | null
-  dev: number | null
-}
-
-/** 桌面宿主从 Tauri 文件系统插件 v2 提供的操作，供工作区驱动访问本机文件。 */
-export interface TauriWorkspaceFS {
-  exists(path: string): Promise<boolean>
-  lstat(path: string): Promise<FileInfo>
-  readDir?(path: string): Promise<readonly { name: string; isFile: boolean; isDirectory: boolean; isSymlink: boolean }[]>
-  open(path: string, options: { read?: boolean; write?: boolean; createNew?: boolean; mode?: number }): Promise<{
-    stat(): Promise<FileInfo>
-    read(buffer: Uint8Array): Promise<number | null>
-    write(buffer: Uint8Array): Promise<number>
-    close(): Promise<void>
-  }>
-  rename(from: string, to: string): Promise<void>
-  remove(path: string): Promise<void>
-}

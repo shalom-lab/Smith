@@ -1,11 +1,11 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { IDBFactory } from "fake-indexeddb"
-import { failure, type Result } from "../src/core/result.js"
-import { MemoryOwnership } from "../src/session/ownership.js"
-import { IndexedDBStorage } from "../src/storage/indexeddb.js"
-import { MemoryStorage, type JsonValue } from "../src/storage/storage.js"
-import { StorageWorkspaceFiles } from "../src/workspace/storage.js"
+import { failure, type Result } from "../src/kernel/result.js"
+import { MemoryOwnership } from "../src/kernel/session/ownership.js"
+import { IndexedDBStorage } from "../src/adapters/browser/indexeddb.js"
+import { MemoryStorage, type JsonValue } from "../src/kernel/storage/storage.js"
+import { StorageWorkspaceFiles } from "../src/adapters/browser/storage-workspace.js"
 
 const signal = new AbortController().signal
 const path = "docs/README.md"

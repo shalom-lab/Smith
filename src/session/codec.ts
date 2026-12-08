@@ -1,8 +1,8 @@
-import { checkCheckpoint } from "./checkpoint.js"
+import { checkCheckpoint } from "../kernel/session/checkpoint.js"
 import { z } from "zod"
-import { failure, success } from "../core/result.js"
-import { failedResultSchema } from "../core/result-schema.js"
-import { assistantMessageSchema, toolCallSchema as toolCall } from "../model/reply.js"
+import { failure, success } from "../kernel/result.js"
+import { failedResultSchema } from "../kernel/result-schema.js"
+import { assistantMessageSchema, toolCallSchema as toolCall } from "../kernel/model/reply.js"
 import type { Result } from "../interfaces/result.js"
 import type { JsonValue } from "../interfaces/storage.js"
 import {

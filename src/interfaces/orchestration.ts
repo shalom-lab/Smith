@@ -1,15 +1,18 @@
 import { z } from "zod"
-import type { AgentRuntime } from "../runtime/agent.js"
 import type { EventOrigin } from "./events.js"
 import type { Result } from "./result.js"
 import type { ModelBinding } from "./model.js"
-import type { Outcome } from "./runtime.js"
 import type { ToolScope, Ask, Answer, Permission, ToolGrants } from "./tools.js"
 
 export const spawnSchema = z.object({
   task: z.string().trim().min(1), role: z.string().trim().min(1),
   systemPrompt: z.string().trim().min(1).optional(), tools: z.array(z.string()).optional(),
   maxModelRequests: z.number().int().positive().optional(), temperature: z.number().min(0).max(2).optional()
+}).strict()
+
+/** spawn_agent 的参数：单项任务，或一次并行派发的一组任务。 */
+export const spawnToolSchema = spawnSchema.partial().extend({
+  tasks: z.array(spawnSchema).min(1).max(32).optional()
 }).strict()
 
 /** 委派给子 Agent 的任务说明，至少给出角色和要做的事。 */
@@ -39,14 +42,4 @@ export interface AgentRole {
   allowAskUser?: boolean
   allowNetwork?: boolean
   allowDelete?: boolean
-}
-
-/** 配置多 Agent 的调度方式，包括可用角色、同时执行的任务数、排队上限及等待时的处理方式。 */
-export interface OrchestratorOptions {
-  roles: ReadonlyMap<string, AgentRole>
-  concurrency: number
-  /** 顶层委派等待空位的数量上限。池已满时拒绝嵌套任务继续排队等待。 */
-  maxQueued?: number
-  maxDepth?: number
-  handleWaiting?: (runtime: AgentRuntime, outcome: Extract<Outcome, { pending: unknown }>, signal: AbortSignal) => Promise<Result<Outcome>>
 }

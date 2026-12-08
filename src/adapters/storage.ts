@@ -1,5 +1,6 @@
-/** Subpath entry: storage drivers and host picker. Prefer `smith-agent-harness/adapters/storage`. */
-export * from "../storage/storage.js"
-export * from "../storage/indexeddb.js"
-export * from "../storage/sqlite.js"
-export * from "../storage/host.js"
+/** Storage drivers and the backend picker. */
+export { MemoryStorage, toJsonValue } from "../kernel/storage/storage.js"
+export * from "./browser/web-storage.js"
+export * from "./browser/indexeddb.js"
+export * from "./sqlite.js"
+export * from "./open-storage.js"

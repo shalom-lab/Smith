@@ -1,0 +1,233 @@
+import { z } from "zod"
+import { workspaceMountInputSchema } from "../interfaces/workspace.js"
+import { StoredProjects } from "./store.js"
+import { emitSafely } from "../kernel/events.js"
+import { failure, success } from "../kernel/result.js"
+import type { EventSink } from "../interfaces/events.js"
+import type { Result } from "../interfaces/result.js"
+import type { SessionDirectoryStore, SessionOwnership } from "../interfaces/session.js"
+import type { IStorage } from "../interfaces/storage.js"
+import {
+  projectNameSchema, mountPatchSchema, primaryWorkspaceInputSchema, type ProjectStore, type StoredProject, type ProjectManager as Manager,
+  type ProjectWorkspace, type Project, type ProjectAccessSnapshot
+} from "../interfaces/project.js"
+
+export type { ProjectWorkspaceMode, ProjectWorkspace, Project, ProjectAccessSnapshot } from "../interfaces/project.js"
+
+function visibleMount(mount: StoredProject["workspaces"][number], at: number): ProjectWorkspace {
+  return {
+    id: mount.id, workspaceId: mount.workspaceId, label: mount.label,
+    mode: mount.writeGrantedAt !== null && mount.writeGrantedAt <= at ? "read-write" : "read-only"
+  }
+}
+function projectView(project: StoredProject): Project {
+  return { ...project, defaultMountId: project.defaultMountId === undefined ? project.workspaces[0]?.id ?? null : project.defaultMountId, workspaces: project.workspaces.map(mount => visibleMount(mount, project.version)) }
+}
+const missing = () => failure("项目不存在", 404)
+const archived = () => failure("项目已归档", 403)
+const policyLock = (id: string) => JSON.stringify(["smith:project-roots", id])
+
+/** Stores only project membership and access policy. The host owns the underlying files and handles. */
+export class ProjectManager implements Manager {
+  private readonly store: ProjectStore
+  private readonly events?: EventSink
+  private readonly sessions?: Pick<SessionDirectoryStore, "read">
+
+  constructor(store: ProjectStore, events?: EventSink, sessions?: Pick<SessionDirectoryStore, "read">)
+  constructor(storage: IStorage, owner?: SessionOwnership, events?: EventSink, sessions?: Pick<SessionDirectoryStore, "read">)
+  constructor(storage: ProjectStore | IStorage, ownerOrEvents?: SessionOwnership | EventSink, eventsOrSessions?: EventSink | Pick<SessionDirectoryStore, "read">, sessions?: Pick<SessionDirectoryStore, "read">) {
+    this.store = "edit" in storage ? storage : new StoredProjects(storage,
+      ownerOrEvents && "runExclusive" in ownerOrEvents ? ownerOrEvents : undefined)
+    this.events = ownerOrEvents && "emit" in ownerOrEvents ? ownerOrEvents : eventsOrSessions && "emit" in eventsOrSessions ? eventsOrSessions : undefined
+    this.sessions = eventsOrSessions && "read" in eventsOrSessions ? eventsOrSessions : sessions
+  }
+
+  private async edit<T>(change: (projects: StoredProject[]) => Result<T>) {
+    const result = await this.store.edit(change)
+    if (result.ok) emitSafely(this.events, { type: "projects_changed", detail: "项目已更新" })
+    return result
+  }
+
+  async list(includeArchived = false): Promise<Result<Project[]>> {
+    const items = await this.store.read()
+    return items.ok ? success(items.data.filter(p => includeArchived || !p.archived).map(projectView)) : items
+  }
+
+  private async record(id: string): Promise<Result<StoredProject>> {
+    const items = await this.store.read()
+    if (!items.ok) return items
+    const project = items.data.find(p => p.id === id)
+    return project ? success(project) : missing()
+  }
+
+  async get(id: string): Promise<Result<Project>> {
+    const project = await this.record(id)
+    return project.ok ? success(projectView(project.data)) : project
+  }
+
+  create(title: string, primary?: z.input<typeof primaryWorkspaceInputSchema>): Promise<Result<Project>> {
+    return this.edit(items => {
+      const name = projectNameSchema.safeParse(title)
+      if (!name.success) return failure("项目名称不能为空", 400)
+      const workspaces: StoredProject["workspaces"] = []
+      if (primary !== undefined) {
+        const input = workspaceMountInputSchema.safeParse({ mode: "read-write", ...primary })
+        if (!input.success) return failure("目录配置无效", 400)
+        workspaces.push({ ...input.data, id: crypto.randomUUID(), attachedAt: 1,
+          writeGrantedAt: input.data.mode === "read-write" ? 1 : null })
+      }
+      const project: StoredProject = { id: crypto.randomUUID(), name: name.data,
+        workspaces, defaultMountId: workspaces[0]?.id ?? null, version: 1, archived: false }
+      items.push(project)
+      return success(projectView(project))
+    })
+  }
+
+  private change(id: string, edit: (project: StoredProject) => Result<void>, allowArchived = false): Promise<Result<Project>> {
+    return this.store.ownership.runExclusive(policyLock(id), () => this.edit(items => {
+      const project = items.find(p => p.id === id)
+      if (!project) return missing()
+      if (project.archived && !allowArchived) return archived()
+      const result = edit(project)
+      return result.ok ? success(projectView(project)) : result
+    }))
+  }
+
+  rename(id: string, title: string) {
+    return this.change(id, project => {
+      const parsed = projectNameSchema.safeParse(title)
+      if (!parsed.success) return failure("项目名称不能为空", 400)
+      project.name = parsed.data
+      return success(undefined)
+    })
+  }
+
+  attach(id: string, mount: z.input<typeof workspaceMountInputSchema>) {
+    return this.change(id, project => {
+      const input = workspaceMountInputSchema.safeParse(mount)
+      if (!input.success) return failure("附加目录配置无效", 400)
+      if (project.workspaces.some(r => r.workspaceId === input.data.workspaceId)) return failure("目录已加入这个项目", 409)
+      project.version++
+      project.workspaces.push({ ...input.data, id: crypto.randomUUID(), attachedAt: project.version,
+        writeGrantedAt: input.data.mode === "read-write" ? project.version : null })
+      return success(undefined)
+    })
+  }
+
+  updateMount(id: string, mountId: string, patch: z.input<typeof mountPatchSchema>) {
+    return this.change(id, project => {
+      const input = mountPatchSchema.safeParse(patch)
+      if (!input.success) return failure("目录设置无效", 400)
+      const mount = project.workspaces.find(r => r.id === mountId)
+      if (!mount) return failure("项目目录不存在", 404)
+      const nextMode = input.data.mode
+      if (input.data.label !== undefined) mount.label = input.data.label
+      if (nextMode && nextMode !== mount.mode) {
+        project.version++
+        mount.mode = nextMode
+        mount.writeGrantedAt = nextMode === "read-write" ? project.version : null
+      }
+      return success(undefined)
+    })
+  }
+
+  detach(id: string, mountId: string) {
+    return this.change(id, project => {
+      const index = project.workspaces.findIndex(r => r.id === mountId)
+      if (index === -1) return failure("项目目录不存在", 404)
+      if (projectView(project).defaultMountId === mountId) project.defaultMountId = null
+      project.workspaces.splice(index, 1)
+      project.version++
+      return success(undefined)
+    }, true)
+  }
+
+  archive(id: string) {
+    return this.change(id, project => {
+      project.archived = true
+      project.version++
+      project.revokedThrough = project.version
+      return success(undefined)
+    })
+  }
+
+  restore(id: string) {
+    return this.change(id, project => {
+      if (project.archived) { project.archived = false; project.version++ }
+      return success(undefined)
+    }, true)
+  }
+
+  setDefaultMount(id: string, mountId: string | null) {
+    return this.change(id, project => {
+      if (mountId !== null && !project.workspaces.some(m => m.id === mountId)) return failure("项目目录不存在", 404)
+      if (projectView(project).defaultMountId !== mountId) { project.defaultMountId = mountId; project.version++ }
+      return success(undefined)
+    })
+  }
+
+  delete(id: string): Promise<Result<void>> {
+    return this.store.ownership.runExclusive(policyLock(id), async () => {
+      if (!this.sessions) return failure("删除项目需要会话目录", 400)
+      const sessions = await this.sessions.read()
+      if (!sessions.ok) return sessions
+      if (sessions.data.some(s => s.projectId === id)) return failure("请先移出或删除项目中的会话", 409)
+      return this.edit(items => {
+        const index = items.findIndex(p => p.id === id)
+        if (index !== -1) items.splice(index, 1)
+        return success(undefined)
+      })
+    })
+  }
+
+  async snapshot(id: string): Promise<Result<ProjectAccessSnapshot>> {
+    const record = await this.record(id)
+    if (!record.ok) return record
+    if (record.data.archived) return archived()
+    return success({ id, version: record.data.version, defaultMountId: projectView(record.data).defaultMountId })
+  }
+
+  withProject<T>(id: string, work: (project: Project) => Promise<Result<T>>): Promise<Result<T>> {
+    return this.store.ownership.runExclusive(policyLock(id), async () => {
+      const project = await this.get(id)
+      return project.ok ? work(project.data) : project
+    })
+  }
+
+  withActive<T>(id: string, work: (project: Project) => Promise<Result<T>>): Promise<Result<T>> {
+    return this.withProject(id, async project => project.archived ? archived() : work(project))
+  }
+
+  private async authorizedProject(id: string, version: number): Promise<Result<StoredProject>> {
+    const record = await this.record(id)
+    if (!record.ok) return record
+    const project = record.data
+    if (project.archived) return archived()
+    if (!Number.isSafeInteger(version) || version < 1 || version > project.version || version <= (project.revokedThrough ?? 0))
+      return failure("任务的项目授权版本无效", 403)
+    return record
+  }
+
+  /** The primary mount is first. Revocations apply immediately, including to running or restored tasks. */
+  async listMounts({ id, version }: ProjectAccessSnapshot): Promise<Result<ProjectWorkspace[]>> {
+    const project = await this.authorizedProject(id, version)
+    return project.ok ? success(project.data.workspaces.filter(mount => mount.attachedAt <= version).map(mount => visibleMount(mount, version))) : project
+  }
+
+  /** Serializes a bounded file operation with policy changes to this project, including across tabs with a shared owner. */
+  withMount<T>({ id, version, defaultMountId }: ProjectAccessSnapshot, mountId: string | undefined, access: "read" | "write",
+    operation: (mount: ProjectWorkspace) => Promise<Result<T>>): Promise<Result<T>> {
+    return this.store.ownership.runExclusive(policyLock(id), async () => {
+      const project = await this.authorizedProject(id, version)
+      if (!project.ok) return project
+      const { workspaces } = project.data
+      const selected = mountId ?? (defaultMountId === undefined
+        ? version === project.data.version ? projectView(project.data).defaultMountId : null : defaultMountId)
+      const stored = workspaces.find(mount => mount.id === selected)
+      if (!stored || stored.attachedAt > version) return failure("当前任务未获授权访问这个目录", 403)
+      const mount = visibleMount(stored, version)
+      if (access === "write" && mount.mode !== "read-write") return failure("当前任务对这个目录只有只读权限", 403)
+      return operation(mount)
+    })
+  }
+}

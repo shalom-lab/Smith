@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { MemorySessions, MemoryStorage, ProjectManager, SessionManager, StoredProjects,
-  StoredSessionDirectory, StoredWorkspaces, WorkspaceManager, type Result } from "../src/core.js"
+  StoredSessionDirectory, StoredWorkspaces, WorkspaceManager, type Result } from "../src/index.js"
 
 function value<T>(result: Result<T>): T { assert.ok(result.ok, result.msg); return result.data }
 

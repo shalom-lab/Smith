@@ -1,11 +1,11 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import type { Result } from "../src/core/result.js"
-import { MemoryStorage } from "../src/storage/storage.js"
-import { ToolRegistry, type ExecutionScope, type Grant } from "../src/tools/registry.js"
-import { registerProjectFileTools } from "../src/tools/workspace.js"
-import { ProjectManager } from "../src/workspace/projects.js"
-import { StorageWorkspaceFiles } from "../src/workspace/storage.js"
+import type { Result } from "../src/kernel/result.js"
+import { MemoryStorage } from "../src/kernel/storage/storage.js"
+import { ToolRegistry, type ExecutionScope, type Grant } from "../src/kernel/tools/registry.js"
+import { registerProjectFileTools } from "../src/project/tools.js"
+import { ProjectManager } from "../src/project/manager.js"
+import { StorageWorkspaceFiles } from "../src/adapters/browser/storage-workspace.js"
 
 const signal = new AbortController().signal
 const args = { path: "docs/outline.md", text: "draft" }

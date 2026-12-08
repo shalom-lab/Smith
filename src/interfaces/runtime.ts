@@ -1,12 +1,9 @@
-import type { EventBus } from "../core/events.js"
 import type { Delegation } from "./orchestration.js"
 import type { Result } from "./result.js"
 import type { EventSink } from "./events.js"
-import type { Logger } from "./logging.js"
 import type { ContextUsageSnapshot, Pending, InputQueueEntry, InputRoute, PendingApproval, SessionStore } from "./session.js"
-import type { OperationOutcome, ToolScope, ScopedTools, ToolGrants } from "./tools.js"
+import type { OperationOutcome, ToolScope, ScopedTools } from "./tools.js"
 import type { ProviderSelection, ContextBuilder, ContextSections, ContextUsage, ModelBinding } from "./model.js"
-import type { ToolRegistry } from "../tools/registry.js"
 
 /** 一次执行返回给宿主的状态。完成或截断时读取正文，等待回答或审批时读取 pending。 */
 export type Outcome =
@@ -46,7 +43,8 @@ export interface AgentContext {
   previewUsage(draft?: string, signal?: AbortSignal): Promise<Result<ContextUsage>>
 }
 
-interface CommonOptions {
+/** 一次打开会话时由宿主决定的身份、提示词和协作设置，与依赖注入无关。 */
+export interface RuntimeSessionOptions {
   agentId?: string
   traceId?: string
   subTraceId?: string
@@ -66,7 +64,7 @@ interface CommonOptions {
 }
 
 /** 创建运行时控制器所需的依赖和限制，包括会话仓库、已授权工具、模型来源和请求次数上限。 */
-export type RuntimeOptions = CommonOptions & ModelSource & {
+export type RuntimeOptions = RuntimeSessionOptions & ModelSource & {
   sessions: SessionStore
   tools: ScopedTools
   maxModelRequests: number
@@ -86,24 +84,4 @@ export interface SessionModels {
     getModel(id: string): Promise<Result<ProviderSelection | null>>
   }
   resolve(selection: ProviderSelection, signal: AbortSignal): Result<ModelBinding> | Promise<Result<ModelBinding>>
-}
-
-/** 宿主创建 Smith 时装配的共享依赖。currentModel 提供默认模型，也可以传入仓库、工具注册表和日志。 */
-export interface SmithOptions {
-  currentModel(): ModelBinding
-  sessionModels?: SessionModels
-  sessions?: SessionStore
-  events?: EventBus
-  registry?: ToolRegistry
-  logger?: Logger
-  onLogFailure?: (message: string) => void
-}
-
-/** 打开某个会话时使用的配置。sessionId 指向对话，本次的系统提示、权限和模型选择在这里给出。 */
-export interface SmithSessionOptions extends CommonOptions {
-  grants?: ToolGrants
-  allowNetwork?: boolean
-  allowDelete?: boolean
-  maxModelRequests?: number
-  currentModel?: () => ModelBinding
 }
