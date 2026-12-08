@@ -34,14 +34,14 @@ if (result.ok && result.data.status === 'done') console.log(result.data.text)
 | 接口 | 宿主提供 | Smith 的行为 |
 | --- | --- | --- |
 | `SmithOptions` | 必填 `currentModel()`；可注入 `sessions`、`events`、`registry`、`logger` | 默认创建内存会话、事件总线和工具注册表 |
-| `SmithSessionOptions` | 必填 `sessionId` 和 `systemPrompt`；可传授权、模型请求预算、取消信号 | `open()` 将授权收窄为当前会话可用的工具集合。默认模型请求上限为 16 |
-| `SessionModels` | `directory.getModel(sessionId)` 和 `resolve(selection, signal)` | 根据会话所选提供方和模型解析绑定，核对返回的身份。打开会话时显式提供的 `currentModel` 优先 |
+| `SmithSessionOptions` | 必填 `sessionId` 和 `systemPrompt`；可传 `tools`（`registry.access` 构建的授权）、`maxSteps`、取消信号 | 省略 `tools` 时不开放业务工具。每个任务默认 16 步，用完后挂起等用户追加 |
+| `SessionModels` | `directory.getModel(sessionId)` 和 `resolve(selection, signal)` | 任务开始时按会话所选模型解析绑定并核对身份，整个任务用同一个模型。打开会话时显式提供的 `currentModel` 优先 |
 | `Result<T>` | 调用方先检查 `ok` | 成功时读取 `data`；失败时读取 `code`、`msg` 和 `notifyType` |
 
 ## 观察执行
 
 > **通俗解释**：事件就像运行中的状态通知，界面可以据此显示模型在回答、工具在执行，或正在等用户决定。
 
-`smith.events.subscribe((event, standard) => …)` 返回取消订阅函数。用 `event.type` 区分模型增量、工具结果和等待事件；用 `standard.traceId` 关联执行链。工具事件带有 `callId`。关闭界面组件时取消订阅，关闭宿主时调用 `smith.close()` 解绑日志器。
+`smith.events.subscribe((event, standard) => …)` 返回取消订阅函数。用 `event.type` 区分模型增量、工具结果和挂起事件；用 `standard.traceId` 关联执行链。工具事件带有 `callId`。关闭界面组件时取消订阅，关闭宿主时调用 `smith.close()` 解绑日志器。
 
-[装配实现](https://github.com/shalom-lab/Smith/blob/83b3636/src/smith.ts) · [事件定义](https://github.com/shalom-lab/Smith/blob/83b3636/src/core/events.ts) · [CLI 接入示例](https://github.com/shalom-lab/Smith/blob/83b3636/examples/smith.ts)
+[装配实现](https://github.com/shalom-lab/Smith/blob/main/src/smith.ts) · [事件定义](https://github.com/shalom-lab/Smith/blob/main/src/interfaces/events.ts) · [CLI 接入示例](https://github.com/shalom-lab/Smith/blob/main/examples/smith.ts)

@@ -6,9 +6,9 @@
 
 ## 从会话选到模型
 
-> **通俗解释**：同一段对话可能选了不同服务和模型。这一步确定本次请求实际发给谁。
+> **通俗解释**：同一段对话可能选了不同服务和模型。任务开始时确定这个任务实际用谁，整个任务都不换。
 
-`ModelBinding` 将 `model`（提供方和模型名）、`adapter`、`supportsTools` 和 `budget` 绑定在一起。`routeKey` 可区分相同模型名指向的不同连接，内容应排除密钥。`ModelCatalogAdapter.listModels(signal)` 是独立的可选能力，适合宿主的模型选择器。
+`ModelBinding` 将 `model`（提供方和模型名）、`adapter`、`supportsTools` 和 `budget` 绑定在一起。`routeKey` 可区分相同模型名指向的不同连接，内容应排除密钥。`ModelCatalogAdapter.listModels(signal)` 是独立的可选能力，适合宿主的模型选择器。任务开始时运行时解析一次绑定，把 `{ providerId, modelName, routeKey? }` 记为任务的 `route`；之后每一步用 `resolveModel(signal, route)` 取回同一个模型，会话改选的模型从下一个任务开始生效。
 
 ## 请求构建与预算
 
@@ -21,7 +21,7 @@ type ContextBuilder = (
 ) => Result<ModelRequest> | Promise<Result<ModelRequest>>
 ```
 
-`Budget.window`、`reserve` 和 `count(request)` 必须使用同一计量单位。预算包含工具声明，并为输出预留空间。裁剪历史时要把 assistant 的工具调用和对应结果一起保留。分页历史允许从最近一页向前扩展。宿主可用 `context.previewUsage(draft)` 在用户发送前估算请求大小。[上下文选择](https://github.com/shalom-lab/Smith/blob/83b3636/src/model/context.ts) · [分页预算测试](https://github.com/shalom-lab/Smith/blob/83b3636/tests/paged-context.ts)
+`Budget.window`、`reserve` 和 `count(request)` 必须使用同一计量单位。预算包含工具声明，并为输出预留空间。裁剪历史时要把 assistant 的工具调用和对应结果一起保留。分页历史允许从最近一页向前扩展。宿主可用 `context.previewUsage(draft)` 在用户发送前估算请求大小。[上下文选择](https://github.com/shalom-lab/Smith/blob/main/src/kernel/model/context.ts) · [分页预算测试](https://github.com/shalom-lab/Smith/blob/main/tests/paged-context.ts)
 
 ## 生成契约与协议路由
 
@@ -47,8 +47,8 @@ interface LLMAdapter {
 | 模型提出工具调用 | assistant 消息的 `tool_calls[]`，包含 `id`、`function.name`、`function.arguments` | `type: "function_call"` 条目，包含 `call_id`、`name`、`arguments` |
 | 工具回执 | `role: "tool"`，以 `tool_call_id` 配对，`content` 为序列化的 Smith 结果 | `type: "function_call_output"`，以 `call_id` 配对，`output` 为序列化的 Smith 结果 |
 
-两列中的关联值都是 `rename-1`。Responses 返回的条目还可能有自己的 `id`；将它误用为 `call_id` 会破坏工具回执的配对。[Chat 编码](https://github.com/shalom-lab/Smith/blob/83b3636/src/model/openai-compatible.ts) · [Responses 编码](https://github.com/shalom-lab/Smith/blob/83b3636/src/model/openai-responses.ts)
+两列中的关联值都是 `rename-1`。Responses 返回的条目还可能有自己的 `id`；将它误用为 `call_id` 会破坏工具回执的配对。[Chat 编码](https://github.com/shalom-lab/Smith/blob/main/src/adapters/openai/compatible.ts) · [Responses 编码](https://github.com/shalom-lab/Smith/blob/main/src/adapters/openai/responses.ts)
 
 `ModelRequest` 携带消息、工具描述和可选模型配置。流式回调交付新增的文本片段。最终 `Reply` 是完整 assistant 消息，可包含 `calls`。每个工具调用有 `id/name/args`；后续 tool 消息通过 `callId` 与它配对。生成被长度限制截断时，适配器设置 `stopReason: 'length'`。供应商的私有续传数据应绑定到原连接作用域。
 
-`createOpenAIAdapter(options, protocol?)` 接受 `responses` 或 `chat-completions`。显式协议优先；默认仅对官方 `https://api.openai.com/v1` 使用 Responses，其他兼容端点默认 Chat Completions。宿主解析每模型的协议设置后将协议交给工厂。适配器负责将同一段历史编码为各自的输入格式，并还原工具回执。[模型类型](https://github.com/shalom-lab/Smith/blob/83b3636/src/model/adapter.ts) · [协议路由](https://github.com/shalom-lab/Smith/blob/83b3636/src/model/openai-protocol.ts) · [Responses 回放测试](https://github.com/shalom-lab/Smith/blob/83b3636/tests/responses-replay.ts)
+`createOpenAIAdapter(options, protocol?)` 接受 `responses` 或 `chat-completions`。显式协议优先；默认仅对官方 `https://api.openai.com/v1` 使用 Responses，其他兼容端点默认 Chat Completions。宿主解析每模型的协议设置后将协议交给工厂。适配器负责将同一段历史编码为各自的输入格式，并还原工具回执。[模型类型](https://github.com/shalom-lab/Smith/blob/main/src/kernel/model/adapter.ts) · [协议路由](https://github.com/shalom-lab/Smith/blob/main/src/adapters/openai/protocol.ts) · [Responses 回放测试](https://github.com/shalom-lab/Smith/blob/main/tests/responses-replay.ts)

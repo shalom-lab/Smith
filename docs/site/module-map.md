@@ -16,7 +16,7 @@
 | `kernel/` | 运行时、工具注册表与授权、上下文构建、`Result`、事件、存储原语和日志脱敏 | `interfaces` |
 | `workspace/` | 文件端口策略、工作区登记、基于挂载点的文件工具 | `interfaces`、`kernel` |
 | `project/` | 项目成员、授权版本、项目文件工具 | 以上，加 `workspace` |
-| `session/` | 会话快照存储、历史分页、输入队列、笔记、计划，以及历史、笔记、计划和会话文件工具 | 以上，加 `project` |
+| `session/` | 会话存储与输入队列、会话目录、历史检索、笔记、计划，以及历史、笔记、计划和会话文件工具 | 以上，加 `project` |
 | `adapters/` | OpenAI 协议、SQLite、浏览器（IndexedDB、Web Storage、Web Locks、目录句柄）、Node、Tauri 和 MCP 的实现 | 以上各层，不依赖 `host` |
 | `smith.ts` | 组合根，用内核与默认会话仓库装配 `Smith` | `interfaces`、`kernel`、`session` |
 | `host/` | 配置与提示词、诊断日志、多 Agent 编排、Worker、斜杠命令 | 以上全部 |
@@ -26,7 +26,7 @@
 - **契约不依赖实现。** `interfaces/` 不导入任何实现文件，也不声明类。
 - **平台细节留在适配器。** `SQLiteDatabase`、`IndexedDBOptions`、`TauriWorkspaceFS`、`OpenAICompatibleOptions` 这类只有某个驱动才用的类型，与驱动写在同一个文件里。
 - **组件的选项跟着组件走。** `SmithOptions` 在 `smith.ts`，`OrchestratorOptions` 在编排器里。
-- **领域自带工具。** 文件、历史、笔记、计划工具分别在 `workspace/tools.ts`、`session/tools/`、`project/tools.ts`。内核的 `kernel/tools/` 只放注册、授权、结果校验和内建的发现与提问工具。
+- **领域自带工具。** 文件、历史、笔记、计划工具分别在 `workspace/tools.ts`、`session/tools/`、`project/tools.ts`。内核的 `kernel/tools/` 只放定义检查、目录、授权、分发、结果校验，以及发现、提问、委派和进度这几个通用工具。
 
 ## 一条消息怎么走
 
@@ -37,9 +37,9 @@
 ```text
 宿主收到用户消息
   └─ smith.ts 准备会话、模型和工具
-      └─ kernel/runtime/agent.ts 判断接下来做什么
+      └─ kernel/runtime/ 把消息放进输入队列，开始任务，一步步推进
           ├─ kernel/model/ 组织上下文，交给 adapters/openai/ 请求模型
-          ├─ kernel/tools/ 按权限派发模型请求的工具
+          ├─ kernel/tools/ 的分发器按授权执行模型请求的工具
           │   └─ workspace/tools.ts 读取或修改文件，经 adapters/node/ 等驱动落盘
           ├─ session/ 保存聊天和任务进度
           │   └─ adapters/sqlite.ts、adapters/browser/ 把数据写入数据库或浏览器存储
@@ -50,30 +50,33 @@
 
 ## 运行时子模块
 
-> **通俗解释**：运行时是任务的领班。下面每个文件负责一段小工作，合起来让任务能执行、等待、保存和恢复。
+> **通俗解释**：运行时是任务的领班。下面每个文件负责一段小工作，合起来让任务能执行、挂起、停止和恢复。
 
 | 文件（`kernel/runtime/`） | 通俗说法 | 实际接手的工作 |
 | --- | --- | --- |
-| agent.ts | 任务的调度员 | 接收消息，调用模型或工具，并决定继续、等待还是结束 |
-| approval.ts | 处理需要人点头的操作 | 显示预览、接收批准或拒绝，并核对操作是否完成 |
-| ask-user.ts | 向用户补问缺少的信息 | 保存问题，等宿主传回答案 |
-| input-queue.ts | 暂存还没处理的消息 | 按顺序取出输入，确认它对应哪个会话和任务 |
-| session-io.ts | 会话进度的读写入口 | 选择读最近记录还是完整记录，并保存检查点 |
-| interruption.ts | 处理任务被打断的现场 | 记下哪些步骤已经发生，让下次可以接着查 |
-| tool-builtins.ts | 派发运行时内建工具 | 处理工具发现、提问和委派 |
-| services.ts | 共享给辅助模块的公用工具箱 | 提供会话读写、事件发送和授权工具，不负责调度任务 |
+| agent.ts | 前台 | 对外的 `send`、`command`、`state`；持有会话锁，把消息和命令交给下面的模块 |
+| commands.ts | 规则手册 | 按任务状态校验每个命令，生成要提交的状态变化；挂起时收到消息怎么解释也在这里 |
+| runner.ts | 领班 | 开始任务，一步接一步推进，任务结束前确认没有遗漏的插话 |
+| step.ts | 一步 | 并入插话、组装上下文、请求模型、提交回复和待执行的调用 |
+| tool-calls.ts | 动手 | 执行待执行的调用：只读的并行，有副作用的先记账再执行，审批和提问让任务挂起 |
+| model.ts | 选模型 | 任务开始时解析模型并绑定连接，之后每一步按连接取回同一个模型 |
+| context.ts | 备料 | 从近期窗口和更早的历史页组装请求，计算上下文用量 |
+| stop.ts | 收尾 | 停止时按进度处理进行中的事情，未取走的消息作为草稿退回 |
+| operations.ts | 对账 | 核实结果未知的操作，把结果写回历史 |
+| records.ts | 记录格式 | 任务检查点和工具消息的构造 |
+| env.ts、events.ts | 公用 | 运行时共享的依赖和事件发送 |
 
-例如，审批逻辑需要保存状态时会请求会话读写能力。它不直接接管整个运行循环，等结果记好后再把控制权交回 agent.ts。
+例如，审批时 `tool-calls.ts` 让任务挂起并提交预览；用户批准后，`agent.ts` 把命令交给 `commands.ts` 校验，`runner.ts` 再从检查点继续执行。
 
 ## 各目录内容
 
 > **通俗解释**：这些目录提供运行时会反复使用的基础能力，比如模型格式、历史记录、权限和文件访问。
 
-- **kernel/**：`result.ts` 与 `events.ts` 提供统一结果和事件总线；`model/` 负责上下文选择、预算计数、历史摘要和供应商续传数据隔离；`tools/` 负责注册、授权作用域、分类授权和结果校验；`session/` 放运行时依赖的检查点校验、状态摘要、模型路由核对和内存锁；`storage/` 放 JSON 转换、内存存储和带锁的配置目录 `Catalog`；`logging/` 在事件交给 `Logger` 前做脱敏。这一层不依赖浏览器、Node 或数据库。
-- **session/**：`store.ts` 实现会话快照仓库；`manager.ts` 管理会话目录；`history-pages.ts` 与 `history-reader.ts` 负责历史读取；`input-queue.ts` 存排队输入；`notes.ts`、`plan.ts` 存笔记和计划；`tools/` 注册对应工具。
-- **workspace/**：`files.ts` 定义文件端口的路径与正文策略；`store.ts`、`manager.ts` 登记工作区；`tools.ts` 实现文件工具，单目录用 `registerFileTools`，按挂载点授权用 `registerMountedFileTools`。
+- **kernel/**：`result.ts` 与 `events.ts` 提供统一结果和事件总线；`model/` 负责上下文选择、预算计数、历史摘要和供应商续传数据隔离；`tools/` 分为定义检查（`definition.ts`）、目录（`registry.ts`）、授权（`access.ts`）、审批凭据（`approval.ts`）、分发（`dispatch.ts`）、发现工具（`discovery.ts`）、结果校验（`results.ts`）和 `builtins/`（`ask_user`、`spawn_agent`、`report_status`）；`session/` 放状态推导、模型路由核对和内存锁；`storage/` 放 JSON 转换、内存存储和带锁的配置目录 `Catalog`；`logging/` 在事件交给 `Logger` 前做脱敏。这一层不依赖浏览器、Node 或数据库。
+- **session/**：`store.ts` 实现会话存储和输入队列，`codec.ts` 定义存储格式；`manager.ts` 管理会话目录，`workspaces.ts` 管理会话直接关联的目录；`history-reader.ts` 负责历史检索；`notes.ts`、`plan.ts` 存笔记和计划；`tools/` 导出对应的工具定义。
+- **workspace/**：`files.ts` 定义文件端口的路径与正文策略；`store.ts`、`manager.ts` 登记工作区；`tools.ts` 提供文件工具定义，单目录用 `fileTools`，按挂载点授权用 `mountedFileTools`。
 - **project/**：`manager.ts` 管理项目成员和授权版本；`store.ts` 持久化项目；`tools.ts` 把项目挂载点接到文件工具。
-- **adapters/**：`openai/` 实现 Chat Completions 与 Responses 协议；`sqlite.ts`、`browser/indexeddb.ts`、`browser/web-storage.ts` 是存储驱动，`open-storage.ts` 按宿主环境挑选；`browser/ownership.ts` 用 Web Locks 协调多标签页；`node/`、`tauri/`、`browser/directory.ts` 是本机文件驱动；`mcp/` 接入远端工具，或把会话开放为 MCP 服务。
+- **adapters/**：`openai/` 实现 Chat Completions 与 Responses 协议；`sqlite.ts`、`browser/indexeddb.ts`、`browser/web-storage.ts` 是存储驱动，`open-storage.ts` 按宿主环境挑选；`browser/lock.ts` 用 Web Locks 协调多标签页；`node/`、`tauri/`、`browser/directory.ts` 是本机文件驱动；`mcp/` 接入远端工具，或把会话开放为 MCP 服务。
 - **host/**：`config/` 提供设置、提示词预设、Provider 目录及对应工具；`logging/` 保存和查询诊断日志；`orchestration/` 负责角色委派与并发调度；`worker.ts` 与 `slash.ts` 提供 Worker 通信和斜杠命令。
 
 查看[完整导出表](./interfaces)及每个模块的源码链接。
