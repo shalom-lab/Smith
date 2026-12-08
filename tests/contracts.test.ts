@@ -1,0 +1,86 @@
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { dirname, resolve } from "node:path"
+import test from "node:test"
+import { fileURLToPath } from "node:url"
+import { z } from "zod"
+import { SUSPEND_REASONS, suspensionSchema, taskCheckpointSchema, type TaskState } from "../src/interfaces/task.js"
+import { TOOL_ERRORS, type ToolDefinition, type ToolResult } from "../src/interfaces/tool-system.js"
+import { queuedMessageSchema } from "../src/interfaces/persistence.js"
+
+const src = resolve(dirname(fileURLToPath(import.meta.url)), "../../src/interfaces")
+const call = { id: "c1", name: "write_file", args: { path: "a.txt" } }
+const task = (patch: Record<string, unknown> = {}) => ({
+  taskId: "t1", steps: 0, stepLimit: 8, expanded: [], pending: [], inFlight: [], denied: [], suspension: null, ...patch
+})
+
+test("a task is running or suspended for exactly one of four reasons", () => {
+  assert.deepEqual([...SUSPEND_REASONS], ["question", "approval", "budget", "error"])
+  const suspensions = [
+    { reason: "question", callId: "c1", ask: { questions: [{ kind: "text", id: "q", prompt: "路径？" }] } },
+    { reason: "approval", approvalId: "write_file", call, preview: "写入 a.txt", token: "v1" },
+    { reason: "budget" },
+    { reason: "error", code: 500, message: "模型请求失败" }
+  ]
+  assert.deepEqual(suspensions.map(value => suspensionSchema.parse(value).reason), [...SUSPEND_REASONS])
+  assert.equal(suspensionSchema.safeParse({ reason: "stalled" }).success, false)
+  assert.equal(taskCheckpointSchema.safeParse(task()).success, true)
+  const states: TaskState["status"][] = ["idle", "running", "suspended", "stalled"]
+  assert.equal(states.length, 4)
+})
+
+test("task checkpoints reject contradictory states", () => {
+  assert.equal(taskCheckpointSchema.safeParse(task({ steps: 9 })).success, false)
+  assert.equal(taskCheckpointSchema.safeParse(task({ suspension: { reason: "budget" } })).success, false)
+  assert.equal(taskCheckpointSchema.safeParse(task({ steps: 8, suspension: { reason: "budget" } })).success, true)
+  assert.equal(taskCheckpointSchema.safeParse(task({
+    inFlight: [{ call, operationId: "op1" }], suspension: { reason: "error", code: 1, message: "x" }
+  })).success, false)
+  assert.equal(taskCheckpointSchema.safeParse(task({ status: "running" })).success, false)
+})
+
+test("tools run directly or prepare then commit, never both", () => {
+  const input = z.object({ path: z.string() })
+  const direct: ToolDefinition<{ path: string }> = {
+    name: "read_file", description: "读文件", input, readOnly: true,
+    run: async args => ({ ok: true, code: 0, data: args.path, msg: "", notifyType: "silent" })
+  }
+  const approvable: ToolDefinition<{ path: string }> = {
+    name: "write_file", description: "写文件", input, idempotent: true,
+    prepare: async () => ({ ok: true, code: 0, data: { preview: "写入", token: "v1" }, msg: "", notifyType: "silent" }),
+    commit: async () => ({ ok: true, code: 0, data: null, msg: "", notifyType: "silent" })
+  }
+  // @ts-expect-error a tool cannot have both execution modes
+  const both: ToolDefinition = { ...direct, prepare: approvable.prepare, commit: approvable.commit }
+  // @ts-expect-error a tool must have an execution mode
+  const neither: ToolDefinition = { name: "x", description: "x", input }
+  const registry: ToolDefinition[] = [direct, approvable]
+  assert.deepEqual(registry.map(def => "run" in def), [true, false])
+  assert.ok(both && neither)
+})
+
+test("tool results are success, failure or a request to suspend", () => {
+  const results: ToolResult<string>[] = [
+    { ok: true, code: 0, data: "x", msg: "", notifyType: "silent" },
+    { ok: false, code: 404, data: null, msg: "不存在", notifyType: "toast" },
+    { suspend: { questions: [{ kind: "text", id: "q", prompt: "继续吗？" }] } }
+  ]
+  assert.deepEqual(results.map(result => "suspend" in result ? "suspend" : result.ok), [true, false, "suspend"])
+  const codes = Object.values(TOOL_ERRORS)
+  assert.equal(new Set(codes).size, codes.length)
+  assert.ok(!(codes as number[]).includes(0))
+})
+
+test("queued input holds only user messages", () => {
+  assert.equal(queuedMessageSchema.safeParse({ id: "m1", text: "改成 b", taskId: "t1", createdAt: 1 }).success, true)
+  assert.equal(queuedMessageSchema.safeParse({ id: "m1", text: "", taskId: null, createdAt: 1 }).success, false)
+  assert.equal(queuedMessageSchema.safeParse({ id: "m1", kind: "approve", taskId: null, createdAt: 1 }).success, false)
+})
+
+test("new contracts drop the retired execution vocabulary", () => {
+  const retired = /\b(executionId|rounds|maxModelRequests|consumedInputIds|acknowledge|ScopedTools|Turn[A-Z]\w*|internal)\b/
+  for (const file of ["task.ts", "tool-system.ts", "persistence.ts"]) {
+    const text = readFileSync(resolve(src, file), "utf8")
+    assert.equal(text.match(retired)?.[0], undefined, file)
+  }
+})
