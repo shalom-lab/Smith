@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { z } from "zod"
-import { SessionManager, MemorySessions, MemoryStorage, ProviderManager, Smith, failure, success,
+import { SessionManager, MemorySessions, MemoryStorage, ProviderManager, Smith, defineTool, failure, success,
   type LLMAdapter, type ModelBinding, type Result } from "../src/index.js"
 
 function value<T>(result: Result<T>): T {
@@ -14,22 +14,25 @@ function binding(modelName: string, generate: LLMAdapter["generate"], supportsTo
     budget: { window: 16000, reserve: 1024, count: r => JSON.stringify(r).length } }
 }
 
-test("a switch during generation applies after the outstanding tool returns, in the same session", { timeout: 5000 }, async () => {
+test("a switch during a task applies to the next task; the running task keeps its model", { timeout: 5000 }, async () => {
   const sessions = new MemorySessions()
   const chats = new SessionManager(new MemoryStorage(), sessions)
   const { id } = value(await chats.create())
   const requests: string[] = []
   let executions = 0
-  const first = binding("first", async () => {
+  const first = binding("first", async req => {
     requests.push("first")
-    value(await chats.setModel(id, "fixture", "second"))
+    if (requests.length > 1) {
+      assert.match(JSON.stringify(req.messages), /tool-output/)
+      return success({ role: "assistant", content: "first done" })
+    }
+    value(await chats.setModel(id, { providerId: "fixture", modelName: "second" }))
     return success({ role: "assistant", content: "", calls: [{ id: "one", name: "read", args: {} }] })
   })
   const second = binding("second", async req => {
     requests.push(req.model!.modelName)
     assert.equal(req.tools.length, 0)
     assert.ok(req.messages.some(m => m.role === "user" && m.content === "begin"))
-    assert.match(JSON.stringify(req.messages), /tool-output/)
     return success({ role: "assistant", content: "finished" })
   }, false)
   const smith = new Smith({ sessions, currentModel: () => first, sessionModels: {
@@ -38,10 +41,12 @@ test("a switch during generation applies after the outstanding tool returns, in 
       return success(second)
     }
   } })
-  value(smith.registry.register("read", "read", z.object({}), async () => { executions++; return success("tool-output") }))
-  const agent = smith.open({ sessionId: id, systemPrompt: "", grants: new Map([["read", "resident"]]) })
-  assert.deepEqual(value(await agent.send("begin")), { status: "done", text: "finished" })
-  assert.deepEqual(requests, ["first", "second"])
+  value(smith.registry.register(defineTool({ name: "read", description: "read", readOnly: true, input: z.object({}),
+    run: async () => { executions++; return success("tool-output") } })))
+  const agent = smith.open({ sessionId: id, systemPrompt: "", tools: value(smith.registry.access({ tools: { read: "resident" } })) })
+  assert.deepEqual(value(await agent.send("begin")), { status: "done", text: "first done" })
+  assert.deepEqual(value(await agent.send("next")), { status: "done", text: "finished" })
+  assert.deepEqual(requests, ["first", "first", "second"])
   assert.equal(executions, 1)
 })
 
@@ -60,7 +65,7 @@ test("failure to resolve the selected model does not send history to a fallback"
   assert.equal(generated, 0)
   value(await chats.setModel(id, null))
   assert.equal(value(await agent.send("third")).status, "done")
-  value(await chats.setModel(id, "fixture", "selected"))
+  value(await chats.setModel(id, { providerId: "fixture", modelName: "selected" }))
   const fixed = smith.open({ sessionId: id, systemPrompt: "", currentModel: () => other })
   assert.equal(value(await fixed.send("fourth")).status, "done")
   assert.equal(generated, 2)
@@ -91,8 +96,8 @@ test("stopping during credential resolution prevents a late adapter from receivi
   const running = agent.send("private")
   try {
     await waiting
-    value(await agent.stop())
-    assert.equal((await running).ok, false)
+    assert.deepEqual(value(await agent.command({ kind: "stop" })), { status: "stopped", drafts: ["private"] })
+    assert.equal(value(await running).status, "stopped")
     assert.ok(credentialSignal?.aborted)
   } finally { release() }
   await new Promise(resolve => setTimeout(resolve, 0))

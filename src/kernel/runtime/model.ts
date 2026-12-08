@@ -20,7 +20,7 @@ export function bindingRoute(binding: ModelBinding): ModelRoute {
 /** 取得模型绑定。任务已经绑定模型连接时，当前选择必须与它一致。 */
 export async function selectModel(source: ModelSource, signal: AbortSignal, route?: ModelRoute): Promise<Result<ModelBinding>> {
   const selected = source.resolveModel
-    ? await waitWithSignal(signal, () => source.resolveModel(signal))
+    ? await waitWithSignal(signal, () => source.resolveModel(signal, route))
     : success(source.currentModel())
   if (!selected.ok) return selected
   return sameRoute(bindingRoute(selected.data), route) ? selected

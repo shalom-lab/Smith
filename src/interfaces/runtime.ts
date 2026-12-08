@@ -1,3 +1,4 @@
+import type { ModelRoute } from "./task.js"
 import type { Delegation } from "./orchestration.js"
 import type { Result } from "./result.js"
 import type { EventSink } from "./events.js"
@@ -43,10 +44,13 @@ export type RuntimeOptions = RuntimeSessionOptions & ModelSource & {
   events?: EventSink
 }
 
-/** 为运行时取得模型绑定的两种方式：直接读取当前绑定，或在调用时异步解析。 */
+/**
+ * 为运行时取得模型绑定的两种方式：直接读取当前绑定，或在调用时异步解析。
+ * 任务开始时绑定模型连接，之后每一步都带上 route：解析方据此取回同一个模型，会话改选的模型从下一个任务开始生效。
+ */
 export type ModelSource = (
   | { currentModel(): ModelBinding; resolveModel?: never }
-  | { resolveModel(signal: AbortSignal): Promise<Result<ModelBinding>>; currentModel?: never }
+  | { resolveModel(signal: AbortSignal, route?: ModelRoute): Promise<Result<ModelBinding>>; currentModel?: never }
 )
 
 /** 宿主先读取会话保存的模型选择，再把服务商 ID 和模型名解析为可调用的模型绑定。 */

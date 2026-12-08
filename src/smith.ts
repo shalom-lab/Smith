@@ -4,6 +4,8 @@ import { MemorySessions } from "./session/store.js"
 import { ToolRegistry } from "./kernel/tools/registry.js"
 import { attachLogger } from "./kernel/logging/attach.js"
 import { failure, success } from "./kernel/result.js"
+import { bindingRoute } from "./kernel/runtime/model.js"
+import { sameRoute } from "./kernel/session/route.js"
 import type { RuntimeSessionOptions, SessionModels } from "./interfaces/runtime.js"
 import type { Logger } from "./interfaces/logging.js"
 import type { ToolAccess } from "./interfaces/tools.js"
@@ -56,8 +58,9 @@ export class Smith {
     const runtime = { ...session, ...(requireExisting !== undefined && { requireExisting }),
       maxSteps, sessions: this.sessions, events: this.events, catalog: this.registry, tools }
     if (!models || currentModel) return new AgentRuntime({ ...runtime, currentModel: currentModel ?? this.options.currentModel })
-    return new AgentRuntime({ ...runtime, resolveModel: async signal => {
-      const selected = await models.directory.getModel(session.sessionId)
+    return new AgentRuntime({ ...runtime, resolveModel: async (signal, route) => {
+      if (route && sameRoute(bindingRoute(this.model()), route)) return success(this.model())
+      const selected = route ? success(route) : await models.directory.getModel(session.sessionId)
       signal.throwIfAborted()
       if (!selected.ok) return selected
       if (!selected.data) return success(this.model())
