@@ -54,3 +54,18 @@ test("contracts declare types and data schemas without implementation classes", 
   const classes = files(join(src, "interfaces")).filter(file => /^export (abstract )?class /m.test(readFileSync(file, "utf8")))
   assert.deepEqual(classes.map(file => relative(src, file)), [])
 })
+
+test("the root entry loads in a browser: nothing it reaches imports a node: module", () => {
+  const seen = new Set<string>()
+  const reached: string[] = []
+  const visit = (file: string) => {
+    if (seen.has(file)) return
+    seen.add(file)
+    for (const specifier of imports(readFileSync(file, "utf8"))) {
+      if (specifier.startsWith("node:")) reached.push(relative(src, file) + " -> " + specifier)
+      else if (specifier.startsWith(".")) visit(resolve(dirname(file), specifier).replace(/\.js$/, ".ts"))
+    }
+  }
+  visit(join(src, "index.ts"))
+  assert.deepEqual(reached, [])
+})
