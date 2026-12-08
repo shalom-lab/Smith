@@ -77,7 +77,7 @@ export async function modelStep(env: RuntimeEnv, record: SessionRecord, task: Ta
       append: [message],
       task: { ...latest.data, steps: latest.data.steps + 1,
         pending: calls.map(call => ({ call, operationId: crypto.randomUUID() })) },
-      ...(usage && { contextUsage: usage })
+      contextUsage: usage
     })
   })
   return saved.ok ? success("replied") : saved

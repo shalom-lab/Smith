@@ -1,25 +1,23 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import {
-  SessionManager, EventBus, MemoryOwnership, MemoryStorage, Smith, StoredSessions,
-  failure, getSessionContextUsage, getSessionStatus, success, type AgentEvent, type Budget,
-  type ContextUsageSnapshot, type ModelBinding, type ModelRequest, type Result, type Session
+  SessionManager, EventBus, MemoryLock, MemoryStorage, Smith, StoredSessions,
+  failure, getSessionStatus, success, type AgentEvent, type Budget, type ContextUsageSnapshot, type ModelBinding,
+  type ModelRequest, type Result, type SessionChange, type SessionRecord, type SessionStore
 } from "../src/index.js"
 
 function value<T>(result: Result<T>) { assert.ok(result.ok, result.msg); return result.data }
+async function getSessionContextUsage(sessions: SessionStore, id: string): Promise<Result<ContextUsageSnapshot | null>> {
+  const status = await getSessionStatus(sessions, id)
+  return status.ok ? success(status.data?.contextUsage ?? null) : status
+}
 
 const budget: Budget = { window: 100_000, reserve: 1000, unit: "bytes",
   count: request => new TextEncoder().encode(JSON.stringify(request)).length }
 
-test("context usage tracks the request in flight and persists the last attempt at the regular checkpoint", async () => {
-  const storage = new MemoryStorage(), owner = new MemoryOwnership(), bus = new EventBus()
-  const sessions = new class extends StoredSessions {
-    writes = 0
-    override async save(id: string, state: Session) {
-      this.writes++
-      return super.save(id, state)
-    }
-  }(storage, bus, owner)
+test("context usage is published when a request is dispatched and persisted with its reply", async () => {
+  const storage = new MemoryStorage(), owner = new MemoryLock(), bus = new EventBus()
+  const sessions = new StoredSessions(storage, bus, owner)
   const manager = new SessionManager(storage, sessions)
   const chat = value(await manager.create({ systemPrompt: "HIDDEN_PROMPT" }))
   const other = value(await manager.create())
@@ -40,30 +38,26 @@ test("context usage tracks the request in flight and persists the last attempt a
   bus.subscribeStandard(event => {
     if (event.phase === "context_ready") emitted = event.contextUsage
   })
-  const before = sessions.writes
   const turn = open().send("HIDDEN_INPUT")
   await started
   try {
-    assert.ok(request)
-    const live = value(await open().context.getUsage())
-    assert.ok(live)
-    assert.equal(live.modelName, "alpha")
-    assert.equal(live.usage.used, budget.count(request))
-    assert.equal(live.usage.unit, "bytes")
-    assert.equal(live.usage.reserved, 1000)
-    assert.deepEqual(emitted, live)
-    assert.deepEqual(value(await getSessionStatus(sessions, chat.id))?.contextUsage, live)
-    assert.ok(!JSON.stringify(live).includes("HIDDEN"))
-    live.usage.breakdown.splice(0)
-    assert.ok(value(await open().context.getUsage())?.usage.breakdown.length)
-    assert.equal(value(await getSessionContextUsage(sessions, other.id)), null)
-    assert.equal(sessions.writes, before + 1, "metering may not insert a checkpoint before dispatch")
+    assert.ok(request && emitted)
+    assert.equal(emitted.modelName, "alpha")
+    assert.equal(emitted.usage.used, budget.count(request))
+    assert.equal(emitted.usage.unit, "bytes")
+    assert.equal(emitted.usage.reserved, 1000)
+    assert.ok(!JSON.stringify(emitted).includes("HIDDEN"))
+    assert.equal(value(await open().context.getUsage()), null, "a request without a reply is not persisted")
   } finally { unblock() }
   value(await turn)
-  assert.equal(sessions.writes, before + 2, "persist metering alongside the normal response")
+  const live = value(await open().context.getUsage())
+  assert.deepEqual(live, emitted)
+  live!.usage.breakdown.splice(0)
+  assert.ok(value(await open().context.getUsage())?.usage.breakdown.length)
+  assert.equal(value(await getSessionContextUsage(sessions, other.id)), null)
   const restored = new StoredSessions(storage, undefined, owner)
   assert.deepEqual(value(await getSessionContextUsage(restored, chat.id)), emitted)
-  value(await manager.setModel(chat.id, "local", "beta"))
+  value(await manager.setModel(chat.id, { providerId: "local", modelName: "beta" }))
   assert.equal(value(await getSessionContextUsage(restored, chat.id))?.modelName, "alpha")
   value(await manager.clearMessages(chat.id))
   assert.equal(value(await getSessionContextUsage(restored, chat.id)), null)
@@ -71,35 +65,40 @@ test("context usage tracks the request in flight and persists the last attempt a
   assert.equal(value(await open().context.getUsage()), null)
 })
 
-test("adapter errors checkpoint usage and failed metering does not break custom model requests", async () => {
-  const storage = new MemoryStorage(), owner = new MemoryOwnership(), sessions = new StoredSessions(storage, undefined, owner)
+test("adapter errors keep the last measurement and an unmeasurable request clears it without breaking custom requests", async () => {
+  const storage = new MemoryStorage(), owner = new MemoryLock(), sessions = new StoredSessions(storage, undefined, owner)
   const bus = new EventBus()
   const events: AgentEvent[] = []
   bus.subscribe(event => { if (event.type === "context_ready") events.push(event) })
-  let meterFails = false
+  let mode: "ok" | "offline" | "unmeasurable" = "ok"
   const smith = new Smith({ sessions, events: bus, currentModel: () => ({
     model: { providerId: "test", modelName: "custom" }, supportsTools: true,
     budget: { ...budget, count: req => {
-      if (meterFails) throw Error("counter unavailable")
+      if (mode === "unmeasurable") throw Error("counter unavailable")
       return budget.count(req)
     } },
-    adapter: { async generate() { return meterFails ? success({ role: "assistant", content: "normal reply" }) : failure("provider offline") } }
+    adapter: { async generate() { return mode === "offline" ? failure("provider offline") : success({ role: "assistant", content: "normal reply" }) } }
   }) })
   const agent = smith.open({ sessionId: "a", systemPrompt: "", buildContext(_prompt, history, tools) {
     return success({ model: { providerId: "test", modelName: "custom" }, messages: history, tools })
   } })
-  assert.equal((await agent.send("first")).ok, false)
-  assert.ok(value(await getSessionContextUsage(new StoredSessions(storage, undefined, owner), "a")))
-  meterFails = true
-  assert.deepEqual(value(await agent.send("second")), { status: "done", text: "normal reply" })
+  value(await agent.send("first"))
+  const measured = value(await getSessionContextUsage(new StoredSessions(storage, undefined, owner), "a"))
+  assert.ok(measured)
+  mode = "offline"
+  const failed = value(await agent.send("second"))
+  assert.ok(failed.status === "suspended" && failed.suspension.reason === "error")
+  assert.deepEqual(value(await agent.context.getUsage()), measured)
+  mode = "unmeasurable"
+  assert.deepEqual(value(await agent.command({ kind: "retry" })), { status: "done", text: "normal reply" })
   assert.equal(value(await agent.context.getUsage()), null)
-  assert.equal(events.length, 2)
+  assert.equal(events.length, 3)
   const latest = events.at(-1)!
   assert.ok(latest.type === "context_ready" && latest.contextUsage === null)
 })
 
-test("cancelling a prepared request from its event does not replace the last dispatched measurement", async () => {
-  const sessions = new StoredSessions(new MemoryStorage(), undefined, new MemoryOwnership()), events = new EventBus()
+test("cancelling a prepared request from its event does not replace the last measurement", async () => {
+  const sessions = new StoredSessions(new MemoryStorage(), undefined, new MemoryLock()), events = new EventBus()
   let requests = 0
   const model: ModelBinding = { model: { providerId: "local", modelName: "alpha" }, supportsTools: true, budget,
     adapter: { async generate() { requests++; return success({ role: "assistant", content: "ok" }) } } }
@@ -112,7 +111,7 @@ test("cancelling a prepared request from its event does not replace the last dis
     const detach = events.subscribe(event => { if (event.type === phase) controller.abort() })
     try {
       const result = await smith.open({ ...options, abortSignal: controller.signal }).send("never dispatched " + phase)
-      assert.equal(result.ok, false)
+      assert.notEqual(result.data?.status, "done")
       assert.equal(requests, 1)
       assert.deepEqual(value(await getSessionContextUsage(sessions, "cancel")), prior)
     } finally { detach() }
