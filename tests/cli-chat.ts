@@ -109,11 +109,11 @@ test("an initial CLI argument and later input share one model history until /exi
 
 test("stdin supplies the first turn, tool answers, approval, and another turn before EOF", async () => {
   const output = await runChat([], "\nSmith\n1\ny\nHi\n1\ny\n", true)
-  assert.match(output, /字符数（Unicode 码点）：5。 已写入本次运行的笔记本，第 1 条/)
-  assert.match(output, /字符数（Unicode 码点）：2。 已写入本次运行的笔记本，第 2 条/)
+  assert.match(output, /字符数（Unicode 码点）：5。 已存入本会话笔记。/)
+  assert.match(output, /字符数（Unicode 码点）：2。 已存入本会话笔记。/)
 })
 
-test("CLI discovers notebook tools, approves an append, reads the same note and prints progress", async () => {
+test("CLI discovers notebook tools, approves a save, reads the same note and prints progress", async () => {
   function installNotebookModel() {
     let turn = 0
     globalThis.fetch = async (_url, init) => {
@@ -126,7 +126,7 @@ test("CLI discovers notebook tools, approves an append, reads the same note and 
       const calls = [
         [call("search_tools", { limit: 32 })],
         ["list_notes", "read_note", "report_status"].map(name => call("expand_tool", { name })),
-        [call("append_note", { note: "批准保存的正文" })],
+        [call("save_note", { title: "核对", body: "批准保存的正文" })],
         [call("list_notes", {})],
         [call("read_note", { id: result?.data?.items?.[0]?.id })],
         [call("report_status", { text: "笔记核对完毕" })]
@@ -151,8 +151,8 @@ test("CLI discovers notebook tools, approves an append, reads the same note and 
     assert.ok(searched.result.data.items.some((item: { name: string }) => item.name === name))
     assert.ok(expanded.visible.includes(name))
   }
-  assert.ok(lines.includes("将以下内容存入本次运行的笔记本：批准保存的正文"))
-  assert.match(appended.result.data, /第 1 条/)
+  assert.ok(lines.includes('  "body": "批准保存的正文"'))
+  assert.equal(appended.result.data.sequence, 1)
   const [note] = listed.result.data.items
   assert.equal(listed.result.data.items.length, 1)
   assert.deepEqual(read.result.data, { ...note, body: "批准保存的正文" })
@@ -164,8 +164,8 @@ test("a pending question or approval can end the chat normally", async () => {
   const duringQuestion = await runChat(["Smith"], "/exit\n", false)
   assert.match(duringQuestion, /想统计哪一项/)
   const duringApproval = await runChat(["Smith"], "1\n", true)
-  assert.match(duringApproval, /将以下内容存入本次运行的笔记本/)
-  assert.doesNotMatch(duringApproval, /已写入本次运行的笔记本/)
+  assert.match(duringApproval, /将笔记保存到会话/)
+  assert.doesNotMatch(duringApproval, /已存入本会话笔记/)
 })
 
 test("CLI workspace files require an explicit root, can be discovered, and edit the disk only upon approval", async () => {
@@ -257,8 +257,7 @@ test("saved slash presets survive restart, preserve the current system snapshot 
       .map(line => JSON.parse(line.slice(8)) as { role: string; content: string }[])
     const first = messages(created)
     assert.match(created, /text_stats \[local\]/)
-    assert.match(created, /ask_user \[builtin\]/)
-    assert.doesNotMatch(created, /spawn_agent \[builtin\]/)
+    assert.match(created, /save_note \[builtin\]/)
     assert.equal(first.length, 2)
     assert.notEqual(first[0][0].content, "Review carefully.")
     assert.equal(first[1][0].content, "Review carefully.")

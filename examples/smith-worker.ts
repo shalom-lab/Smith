@@ -4,6 +4,7 @@ import { bindWorkerAgent, WorkerAgentClient } from "../src/host/worker.js"
 import { failure, success } from "../src/kernel/result.js"
 import type { ModelBinding } from "../src/kernel/model/adapter.js"
 import { Smith } from "../src/smith.js"
+import { defineTool } from "../src/kernel/tools/definition.js"
 
 if (isMainThread) {
   const { port1, port2 } = new MessageChannel()
@@ -11,7 +12,7 @@ if (isMainThread) {
   const client = new WorkerAgentClient(port1)
   worker.once("error", error => { console.error(error.message); client.close() })
   try {
-    const report = await client.run(process.argv.slice(2).join(" ") || "你好 Smith")
+    const report = await client.send(process.argv.slice(2).join(" ") || "你好 Smith")
     if (!report.ok || report.data.status !== "done") throw new Error(report.msg || "Worker 未完成")
     console.log(report.data.text)
   } finally {
@@ -35,9 +36,10 @@ if (isMainThread) {
     } }
   }
   const smith = new Smith({ currentModel: () => model })
-  smith.registry.register("count_chars", "统计 Unicode 码点数", z.object({ text: z.string() }),
-    async ({ text }) => success(Array.from(text).length))
-  const agent = smith.open({ sessionId: "worker-demo", systemPrompt: "统计用户输入的字符数。",
-    grants: new Map([["count_chars", "resident"]]), allowNetwork: false, allowDelete: false })
+  smith.registry.register(defineTool({ name: "count_chars", description: "统计 Unicode 码点数", readOnly: true,
+    input: z.object({ text: z.string() }), run: async ({ text }) => success(Array.from(text).length) }))
+  const tools = smith.registry.access({ tools: { count_chars: "resident" } })
+  if (!tools.ok) throw new Error(tools.msg)
+  const agent = smith.open({ sessionId: "worker-demo", systemPrompt: "统计用户输入的字符数。", tools: tools.data })
   bindWorkerAgent(port, agent, smith.events)
 }

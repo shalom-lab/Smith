@@ -3,6 +3,7 @@ import { resolve } from "node:path"
 import { createInterface } from "node:readline"
 import { z } from "zod"
 import { describe, failure, success, type Result } from "../src/kernel/result.js"
+import type { JsonValue } from "../src/interfaces/storage.js"
 import { modelMessage, type LLMAdapter, type ModelBinding, type Reply } from "../src/kernel/model/adapter.js"
 import { createOpenAIAdapter, OPENAI_PROTOCOLS } from "../src/adapters/openai/protocol.js"
 import { Smith } from "../src/smith.js"
@@ -16,7 +17,7 @@ import { SessionNotes } from "../src/session/notes.js"
 import { PlanStore } from "../src/session/plan.js"
 import { NodeWorkspaceFiles } from "../src/adapters/node/workspace.js"
 import { withWorkspaceEvents } from "../src/workspace/files.js"
-import { installTools, metric, noteSchema } from "./cli-tools.js"
+import { installTools, metric } from "./cli-tools.js"
 import { cliCommands } from "./cli-commands.js"
 import { openCliPresets } from "./cli-presets.js"
 
@@ -29,7 +30,7 @@ function unwrap<T>(result: Result<T>): T {
 const offlineAdapter: LLMAdapter = {
   async generate({ messages }, signal) {
     signal.throwIfAborted()
-    const call = (name: string, args: object): Result<Reply> => success({
+    const call = (name: string, args: JsonValue): Result<Reply> => success({
       role: "assistant", content: "", calls: [{ id: crypto.randomUUID(), name, args }]
     })
     const last = messages.at(-1)
@@ -50,12 +51,11 @@ const offlineAdapter: LLMAdapter = {
       }
       case "text_stats":
         return last.result.ok && typeof last.result.data === "string"
-          ? call("append_note", { note: last.result.data }) : failure(last.result.msg || "统计失败")
-      case "append_note": {
-        const note = noteSchema.safeParse(invoked.args)
+          ? call("save_note", { title: "文本统计", body: last.result.data }) : failure(last.result.msg || "统计失败")
+      case "save_note": {
+        const note = z.object({ body: z.string() }).safeParse(invoked.args)
         if (!note.success) return failure("缺少统计结果")
-        const saved = last.result.ok ? String(last.result.data) : last.result.msg
-        return success({ role: "assistant", content: note.data.note + "。 " + saved })
+        return success({ role: "assistant", content: note.data.body + "。 " + (last.result.ok ? "已存入本会话笔记。" : last.result.msg) })
       }
       default: return failure("离线演示遇到未知工具调用")
     }
@@ -119,18 +119,21 @@ async function runTurn(runtime: AgentRuntime, text: string, read: ReadLine): Pro
   let result = await runtime.send(text)
   while (result.ok) {
     const outcome = result.data
-    if (outcome.status === "done") return success(outcome.text)
-    if (outcome.status === "truncated") return success(outcome.text + "\n〔达到输出上限，可发送“继续”续写〕")
-    if (outcome.status === "waiting_user_reply") {
-      const answers = await answerQuestions(outcome.pending, read)
-      result = await runtime.resume(outcome.pending.callId, answers)
-    } else {
-      console.log(outcome.pending.preview)
+    if (outcome.status === "done") return success(outcome.truncated ? outcome.text + "\n〔达到输出上限，可发送“继续”续写〕" : outcome.text)
+    if (outcome.status === "stopped") return success("〔已停止〕")
+    const { suspension } = outcome
+    if (suspension.reason === "question") {
+      const answers = await answerQuestions(suspension.ask, read)
+      result = await runtime.command({ kind: "answer", callId: suspension.callId, answers })
+    } else if (suspension.reason === "approval") {
+      console.log(suspension.preview)
       let decision: string
       do { decision = (await read("允许本次操作？[y/n] > ")).trim().toLowerCase() } while (!["y", "n"].includes(decision))
-      const id = outcome.pending.approvalId
-      result = await (decision === "y" ? runtime.approvals.approve(id) : runtime.approvals.deny(id))
-    }
+      result = await runtime.command({ kind: decision === "y" ? "approve" : "deny", callId: suspension.callId })
+    } else if (suspension.reason === "budget") {
+      const decision = (await read("已用完本任务的步数，继续？[y/n] > ")).trim().toLowerCase()
+      result = await runtime.command({ kind: decision === "y" ? "continue" : "stop" })
+    } else return failure(suspension.message, suspension.code)
   }
   return result
 }
@@ -152,8 +155,8 @@ async function main() {
   const smith = new Smith({ currentModel: () => binding, events, sessions })
   const presets = openCliPresets(events)
   const storage = new MemoryStorage()
-  const notes = new SessionNotes(storage, sessions.ownership, events)
-  const plans = new PlanStore(storage, sessions.ownership!)
+  const notes = new SessionNotes(storage, sessions.lock, events)
+  const plans = new PlanStore(storage, sessions.lock)
   const chats = new SessionManager(storage, sessions, presets.system, [notes, plans], events)
   const input = createInterface({ input: process.stdin, output: process.stdout, crlfDelay: Infinity })
   const lines = input[Symbol.asyncIterator]()
@@ -176,13 +179,12 @@ async function main() {
     const selected = unwrap(await presets.system.getDefault())
     const systemPrompt = selected?.content ?? "你是 Smith CLI 助手。需要回顾历史、保存笔记、规划任务或使用用户快捷提示词时，先检索可用工具。"
     const session = unwrap(await chats.create({ systemPrompt }))
-    const runtime = smith.open({ sessionId: session.id, systemPrompt,
-      grants: unwrap(installTools(smith, notes, plans, presets.user, workspace)),
-      abortSignal: controller.signal })
+    const tools = unwrap(installTools(smith, notes, plans, presets.user, workspace))
+    const runtime = smith.open({ sessionId: session.id, systemPrompt, tools, abortSignal: controller.signal })
     events.subscribe(event => {
       if (event.type === "tool_progress" && event.sessionId === session.id) console.log(event.detail)
     })
-    const commands = cliCommands(presets.system, presets.user, id => chats.applyPrompt(session.id, id), () => runtime.listTools())
+    const commands = cliCommands(presets.system, presets.user, id => chats.applyPrompt(session.id, id), () => Object.keys(tools.tools).flatMap(name => smith.registry.info(name) ?? []))
     const readAnswer = async (prompt: string) => {
       const answer = await read(prompt)
       if (answer.trim() === "/exit") throw endOfChat

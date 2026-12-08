@@ -1,7 +1,7 @@
 import { PromptManager, type PromptTemplate } from "../src/host/config/prompts.js"
 import { failure, success, type Result } from "../src/kernel/result.js"
 import { SlashCommandRegistry, splitCommand, type SlashOutcome } from "../src/host/slash.js"
-import type { ToolInfo } from "../src/kernel/tools/registry.js"
+import type { ToolInfo } from "../src/interfaces/tools.js"
 
 const display = (text: string): Result<SlashOutcome> => success({ kind: "display", text })
 
@@ -87,7 +87,7 @@ export function cliCommands(system: PromptManager, user: PromptManager,
     { name: "exit", description: "退出当前对话", run: (args: string): Result<SlashOutcome> =>
       args ? failure("用法：/exit") : success({ kind: "exit" }) },
     { name: "tools", description: "查看本会话可用的工具及来源", run: () => display(listTools().map(t => {
-      const origin = t.source.kind === "mcp" ? "mcp " + t.source.namespace + "/" + t.source.remoteName : t.source.kind
+      const origin = t.source.kind === "mcp" ? "mcp " + t.source.namespace : t.source.kind
       return t.name + " [" + origin + "]  " + t.description
     }).join("\n")) },
     presetCommand("preset", system, async item => {
