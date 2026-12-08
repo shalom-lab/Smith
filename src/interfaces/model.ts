@@ -35,7 +35,7 @@ export type ProviderSelection = z.infer<typeof providerSelectionSchema>
 /** 发给模型的工具说明，列出工具名称、用途和参数格式。 */
 export interface ToolSpec { name: string; description: string; inputSchema: object }
 /** 模型提出的一次工具调用请求。工具结果通过同一个调用 ID 与它配对。 */
-export interface ToolCall { id: string; name: string; args: unknown }
+export interface ToolCall { id: string; name: string; args: JsonValue }
 /** 对话历史中的一条消息。role 决定它携带用户文字、系统指令、模型回复还是工具结果。 */
 export type Message =
   | { role: "user"; content: string; steer?: true }

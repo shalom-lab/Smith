@@ -31,7 +31,7 @@ export function spawnAgentTool(delegate: SpawnDelegate): ToolDefinition {
   return defineTool({
     name: "spawn_agent", category: smithToolCategories.delegation, input: spawnToolSchema,
     description: "Delegate one task (role, task) or parallel tasks (tasks array). Roles: " + delegate.roles.join(", "),
-    async run(args, ctx) {
+    async run(args, ctx): Promise<Result<unknown>> {
       const parsed = requests(args)
       if (!parsed.ok) return parsed
       if (!Array.isArray(parsed.data)) return runChild(parsed.data, childSessionId(ctx.operationId), ctx)

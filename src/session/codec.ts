@@ -1,61 +1,47 @@
-import { checkCheckpoint } from "../kernel/session/checkpoint.js"
 import { z } from "zod"
-import { failure, success } from "../kernel/result.js"
 import { failedResultSchema } from "../kernel/result-schema.js"
-import { assistantMessageSchema, toolCallSchema as toolCall } from "../kernel/model/reply.js"
-import type { Result } from "../interfaces/result.js"
-import type { JsonValue } from "../interfaces/storage.js"
-import {
-  contextUsageSnapshotSchema, expectedModelSchema, pendingQuestionSchema, type Session
-} from "../interfaces/session.js"
-import { toolScopeSchema } from "../interfaces/tools.js"
+import { assistantMessageSchema } from "../kernel/model/reply.js"
+import { contextUsageSnapshotSchema } from "../interfaces/session.js"
+import { queuedMessageSchema } from "../interfaces/persistence.js"
+import { approvalRuleSchema } from "../interfaces/tools.js"
+import { taskCheckpointSchema, unverifiedOperationSchema } from "../interfaces/task.js"
 
-export { pendingQuestionSchema, type Pending } from "../interfaces/session.js"
+const id = z.string().min(1)
+const count = z.int().nonnegative()
 
 const toolResult = z.discriminatedUnion("ok", [
-  // Older Web Storage records omitted data when a tool succeeded without a payload.
-  z.object({ ok: z.literal(true), code: z.literal(0), data: z.json().default(null),
-    msg: z.string(), notifyType: z.literal("silent") }),
+  z.object({ ok: z.literal(true), code: z.literal(0), data: z.unknown(), msg: z.string(), notifyType: z.literal("silent") }),
   failedResultSchema
 ])
-export const storedMessageSchema = z.discriminatedUnion("role", [
-  z.object({ role: z.literal("system"), content: z.string() }),
-  z.object({ role: z.literal("user"), content: z.string(), steer: z.literal(true).optional() }),
-  assistantMessageSchema,
-  z.object({ role: z.literal("tool"), callId: z.string(), result: toolResult })
-])
-export const pendingApprovalSchema = z.object({
-  approvalId: z.string(), call: toolCall, preview: z.string(), preconditionToken: z.string()
-})
-const session = z.object({
-  contextUsage: contextUsageSnapshotSchema.optional().catch(undefined),
-  taskId: z.string().optional(),
-  toolScope: toolScopeSchema.optional(),
-  expectedModel: expectedModelSchema.optional(),
-  consumedInputIds: z.array(z.string()).optional(),
-  operationId: z.string().optional(),
-  pendingOperations: z.array(z.object({ operationId: z.string(), call: toolCall, historyIndex: z.number().int().nonnegative(),
-    executionId: z.string().optional(), toolScope: toolScopeSchema.optional(),
-    retryCallId: z.string().optional(), retryOperationId: z.string().optional() })).optional(),
-  origin: z.object({ agentId: z.string(), traceId: z.string(), subTraceId: z.string().optional() }).optional(),
-  prompt: z.string(),
-  history: z.array(storedMessageSchema),
-  updatedAt: z.number().optional(),
-  messageIds: z.array(z.string().min(1)).optional(),
-  expanded: z.array(z.string()),
-  pending: pendingQuestionSchema.nullable(),
-  approval: pendingApprovalSchema.nullish(),
-  denied: z.array(z.string()).optional(),
-  inFlight: toolCall.nullish(),
-  remaining: z.array(toolCall),
-  rounds: z.number().int().nonnegative(),
-  active: z.boolean()
-})
 
-export function decodeSession(value: JsonValue): Result<Session | null> {
-  if (value === null) return success(null)
-  const parsed = session.safeParse(value)
-  if (!parsed.success) return failure("无法读取会话，存储数据与会话格式不符：" + parsed.error.message)
-  if (parsed.data.contextUsage === undefined) delete parsed.data.contextUsage
-  return checkCheckpoint(parsed.data)
-}
+/** 历史中的一条消息，带稳定 ID。 */
+export const storedMessageSchema = z.discriminatedUnion("role", [
+  z.object({ id, role: z.literal("system"), content: z.string() }),
+  z.object({ id, role: z.literal("user"), content: z.string(), steer: z.literal(true).optional() }),
+  assistantMessageSchema.extend({ id, stopReason: z.enum(["complete", "length", "stopped"]).optional() }),
+  z.object({ id, role: z.literal("tool"), callId: z.string(), result: toolResult })
+])
+
+/** 历史按固定大小封存成页。头记录只保留最近不超过一页的消息。 */
+export const PAGE_SIZE = 32
+
+/**
+ * 会话头记录：对话尾部、任务、待核实操作、审批规则和输入队列。
+ * offset 是已封存的消息数，等于页数乘以 PAGE_SIZE；generation 标识当前这组页，整体重写时更换。
+ */
+export const headSchema = z.strictObject({
+  format: z.literal(2),
+  prompt: z.string(),
+  tail: z.array(storedMessageSchema).max(PAGE_SIZE),
+  offset: count.refine(offset => offset % PAGE_SIZE === 0, "已封存消息数应是整页"),
+  generation: id,
+  task: taskCheckpointSchema.nullable(),
+  unverified: z.array(unverifiedOperationSchema),
+  approvalRules: z.array(approvalRuleSchema),
+  contextUsage: contextUsageSnapshotSchema.optional(),
+  queue: z.array(queuedMessageSchema),
+  updatedAt: count
+})
+export type Head = z.infer<typeof headSchema>
+
+export const pageSchema = z.array(storedMessageSchema).length(PAGE_SIZE)

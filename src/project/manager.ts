@@ -5,7 +5,8 @@ import { emitSafely } from "../kernel/events.js"
 import { failure, success } from "../kernel/result.js"
 import type { EventSink } from "../interfaces/events.js"
 import type { Result } from "../interfaces/result.js"
-import type { SessionDirectoryStore, SessionOwnership } from "../interfaces/session.js"
+import type { SessionDirectoryStore } from "../interfaces/session.js"
+import type { SessionLock } from "../interfaces/persistence.js"
 import type { IStorage } from "../interfaces/storage.js"
 import {
   projectNameSchema, mountPatchSchema, primaryWorkspaceInputSchema, type ProjectStore, type StoredProject, type ProjectManager as Manager,
@@ -34,10 +35,10 @@ export class ProjectManager implements Manager {
   private readonly sessions?: Pick<SessionDirectoryStore, "read">
 
   constructor(store: ProjectStore, events?: EventSink, sessions?: Pick<SessionDirectoryStore, "read">)
-  constructor(storage: IStorage, owner?: SessionOwnership, events?: EventSink, sessions?: Pick<SessionDirectoryStore, "read">)
-  constructor(storage: ProjectStore | IStorage, ownerOrEvents?: SessionOwnership | EventSink, eventsOrSessions?: EventSink | Pick<SessionDirectoryStore, "read">, sessions?: Pick<SessionDirectoryStore, "read">) {
+  constructor(storage: IStorage, owner?: SessionLock, events?: EventSink, sessions?: Pick<SessionDirectoryStore, "read">)
+  constructor(storage: ProjectStore | IStorage, ownerOrEvents?: SessionLock | EventSink, eventsOrSessions?: EventSink | Pick<SessionDirectoryStore, "read">, sessions?: Pick<SessionDirectoryStore, "read">) {
     this.store = "edit" in storage ? storage : new StoredProjects(storage,
-      ownerOrEvents && "runExclusive" in ownerOrEvents ? ownerOrEvents : undefined)
+      ownerOrEvents && "run" in ownerOrEvents ? ownerOrEvents : undefined)
     this.events = ownerOrEvents && "emit" in ownerOrEvents ? ownerOrEvents : eventsOrSessions && "emit" in eventsOrSessions ? eventsOrSessions : undefined
     this.sessions = eventsOrSessions && "read" in eventsOrSessions ? eventsOrSessions : sessions
   }
@@ -84,7 +85,7 @@ export class ProjectManager implements Manager {
   }
 
   private change(id: string, edit: (project: StoredProject) => Result<void>, allowArchived = false): Promise<Result<Project>> {
-    return this.store.ownership.runExclusive(policyLock(id), () => this.edit(items => {
+    return this.store.lock.run(policyLock(id), () => this.edit(items => {
       const project = items.find(p => p.id === id)
       if (!project) return missing()
       if (project.archived && !allowArchived) return archived()
@@ -167,7 +168,7 @@ export class ProjectManager implements Manager {
   }
 
   delete(id: string): Promise<Result<void>> {
-    return this.store.ownership.runExclusive(policyLock(id), async () => {
+    return this.store.lock.run(policyLock(id), async () => {
       if (!this.sessions) return failure("删除项目需要会话目录", 400)
       const sessions = await this.sessions.read()
       if (!sessions.ok) return sessions
@@ -188,7 +189,7 @@ export class ProjectManager implements Manager {
   }
 
   withProject<T>(id: string, work: (project: Project) => Promise<Result<T>>): Promise<Result<T>> {
-    return this.store.ownership.runExclusive(policyLock(id), async () => {
+    return this.store.lock.run(policyLock(id), async () => {
       const project = await this.get(id)
       return project.ok ? work(project.data) : project
     })
@@ -217,7 +218,7 @@ export class ProjectManager implements Manager {
   /** Serializes a bounded file operation with policy changes to this project, including across tabs with a shared owner. */
   withMount<T>({ id, version, defaultMountId }: ProjectAccessSnapshot, mountId: string | undefined, access: "read" | "write",
     operation: (mount: ProjectWorkspace) => Promise<Result<T>>): Promise<Result<T>> {
-    return this.store.ownership.runExclusive(policyLock(id), async () => {
+    return this.store.lock.run(policyLock(id), async () => {
       const project = await this.authorizedProject(id, version)
       if (!project.ok) return project
       const { workspaces } = project.data

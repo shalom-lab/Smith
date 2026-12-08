@@ -1,11 +1,11 @@
 import { z } from "zod"
 import { waitWithSignal } from "../../kernel/abort.js"
 import { describe, failure, success } from "../../kernel/result.js"
-import { BrowserOwnership } from "./ownership.js"
-import { storageOwner } from "../../kernel/storage/coordination.js"
+import { BrowserLock } from "./lock.js"
+import { storageLock } from "../../kernel/storage/coordination.js"
 import { validateWorkspacePath, validateWorkspaceText } from "../../workspace/files.js"
 import type { Result } from "../../interfaces/result.js"
-import type { SessionOwnership } from "../../interfaces/session.js"
+import type { SessionLock } from "../../interfaces/persistence.js"
 import type { IStorage } from "../../interfaces/storage.js"
 import type { WorkspaceEntry, WorkspaceFiles, WorkspaceText, WorkspaceWrite } from "../../interfaces/workspace.js"
 
@@ -15,11 +15,11 @@ const fileNamespace = "smith:workspace-file:v1"
 /** Use an origin-wide lock namespace in browser windows and workers, including independently opened tabs.
  * Other hosts sharing a database across processes must inject their own shared owner. */
 export class StorageWorkspaceFiles implements WorkspaceFiles {
-  private readonly owner: SessionOwnership
+  private readonly owner: SessionLock
 
-  constructor(private readonly storage: IStorage, private readonly workspaceId: string, owner?: SessionOwnership) {
+  constructor(private readonly storage: IStorage, private readonly workspaceId: string, owner?: SessionLock) {
     this.owner = owner ?? (typeof globalThis.location !== "undefined"
-      ? new BrowserOwnership("smith:workspace-files:v1") : storageOwner(storage))
+      ? new BrowserLock("smith:workspace-files:v1") : storageLock(storage))
   }
 
   private key(path: string): Result<string> {
@@ -102,7 +102,7 @@ export class StorageWorkspaceFiles implements WorkspaceFiles {
       if (!checked.ok) return checked
       if (expectedRevision !== null && (typeof expectedRevision !== "string" || !expectedRevision))
         return failure("文件版本无效")
-      const result = await this.owner.runExclusive(key.data, async () => {
+      const result = await this.owner.run(key.data, async () => {
         const current = await this.load(key.data, signal)
         if (!current.ok) return current
         if ((current.data?.revision ?? null) !== expectedRevision) return failure("文件版本已变化，请重新预览", 409)

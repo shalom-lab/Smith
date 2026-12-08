@@ -5,7 +5,7 @@ import { Catalog } from "../../kernel/storage/catalog.js"
 import { settingsChanged } from "./events.js"
 import type { EventSink } from "../../interfaces/events.js"
 import type { Result } from "../../interfaces/result.js"
-import type { SessionOwnership } from "../../interfaces/session.js"
+import type { SessionLock } from "../../interfaces/persistence.js"
 import type { IStorage } from "../../interfaces/storage.js"
 import { providerSelectionSchema, type ProviderSelection } from "../../interfaces/model.js"
 import {
@@ -49,7 +49,7 @@ function revision(state: ProviderCatalog, id: string) {
 export class ProviderManager {
   private readonly catalog: Catalog<ProviderCatalog>
   constructor(storage: IStorage, private readonly resolveCredential: CredentialResolver,
-    private readonly testConnection: ConnectionProbe, owner?: SessionOwnership, private readonly events?: EventSink) {
+    private readonly testConnection: ConnectionProbe, owner?: SessionLock, private readonly events?: EventSink) {
     this.catalog = new Catalog(storage, "smith:providers", catalogSchema, () => ({ providers: [], selection: null }), owner)
   }
 

@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { Catalog } from "../kernel/storage/catalog.js"
 import { failure, success } from "../kernel/result.js"
-import type { SessionOwnership } from "../interfaces/session.js"
+import type { SessionLock } from "../interfaces/persistence.js"
 import type { IStorage, JsonValue } from "../interfaces/storage.js"
 import type { WorkspaceRecord, WorkspaceStore } from "../interfaces/workspace.js"
 
@@ -9,7 +9,7 @@ import type { WorkspaceRecord, WorkspaceStore } from "../interfaces/workspace.js
 export class StoredWorkspaces implements WorkspaceStore<JsonValue> {
   private readonly catalog: Catalog<WorkspaceRecord<JsonValue>[]>
 
-  constructor(storage: IStorage, owner?: SessionOwnership) {
+  constructor(storage: IStorage, owner?: SessionLock) {
     const record = z.object({ id: z.string().min(1), name: z.string().min(1), binding: z.json() })
     this.catalog = new Catalog<WorkspaceRecord<JsonValue>[]>(storage, "smith:workspaces", z.array(record), () => [], owner)
   }

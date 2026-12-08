@@ -1,7 +1,7 @@
-import type { InputRoute } from "../../interfaces/session.js"
+import type { ModelRoute } from "../../interfaces/task.js"
 
-/** An input bound to a route may only join a task running on that provider, model and endpoint. */
-export function sameInputRoute(actual: InputRoute | undefined, expected: InputRoute | undefined): boolean {
+/** 绑定了模型连接的消息只能并入使用同一服务商、模型和地址的任务。 */
+export function sameRoute(actual: ModelRoute | undefined, expected: ModelRoute | undefined): boolean {
   return !expected || (!!actual && actual.providerId === expected.providerId && actual.modelName === expected.modelName &&
     (expected.routeKey === undefined || expected.routeKey === actual.routeKey))
 }

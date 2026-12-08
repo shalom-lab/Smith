@@ -1,48 +1,31 @@
-import { checkCheckpoint } from "./checkpoint.js"
-import { describe, failure, success } from "../result.js"
+import { success } from "../result.js"
 import type { Result } from "../../interfaces/result.js"
-import type { ContextUsageSnapshot, SessionStatus, SessionStore } from "../../interfaces/session.js"
-import { liveContextUsage } from "./context-usage.js"
-
-export type { ContextUsageSnapshot } from "./context-usage.js"
+import type { SessionStatus } from "../../interfaces/session.js"
+import type { SessionRecord, SessionStore } from "../../interfaces/persistence.js"
+import type { TaskState } from "../../interfaces/task.js"
 
 export type { SessionStatus } from "../../interfaces/session.js"
 
-/** Read the latest durable checkpoint. An unfinished execution may still have a live owner. */
-export async function getSessionStatus(sessions: Pick<SessionStore, "load" | "loadRecent">,
-  sessionId: string, options?: { includeMessageCount?: boolean }): Promise<Result<SessionStatus | null>> {
-  try {
-    const result = await (sessions.loadRecent?.(sessionId) ?? sessions.load(sessionId))
-    if (!result.ok) return result
-    const state = result.data
-    if (!state) return success(null)
-    const checked = checkCheckpoint(state)
-    if (!checked.ok) return checked
-    const task: Pick<SessionStatus, "taskId" | "unresolvedOperations" | "messageCount" | "contextUsage"> = {}
-    const live = liveContextUsage(sessions, sessionId)
-    const usage = live === undefined ? state.contextUsage : live
-    if (usage) task.contextUsage = structuredClone(usage)
-    if (options?.includeMessageCount) task.messageCount = (state.historyOffset ?? 0) + state.history.length
-    if (state.taskId !== undefined) task.taskId = state.taskId
-    if (state.pendingOperations?.length) {
-      task.unresolvedOperations = state.pendingOperations.map(({ operationId, call }) => ({ operationId, toolName: call.name }))
-    }
-    if (state.pending) return success({ ...task, status: "waiting_user_reply", pending: structuredClone(state.pending) })
-    if (state.approval) {
-      const { approvalId, preview, call } = state.approval
-      return success({ ...task, status: "waiting_approval", pending: { approvalId, preview, call: { id: call.id, name: call.name } } })
-    }
-    return success({ ...task, status: state.active ? "unfinished" : "idle" })
-  } catch (error) { return failure(describe(error)) }
+/** 由快照和锁推导任务状态：存储里是运行中、但没有人持锁的任务视为失联。 */
+export function taskState(record: SessionRecord | null, held: boolean): TaskState {
+  const task = record?.snapshot.task
+  if (!task) return { status: "idle" }
+  if (task.suspension) return { status: "suspended", taskId: task.taskId, suspension: structuredClone(task.suspension) }
+  return held ? { status: "running", taskId: task.taskId } : { status: "stalled", taskId: task.taskId }
 }
 
-/** Last dispatched model request. Reading a fresh or deleted session returns null. */
-export async function getSessionContextUsage(sessions: Pick<SessionStore, "load" | "loadRecent" | "inspectRecent">,
-  sessionId: string): Promise<Result<ContextUsageSnapshot | null>> {
-  try {
-    const live = liveContextUsage(sessions, sessionId)
-    if (live !== undefined) return success(structuredClone(live))
-    const loaded = await (sessions.inspectRecent?.(sessionId) ?? sessions.loadRecent?.(sessionId) ?? sessions.load(sessionId))
-    return loaded.ok ? success(structuredClone(loaded.data?.contextUsage ?? null)) : loaded
-  } catch (error) { return failure(describe(error)) }
+/** 宿主读取的会话摘要。会话不存在时 data 为 null。 */
+export async function getSessionStatus(sessions: Pick<SessionStore, "read" | "lock">, sessionId: string): Promise<Result<SessionStatus | null>> {
+  const read = await sessions.read(sessionId)
+  if (!read.ok || !read.data) return read.ok ? success(null) : read
+  const held = await sessions.lock.isHeld(sessionId)
+  if (!held.ok) return held
+  const { snapshot, queue } = read.data
+  return success({
+    state: taskState(read.data, held.data),
+    unverified: snapshot.unverified.map(({ operationId, call }) => ({ operationId, toolName: call.name })),
+    ...(snapshot.contextUsage && { contextUsage: structuredClone(snapshot.contextUsage) }),
+    messageCount: snapshot.conversation.offset + snapshot.conversation.messages.length,
+    queued: queue.length
+  })
 }

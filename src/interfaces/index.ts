@@ -33,7 +33,7 @@ export type { JsonValue, StorageChange, IStorage } from "./storage.js"
 export type {
   ToolCategory, ToolScope, Ask, Answer, ToolCapability, ToolSource, OperationOutcome, TaskScope, ToolContext,
   ToolSuspend, ToolResult, ToolPreview, DirectTool, ApprovableTool, ToolDefinition, ToolRegistration, ToolInfo,
-  ToolSearchPage, Visibility, Permission, ToolGrant, GrantRule, ToolGrantRules, ToolPolicy, ToolAccess, ApprovalRule,
+  ToolSearchPage, Visibility, Permission, ToolGrant, GrantRule, ToolGrantRules, ToolPolicy, ToolAccess, ApprovalRule, ToolCatalog,
   DispatchContext, DispatchResult, DescribedTool, ToolDispatcher, ToolErrorCode
 } from "./tools.js"
 export type {

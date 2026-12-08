@@ -29,11 +29,12 @@ export function buildAccess(tools: Iterable<RegisteredTool>, rules: ToolGrantRul
     const named = rules.tools && Object.hasOwn(rules.tools, name) ? rules.tools[name] : undefined
     const rule = named ?? (rules.categories && Object.hasOwn(rules.categories, tool.category) ? rules.categories[tool.category] : undefined)
     if (rule === undefined) continue
-    const grant = normalize(rule)
-    if (!grant) return failure("工具授权规则无效：" + name, 400)
+    const normalized = normalize(rule)
+    if (!normalized) return failure("工具授权规则无效：" + name, 400)
+    let grant = normalized
     if (grant.permission === "ask" && !isApprovable(tool.def)) {
       if (named !== undefined) return failure(name + " 只能直接执行，不能授权为询问", 400)
-      grant.permission = tool.def.readOnly ? "allow" : "deny"
+      grant = { ...grant, permission: tool.def.readOnly ? "allow" : "deny" }
     }
     if (grant.permission === "deny" || (!allowNetwork && capabilities.includes("network")) ||
       (!allowDelete && capabilities.includes("delete"))) continue

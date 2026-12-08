@@ -6,7 +6,8 @@ import type { EventSink } from "../interfaces/events.js"
 import { emitSafely } from "../kernel/events.js"
 import type { Project, ProjectManager } from "../interfaces/project.js"
 import type { Result } from "../interfaces/result.js"
-import type { SessionDirectoryStore, SessionMeta, SessionOwnership, SessionWorkspace, SessionWorkspaces } from "../interfaces/session.js"
+import type { SessionDirectoryStore, SessionMeta, SessionWorkspace, SessionWorkspaces } from "../interfaces/session.js"
+import type { SessionLock } from "../interfaces/persistence.js"
 import type { WorkspaceMount } from "../interfaces/workspace.js"
 import type { ToolScope } from "../interfaces/tools.js"
 import type { z } from "zod"
@@ -20,12 +21,12 @@ function directMounts(session: SessionMeta, project?: Project) {
 }
 
 export class ManagedSessionWorkspaces implements SessionWorkspaces {
-  constructor(private readonly directory: SessionDirectoryStore, private readonly owner?: SessionOwnership,
+  constructor(private readonly directory: SessionDirectoryStore, private readonly owner?: SessionLock,
     private readonly projects?: Pick<ProjectManager, "withActive" | "withProject" | "listMounts">, private readonly events?: EventSink) {}
 
   private async access<T>(id: string, work: (session: SessionMeta, project?: Project) => Promise<Result<T>>, active = true): Promise<Result<T>> {
     if (!this.owner) return failure("会话工作区需要共享会话锁")
-    return this.owner.runExclusive(sessionWorkspaceLock(id), async () => {
+    return this.owner.run(sessionWorkspaceLock(id), async () => {
       const rows = await this.directory.read()
       if (!rows.ok) return rows
       const session = rows.data.find(item => item.id === id)

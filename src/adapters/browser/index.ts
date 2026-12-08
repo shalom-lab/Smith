@@ -1,6 +1,6 @@
 export * from "./web-storage.js"
 export * from "./indexeddb.js"
-export * from "./ownership.js"
+export * from "./lock.js"
 export * from "./sessions.js"
 export * from "./directory.js"
 export * from "./storage-workspace.js"

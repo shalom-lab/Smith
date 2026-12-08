@@ -2,6 +2,7 @@ import { z } from "zod"
 import type { Result } from "./result.js"
 import type { EventOrigin } from "./events.js"
 import type { ToolCall, ToolSpec } from "./model.js"
+import type { JsonValue } from "./storage.js"
 
 /** 校验宿主为每个工具指定的功能分类。宿主可增加自己的单层分类名。 */
 export const toolCategorySchema = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/, "需要 1 至 64 个字符的单层工具分类标识")
@@ -52,7 +53,7 @@ export type Answer = z.infer<typeof answersSchema>[number]
 const id = z.string().min(1)
 
 /** 模型提出的一次工具调用。工具结果通过同一个 id 与它配对。 */
-export const toolCallSchema = z.strictObject({ id, name: id, args: z.json() })
+export const toolCallSchema = z.strictObject({ id, name: id, args: z.json() as unknown as z.ZodType<JsonValue> })
 
 /** 标明工具涉及联网或删除，供宿主按能力限制执行。 */
 export type ToolCapability = "network" | "delete"
@@ -230,6 +231,11 @@ export interface ToolDispatcher {
   /** 授权检查、参数校验、审批、超时、结果大小上限都在这里完成。 */
   dispatch(call: ToolCall, ctx: DispatchContext): Promise<DispatchResult>
   checkOutcome(call: ToolCall, ctx: DispatchContext): Promise<Result<OperationOutcome>>
+}
+
+/** 运行时用它为一个任务创建工具入口。local 是运行时按会话提供的工具，例如 ask_user。 */
+export interface ToolCatalog {
+  dispatcher(access: ToolAccess, local?: readonly ToolDefinition[]): Result<ToolDispatcher>
 }
 
 /** 分发器自己产生的错误码。工具自己的失败原样透传。 */

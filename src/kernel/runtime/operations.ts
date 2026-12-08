@@ -1,96 +1,51 @@
-import { saveSession } from "./session-io.js"
 import { failure, success } from "../result.js"
-import { emitSafely } from "../events.js"
-import { checkCheckpoint } from "../session/checkpoint.js"
-import { executionScope, persistInterruptionWithServices, type RuntimeServices } from "./services.js"
+import { toolMessage } from "./records.js"
+import type { RuntimeEnv } from "./env.js"
 import type { Result } from "../../interfaces/result.js"
-import type { ToolCall } from "../../interfaces/model.js"
-import type { Session } from "../../interfaces/session.js"
 import type { OperationOutcome } from "../../interfaces/tools.js"
+import type { UnverifiedOperation } from "../../interfaces/task.js"
 
-export async function markOperation(
-  services: RuntimeServices,
-  state: Session,
-  call: ToolCall
-): Promise<Result<void>> {
-  state.inFlight = call
-  state.operationId = crypto.randomUUID()
-  const original = state.pendingOperations?.find(op => op.retryCallId === call.id)
-  if (original) original.retryOperationId = state.operationId
-  return saveSession(services, state)
+async function check(env: RuntimeEnv, op: UnverifiedOperation, signal: AbortSignal): Promise<Result<OperationOutcome>> {
+  return env.tools.checkOutcome(op.call, {
+    signal, operationId: op.operationId, expanded: [op.call.name], approvalRules: [],
+    task: { sessionId: env.sessionId, taskId: op.taskId, ...(op.toolScope && { toolScope: op.toolScope }), origin: env.origin },
+    progress: () => {}, expand: () => {}
+  })
 }
 
-export async function reconcile(
-  services: RuntimeServices,
-  state: Session,
-  operationId: string,
-  signal: AbortSignal
-): Promise<Result<OperationOutcome>> {
-  const op = state.pendingOperations?.find(item => item.operationId === operationId)
-  if (!op) return failure("没有对应的待核实操作")
-  const execution = op.executionId ? executionScope(services, op.executionId, op.toolScope) : undefined
-  const checked = await services.tools.checkOutcome(op.call.name, op.call.args, operationId, signal, execution)
-  if (!checked.ok || checked.data.status === "unknown") return checked
-  // Incremental saves only promise appended messages. Editing an existing receipt needs the full view.
-  if (state.historyOffset !== undefined) {
-    const full = await services.sessions.load(services.sessionId)
-    if (!full.ok) return full
-    if (!full.data) return failure("会话不存在")
-    const valid = checkCheckpoint(full.data)
-    if (!valid.ok) return valid
-    state = valid.data
-    if (!state.pendingOperations?.some(item => item.operationId === operationId && item.call.id === op.call.id && item.historyIndex === op.historyIndex))
-      return failure("操作记录已变更，请重新核实", 409)
-  }
-  const slot = state.history[op.historyIndex]
-  if (slot?.role !== "tool" || slot.callId !== op.call.id) return failure("缺少对应的历史记录")
-  if (checked.data.status === "completed") {
-    const { result } = checked.data
-    slot.result = result.ok && result.data === undefined ? success(null) : result
-    state.pendingOperations = state.pendingOperations!.filter(item => item.operationId !== operationId)
-    if (op.retryCallId && state.approval?.call.id === op.retryCallId) {
-      const closed = await persistInterruptionWithServices(services, state)
-      if (!closed.ok) return closed
-      emitSafely(services.events, {
-        type: "stopped",
-        sessionId: services.sessionId,
-        detail: "原操作已完成，重试预览已取消"
-      }, state.origin)
-      services.wakeAfterOwner()
-      return checked
-    }
-  } else if (checked.data.status === "not_completed") {
-    slot.result = failure("已核实操作未完成，可显式重试")
-  }
-  const saved = await saveSession(services, state)
-  return saved.ok ? checked : saved
+/** 核实结果写回历史中那条"结果未知"的消息，并把操作移出待核实列表。仍无法确认时保持原样。 */
+async function record(env: RuntimeEnv, op: UnverifiedOperation, outcome: OperationOutcome): Promise<Result<void>> {
+  if (outcome.status === "unknown") return success(undefined)
+  const result = outcome.status === "completed" ? outcome.result : failure("核实结果：操作没有生效", 410)
+  const saved = await env.options.sessions.commit(env.sessionId, current => {
+    const listed = current.snapshot.unverified.find(item => item.operationId === op.operationId)
+    if (!listed) return failure("操作已经核实或重试", 409)
+    const message = { ...toolMessage(op.call.id, result) }
+    return success({
+      rewrite: [{ index: listed.historyIndex, message }],
+      unverified: current.snapshot.unverified.filter(item => item.operationId !== op.operationId)
+    })
+  })
+  return saved.ok ? success(undefined) : saved
 }
 
-export async function prepareOperationRetry(
-  services: RuntimeServices, state: Session, operationId: string, requireNotCompleted: boolean, signal: AbortSignal
-): Promise<Result<void>> {
-  if (state.active) return failure("请先结束当前执行再重试")
-  const op = state.pendingOperations?.find(item => item.operationId === operationId)
-  if (!op) return failure("没有对应的待核实操作")
-  if (op.retryOperationId) return failure("该操作已派发重试，请核实原操作及重试结果")
-  if (requireNotCompleted) {
-    const verified = await reconcile(services, state, op.operationId, signal)
-    if (!verified.ok) return verified
-    if (verified.data.status !== "not_completed") return failure("未确认原操作未完成，请重新核实", 409)
-    state.pendingOperations = state.pendingOperations!.filter(item => item !== op)
+/** 核实一个结果未知的操作。任何状态下都可以调用。 */
+export async function checkOperation(env: RuntimeEnv, operationId: string, signal: AbortSignal): Promise<Result<OperationOutcome>> {
+  const read = await env.options.sessions.read(env.sessionId)
+  if (!read.ok) return read
+  const op = read.data?.snapshot.unverified.find(item => item.operationId === operationId)
+  if (!op) return failure("没有这个待核实的操作", 404)
+  const outcome = await check(env, op, signal)
+  if (!outcome.ok) return outcome
+  const saved = await record(env, op, outcome.data)
+  return saved.ok ? outcome : saved
+}
+
+/** 新任务开始前核实全部待核实操作。失败或仍无法确认的保留，不阻止任务开始。 */
+export async function verifyAll(env: RuntimeEnv, unverified: readonly UnverifiedOperation[], signal: AbortSignal): Promise<void> {
+  for (const op of unverified) {
+    if (signal.aborted) return
+    const outcome = await check(env, op, signal).catch(() => undefined)
+    if (outcome?.ok) await record(env, op, outcome.data)
   }
-  const call = { ...op.call, id: crypto.randomUUID() }
-  state.history.push({ role: "user", content: "我确认重新执行该工具调用：" + call.name },
-    { role: "assistant", content: "", calls: [call] })
-  op.retryCallId = call.id
-  if (op.toolScope) state.toolScope = op.toolScope
-  else delete state.toolScope
-  state.remaining = [call]
-  state.expanded = [call.name]
-  state.rounds = 0
-  state.denied = []
-  state.taskId = crypto.randomUUID()
-  state.active = true
-  state.origin = services.origin
-  return saveSession(services, state)
 }

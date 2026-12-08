@@ -6,19 +6,26 @@ import { failure, success } from "../kernel/result.js"
 import { forContinuationScope } from "../kernel/model/continuation.js"
 import { toJsonValue } from "../kernel/storage/storage.js"
 import { storedMessageSchema } from "./codec.js"
-import { loadIndexedHistory } from "./history-reader.js"
 import type { ProjectManager } from "../interfaces/project.js"
 import type { PromptSource } from "../interfaces/config.js"
 import type { EventSink } from "../interfaces/events.js"
 import type { Result } from "../interfaces/result.js"
 import type { IStorage } from "../interfaces/storage.js"
 import {
-  type SessionMeta, type NewSession, newSessionSchema, sessionMetaSchema, type StoredMessage, type SessionDirectoryStore,
-  type SessionResource, type Session, type ManagedSessionStore, type SessionManager as Manager
+  type SessionMeta, type NewSession, newSessionSchema, sessionMetaSchema, type SessionDirectoryStore,
+  type SessionResource, type SessionManager as Manager
 } from "../interfaces/session.js"
+import type { ManagedSessionStore, SessionRecord } from "../interfaces/persistence.js"
+import type { SessionSnapshot, StoredMessage } from "../interfaces/task.js"
 import type { ProviderSelection, Message } from "../interfaces/model.js"
 
-export type { SessionMeta, SessionWorkspace, SessionWorkspaces, NewSession, StoredMessage, SessionResource } from "../interfaces/session.js"
+export type { SessionMeta, SessionWorkspace, SessionWorkspaces, NewSession, SessionResource } from "../interfaces/session.js"
+export type { StoredMessage } from "../interfaces/task.js"
+
+/** 空会话的初始快照。 */
+export function emptySnapshot(prompt: string): SessionSnapshot {
+  return { conversation: { prompt, messages: [], offset: 0 }, task: null, unverified: [], approvalRules: [] }
+}
 
 /** Conversation totals over the saved transcript, independent of the current task's request budget. */
 export function countConversationProgress(history: readonly Message[]) {
@@ -29,10 +36,6 @@ export function countConversationProgress(history: readonly Message[]) {
     else if (message.role === "assistant") steps++
   }
   return { turns, steps }
-}
-
-function editable(state: Session) {
-  return !state.active && !state.pending && !state.approval && !state.inFlight && !state.remaining.length
 }
 
 function checkExchanges(messages: readonly Message[]): Result<void> {
@@ -62,8 +65,8 @@ export class SessionManager implements Manager {
     private readonly prompts?: PromptSource,
     private readonly resources: readonly SessionResource[] = [], private readonly events?: EventSink,
     private readonly projects?: Pick<ProjectManager, "withActive" | "withProject" | "listMounts">) {
-    this.directory = "edit" in metadata ? metadata : new StoredSessionDirectory(metadata, sessions.ownership)
-    this.workspaces = new ManagedSessionWorkspaces(this.directory, sessions.ownership, projects, events)
+    this.directory = "edit" in metadata ? metadata : new StoredSessionDirectory(metadata, sessions.lock)
+    this.workspaces = new ManagedSessionWorkspaces(this.directory, sessions.lock, projects, events)
   }
 
   private async promptFor(input: NewSession): Promise<Result<string>> {
@@ -96,7 +99,6 @@ export class SessionManager implements Manager {
   private async createEntry(spec: NewSession): Promise<Result<SessionMeta>> {
     const prompt = await this.promptFor(spec)
     if (!prompt.ok) return prompt
-    if (!this.sessions.ownership) return failure("会话管理需要与运行时共享会话锁")
     const id = crypto.randomUUID()
     const now = Date.now()
     const meta: SessionMeta = { id, title: spec.title?.trim() || "新会话", createdAt: now, updatedAt: now,
@@ -104,8 +106,8 @@ export class SessionManager implements Manager {
     if (spec.providerId !== undefined) meta.providerId = spec.providerId
     if (spec.modelName !== undefined) meta.modelName = spec.modelName
     if (spec.projectId !== undefined) meta.projectId = spec.projectId
-    return this.sessions.ownership.runExclusive(id, async () => {
-      const prior = await this.sessions.load(id)
+    return this.sessions.lock.run(id, async () => {
+      const prior = await this.sessions.read(id)
       if (!prior.ok) return prior
       if (prior.data) return failure("会话标识已存在")
       // Reserve discovery before creating the snapshot. Readers skip incomplete reservations.
@@ -114,9 +116,7 @@ export class SessionManager implements Manager {
         return success(undefined)
       })
       if (!reserved.ok) return reserved
-      const saved = await this.sessions.save(id, {
-        prompt: prompt.data, history: [], expanded: [], pending: null, remaining: [], rounds: 0, active: false
-      })
+      const saved = await this.sessions.replace(id, emptySnapshot(prompt.data))
       if (!saved.ok) {
         await this.forget(id)
         return saved
@@ -134,10 +134,6 @@ export class SessionManager implements Manager {
     })
   }
 
-  private readRecent(id: string) {
-    return this.sessions.loadRecent?.(id) ?? this.sessions.load(id)
-  }
-
   async list(): Promise<Result<SessionMeta[]>> {
     const entries = await this.directory.read()
     if (!entries.ok) return entries
@@ -153,21 +149,20 @@ export class SessionManager implements Manager {
       }
       let updatedAt = knownTimes?.get(entry.id)
       if (updatedAt === undefined) {
-        const activity = knownTimes && this.sessions.indexActivity ? await this.sessions.indexActivity(entry.id)
-          : await this.readRecent(entry.id)
-        if (!activity.ok) {
+        const state = await this.sessions.read(entry.id)
+        if (!state.ok) {
           items.push({ ...entry, unreadable: true })
           continue
         }
-        if (activity.data === null) {
-          await this.sessions.ownership!.runExclusive(entry.id, () =>
-            this.sessions.ownership!.runExclusive(sessionWorkspaceLock(entry.id), async () => {
-              const state = await this.readRecent(entry.id)
-              return state.ok && !state.data ? this.forget(entry.id) : success(undefined)
-            }))
+        if (!state.data) {
+          // A creation interrupted after reserving the entry left no snapshot. Reclaim it once nobody holds the session.
+          await this.sessions.lock.tryRun(entry.id, () => this.sessions.lock.run(sessionWorkspaceLock(entry.id), async () => {
+            const latest = await this.sessions.read(entry.id)
+            return latest.ok && !latest.data ? this.forget(entry.id) : success(undefined)
+          }))
           continue
         }
-        updatedAt = typeof activity.data === "number" ? activity.data : activity.data.updatedAt ?? 0
+        updatedAt = state.data.snapshot.updatedAt ?? 0
       }
       items.push({ ...entry, updatedAt: Math.max(entry.updatedAt, updatedAt),
         ...(this.unreadable.has(entry.id) && { unreadable: true }) })
@@ -180,9 +175,9 @@ export class SessionManager implements Manager {
     if (!entries.ok) return entries
     const entry = entries.data.find(item => item.id === id)
     if (!entry) return success(null)
-    const state = await this.readRecent(id)
+    const state = await this.sessions.read(id)
     if (!state.ok) return state
-    return success(state.data ? { ...entry, updatedAt: Math.max(entry.updatedAt, state.data.updatedAt ?? 0) } : null)
+    return success(state.data ? { ...entry, updatedAt: Math.max(entry.updatedAt, state.data.snapshot.updatedAt ?? 0) } : null)
   }
 
   /** Read the selection without loading conversation history. Older directories can contain partial pairs. */
@@ -195,20 +190,17 @@ export class SessionManager implements Manager {
     return success(providerId && modelName ? { providerId, modelName } : null)
   }
 
-  setModel(id: string, providerId: string, modelName: string): Promise<Result<void>>
-  setModel(id: string, selection: null): Promise<Result<void>>
-  async setModel(id: string, providerId: string | null, modelName?: string): Promise<Result<void>> {
+  async setModel(id: string, choice: ProviderSelection | null): Promise<Result<void>> {
     if (typeof id !== "string" || !id.trim()) return failure("会话标识不能为空")
     let selection: ProviderSelection | null = null
-    if (providerId === null && modelName !== undefined) return failure("清除模型时仅传入 null")
-    if (providerId !== null) {
-      if (typeof providerId !== "string" || !providerId.trim() || typeof modelName !== "string" || !modelName.trim())
-        return failure("请选择有效的 Provider 和模型")
-      selection = { providerId: providerId.trim(), modelName: modelName.trim() }
+    if (choice !== null) {
+      const providerId = choice?.providerId?.trim(), modelName = choice?.modelName?.trim()
+      if (!providerId || !modelName) return failure("请选择有效的 Provider 和模型")
+      selection = { providerId, modelName }
     }
 
     // A failed deletion may have left a directory entry for a missing snapshot.
-    const state = await this.readRecent(id)
+    const state = await this.sessions.read(id)
     if (!state.ok) return state
     if (!state.data) return failure("会话不存在")
     let changed = false
@@ -235,10 +227,8 @@ export class SessionManager implements Manager {
     if (!sessionMetaSchema.shape.id.safeParse(id).success || !id.trim()) return failure("会话标识不能为空", 400)
     if (projectId !== null && !sessionMetaSchema.shape.projectId.unwrap().safeParse(projectId).success)
       return failure("项目标识无效", 400)
-    const owner = this.sessions.ownership
-    if (!owner) return failure("修改归属需要与文件工具共享会话锁")
-    return owner.runExclusive(sessionWorkspaceLock(id), async () => {
-      const state = await (this.sessions.inspectRecent?.(id) ?? this.readRecent(id))
+    return this.sessions.lock.run(sessionWorkspaceLock(id), async () => {
+      const state = await this.sessions.read(id)
       if (!state.ok) return state
       if (!state.data) return failure("会话不存在", 404)
       let changed = false
@@ -272,47 +262,35 @@ export class SessionManager implements Manager {
     }, () => emitSafely(this.events, { type: "session_renamed", sessionId: id, detail: "会话已重命名" }))
   }
 
-  private async withIdle<T>(id: string, history: "recent" | "full",
-    work: (state: Session | null) => Promise<Result<T>>): Promise<Result<T>> {
-    const owner = this.sessions.ownership
-    if (!owner) return failure("会话管理需要与运行时共享会话锁")
-    const read = async (recentOnly: boolean) => {
-      const state = recentOnly ? await this.readRecent(id) : await this.sessions.load(id)
-      if (!state.ok) return state
-      return state.data && !editable(state.data) ? failure("会话正在运行或等待输入") : state
-    }
-    // Reject edits immediately while the model owns the lock. Check again after acquiring it.
-    const observed = await read(true)
-    if (!observed.ok) return observed
-    return owner.runExclusive(id, async () => {
-      const current = await read(history === "recent")
-      return current.ok ? work(current.data) : current
+  /** 编辑会话需要空闲：没有任务，也没有人持有会话锁。持锁期间运行时无法开始新任务。 */
+  private async withIdle<T>(id: string, work: (record: SessionRecord | null) => Promise<Result<T>>): Promise<Result<T>> {
+    const done = await this.sessions.lock.tryRun(id, async () => {
+      const current = await this.sessions.read(id)
+      if (!current.ok) return current
+      if (current.data?.snapshot.task) return failure("会话有未结束的任务，请先停止或完成", 409)
+      return work(current.data)
     })
+    return done ?? failure("会话正在运行", 409)
   }
 
   async delete(id: string): Promise<Result<void>> {
-    const removed = await this.withIdle(id, "recent", async state => {
-      const marked = await this.sessions.ownership!.runExclusive(sessionWorkspaceLock(id), () =>
+    const removed = await this.withIdle(id, async () => {
+      const marked = await this.sessions.lock.run(sessionWorkspaceLock(id), () =>
         this.directory.edit(items => {
           const entry = items.find(item => item.id === id)
           if (entry) entry.deleting = true
           return success(undefined)
         }))
       if (!marked.ok) return marked
-      const remove = async () => {
-        for (const resource of this.resources) {
-          const cleaned = await resource.removeSession(id, state?.taskId)
-          if (!cleaned.ok) return cleaned
-        }
-        // A paged store can still have staged pages after an interrupted first write or deletion.
-        return state || this.sessions.saveRecent ? this.sessions.remove(id) : success(undefined)
+      for (const resource of this.resources) {
+        const cleaned = await resource.removeSession(id)
+        if (!cleaned.ok) return cleaned
       }
-      return this.sessions.inputQueue
-        ? this.sessions.inputQueue.removeSession(id, state?.consumedInputIds ?? [], remove) : remove()
+      return this.sessions.remove(id)
     })
     // Keep the deletion marker until cleanup completes so list() can resume after a failure.
     if (!removed.ok) return removed
-    const forgotten = await this.sessions.ownership!.runExclusive(sessionWorkspaceLock(id), () => this.forget(id))
+    const forgotten = await this.sessions.lock.run(sessionWorkspaceLock(id), () => this.forget(id))
     if (forgotten.ok) {
       this.unreadable.delete(id)
       emitSafely(this.events, { type: "session_deleted", sessionId: id, detail: "会话已删除" })
@@ -320,76 +298,90 @@ export class SessionManager implements Manager {
     return forgotten
   }
 
-  private editState(id: string, history: "recent" | "full", change: (state: Session) => Result<void>): Promise<Result<void>> {
-    const incremental = history === "recent" && this.sessions.loadRecent && this.sessions.saveRecent
-    return this.withIdle(id, incremental ? "recent" : "full", async state => {
-      if (!state) return failure("会话不存在")
-      const result = change(state)
-      if (!result.ok) return result
-      return incremental ? incremental.call(this.sessions, id, state) : this.sessions.save(id, state)
+  private async fullHistory(id: string, record: SessionRecord): Promise<Result<StoredMessage[]>> {
+    const { messages, offset } = record.snapshot.conversation
+    if (!offset) return success([...messages])
+    const page = await this.sessions.readHistory(id, offset, offset)
+    return page.ok ? success([...page.data.messages, ...messages]) : page
+  }
+
+  /** 改写完整历史并整体写入。待核实操作指向的位置随之调整。 */
+  private rewrite(id: string, change: (messages: StoredMessage[], snapshot: SessionSnapshot) => Result<SessionSnapshot>) {
+    return this.withIdle(id, async record => {
+      if (!record) return failure("会话不存在", 404)
+      const messages = await this.fullHistory(id, record)
+      if (!messages.ok) return messages
+      const next = change(messages.data, record.snapshot)
+      return next.ok ? this.sessions.replace(id, next.data) : next
     })
   }
 
   async applyPrompt(id: string, templateId: string): Promise<Result<void>> {
     const prompt = await this.promptFor({ promptTemplateId: templateId })
     if (!prompt.ok) return prompt
-    return this.editState(id, "recent", state => { state.prompt = prompt.data; return success(undefined) })
+    return this.withIdle(id, async record => {
+      if (!record) return failure("会话不存在", 404)
+      const saved = await this.sessions.commit(id, { prompt: prompt.data })
+      return saved.ok ? success(undefined) : saved
+    })
   }
 
   async getHistory(id: string): Promise<Result<StoredMessage[]>> {
-    const loaded = await loadIndexedHistory(this.sessions, id, "full")
+    const record = await this.sessions.read(id)
+    const loaded = !record.ok ? record : record.data ? await this.fullHistory(id, record.data) : failure("会话不存在", 404)
     if (!loaded.ok) {
       this.unreadable.add(id)
       return loaded
     }
     this.unreadable.delete(id)
-    const { history, messageIds } = loaded.data
-    return success(history.map((row, index) => ({ ...forContinuationScope(row), id: messageIds[index] })))
+    return success(loaded.data.map(row => ({ ...forContinuationScope(row), id: row.id })))
   }
 
   addMessage(id: string, message: Message) { return this.addMessages(id, [message]) }
 
   async addMessages(id: string, messages: readonly Message[]): Promise<Result<void>> {
-    const json = toJsonValue(messages)
+    const json = toJsonValue(messages.map(message => ({ ...message, id: crypto.randomUUID() })))
     if (!json.ok) return json
     const parsed = z.array(storedMessageSchema).safeParse(json.data)
     if (!parsed.success) return failure("消息格式无效")
     const exchange = checkExchanges(parsed.data)
     if (!exchange.ok) return exchange
-    return this.editState(id, "recent", state => { state.history.push(...parsed.data); return success(undefined) })
+    return this.withIdle(id, async record => {
+      if (!record) return failure("会话不存在", 404)
+      const saved = await this.sessions.commit(id, { append: parsed.data })
+      return saved.ok ? success(undefined) : saved
+    })
   }
 
   deleteMessage(id: string, messageId: string): Promise<Result<void>> {
-    return this.editState(id, "full", state => {
-      const index = state.messageIds?.indexOf(messageId) ?? -1
-      if (index < 0) return failure("消息不存在")
+    return this.rewrite(id, (history, snapshot) => {
+      const index = history.findIndex(message => message.id === messageId)
+      if (index < 0) return failure("消息不存在", 404)
       let first = index
-      if (state.history[index].role === "tool") {
-        while (first > 0 && state.history[first].role === "tool") first--
-        const assistant = state.history[first]
+      if (history[index].role === "tool") {
+        while (first > 0 && history[first].role === "tool") first--
+        const assistant = history[first]
         if (assistant.role !== "assistant" || !assistant.calls?.length) first = index
       }
       let end = first + 1
-      const assistant = state.history[first]
+      const assistant = history[first]
       if (assistant.role === "assistant" && assistant.calls?.length)
-        while (state.history[end]?.role === "tool") end++
-      for (const op of state.pendingOperations ?? []) {
-        if (op.historyIndex >= first && op.historyIndex < end) return failure("请先核实该工具操作")
-        if (op.historyIndex >= end) op.historyIndex -= end - first
+        while (history[end]?.role === "tool") end++
+      const unverified = []
+      for (const op of snapshot.unverified) {
+        if (op.historyIndex >= first && op.historyIndex < end) return failure("请先核实该工具操作", 409)
+        unverified.push(op.historyIndex >= end ? { ...op, historyIndex: op.historyIndex - (end - first) } : op)
       }
-      state.history.splice(first, end - first)
-      state.messageIds!.splice(first, end - first)
-      return success(undefined)
+      history.splice(first, end - first)
+      return success({ ...snapshot, unverified, conversation: { ...snapshot.conversation, messages: history, offset: 0 } })
     })
   }
 
   async clearMessages(id: string): Promise<Result<void>> {
-    const cleared = await this.withIdle(id, "recent", async state => {
-      if (!state) return failure("会话不存在")
-      if (state.pendingOperations?.length) return failure("请先核实历史中的待确认操作")
-      // The new transcript is complete and empty. The store reclaims old pages from its manifest.
-      const { historyOffset, contextUsage, ...metadata } = state
-      return this.sessions.save(id, { ...metadata, history: [], messageIds: [] })
+    const cleared = await this.withIdle(id, async record => {
+      if (!record) return failure("会话不存在", 404)
+      if (record.snapshot.unverified.length) return failure("请先核实历史中的待确认操作", 409)
+      return this.sessions.replace(id, { ...emptySnapshot(record.snapshot.conversation.prompt), approvalRules: record.snapshot.approvalRules })
     })
     if (cleared.ok) {
       this.unreadable.delete(id)

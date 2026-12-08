@@ -5,7 +5,7 @@ import { settingsChanged } from "./events.js"
 import type { EventSink } from "../../interfaces/events.js"
 import type { Result } from "../../interfaces/result.js"
 import type { IStorage } from "../../interfaces/storage.js"
-import type { SessionOwnership } from "../../interfaces/session.js"
+import type { SessionLock } from "../../interfaces/persistence.js"
 import {
   type PromptTemplate, type PromptKind, promptTemplateSchema, type PromptInput, promptInputSchema
 } from "../../interfaces/config.js"
@@ -14,7 +14,7 @@ export type { PromptTemplate, PromptInput, PromptKind } from "../../interfaces/c
 
 export class PromptManager {
   private readonly catalog: Catalog<PromptTemplate[]>
-  constructor(storage: IStorage, owner?: SessionOwnership, events?: EventSink, readonly kind: PromptKind = "system") {
+  constructor(storage: IStorage, owner?: SessionLock, events?: EventSink, readonly kind: PromptKind = "system") {
     // The original key contains system prompts. A user shortcut has its own default.
     const key = kind === "system" ? "smith:prompts" : "smith:user-prompts"
     this.catalog = new Catalog(storage, key, z.array(promptTemplateSchema), () => [], owner,

@@ -1,11 +1,11 @@
 import { z } from "zod"
 import { describe, failure, success } from "../../kernel/result.js"
-import { storageOwner } from "../../kernel/storage/coordination.js"
+import { storageLock } from "../../kernel/storage/coordination.js"
 import { toJsonValue } from "../../kernel/storage/storage.js"
 import { redactData, redactText } from "../../kernel/logging/redact.js"
 import { eventMessage } from "../../kernel/logging/attach.js"
 import type { Result } from "../../interfaces/result.js"
-import type { SessionOwnership } from "../../interfaces/session.js"
+import type { SessionLock } from "../../interfaces/persistence.js"
 import type { IStorage } from "../../interfaces/storage.js"
 import {
   logEntrySchema, type LogEntry, type LogFilter, type LogLevel, type LogContext, type LogPage,
@@ -31,16 +31,16 @@ function redactEntry(entry: LogEntry): LogEntry {
     ...(entry.data !== undefined && { data: redactData(entry.data) }) }
 }
 
-/** Share an ownership implementation across hosts when they write to the same database. */
+/** Share an lock implementation across hosts when they write to the same database. */
 export class StoredLogs implements LogStore {
-  constructor(private readonly storage: IStorage, private readonly owner: SessionOwnership = storageOwner(storage)) {}
+  constructor(private readonly storage: IStorage, private readonly owner: SessionLock = storageLock(storage)) {}
 
   async append(entry: LogEntry): Promise<Result<void>> {
     const snapshot = toJsonValue(entry)
     if (!snapshot.ok) return snapshot
     const checked = logEntrySchema.safeParse(snapshot.data)
     if (!checked.success) return failure("日志条目格式无效")
-    return this.owner.runExclusive(countKey, async () => {
+    return this.owner.run(countKey, async () => {
       const count = await this.count()
       if (!count.ok) return count
       return this.write(count.data, [redactEntry(checked.data)])
@@ -56,7 +56,7 @@ export class StoredLogs implements LogStore {
   listPage(filter: LogFilter = {}, cursor = 0, limit = pageSize): Promise<Result<LogPage>> {
     if (!Number.isSafeInteger(cursor) || cursor < 0 || !Number.isSafeInteger(limit) || limit < 1)
       return Promise.resolve(failure("日志分页参数无效"))
-    return this.owner.runExclusive(countKey, async () => {
+    return this.owner.run(countKey, async () => {
       const count = await this.count()
       return count.ok ? this.read(count.data, filter, cursor, limit) : count
     })
@@ -65,7 +65,7 @@ export class StoredLogs implements LogStore {
   /** Keep the newest N physical pages (128 entries/page). Interrupted removal can be retried. */
   retainPages(keepPages: number): Promise<Result<void>> {
     if (!Number.isSafeInteger(keepPages) || keepPages < 1) return Promise.resolve(failure("日志保留页数须为正整数"))
-    return this.owner.runExclusive(countKey, async () => {
+    return this.owner.run(countKey, async () => {
       const count = await this.count()
       if (!count.ok) return count
       const current = await this.retention()
@@ -103,7 +103,7 @@ export class StoredLogs implements LogStore {
       if (!json.ok) return json
       const archive = archiveSchema.safeParse(json.data)
       if (!archive.success) return failure("日志归档版本或条目格式无效")
-      return await this.owner.runExclusive(countKey, async () => {
+      return await this.owner.run(countKey, async () => {
         const count = await this.count()
         if (!count.ok) return count
         const existing = await this.read(count.data, {}, 0, Number.MAX_SAFE_INTEGER)

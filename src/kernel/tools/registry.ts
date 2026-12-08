@@ -8,7 +8,7 @@ import type { EventSink } from "../../interfaces/events.js"
 import type { Result } from "../../interfaces/result.js"
 import type { ToolSpec } from "../../interfaces/model.js"
 import {
-  toolCategorySchema, type ToolAccess, type ToolCategory, type ToolDefinition, type ToolDispatcher,
+  toolCategorySchema, type ToolAccess, type ToolCatalog, type ToolCategory, type ToolDefinition, type ToolDispatcher,
   type ToolGrantRules, type ToolInfo, type ToolPolicy, type ToolRegistration, type ToolSource
 } from "../../interfaces/tools.js"
 
@@ -25,7 +25,7 @@ export interface RegisteredTool {
   readonly connection?: AbortSignal
 }
 
-export class ToolRegistry {
+export class ToolRegistry implements ToolCatalog {
   private readonly entries = new Map<string, RegisteredTool>()
   private readonly connections = new WeakSet<AbortSignal>()
   constructor(private readonly events?: EventSink) {}

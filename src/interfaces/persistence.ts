@@ -48,7 +48,7 @@ export interface InputQueue {
 export interface SessionChange {
   /** 追加到历史末尾的消息。 */
   readonly append?: readonly StoredMessage[]
-  /** 改写已有的历史消息，例如核实后的工具结果。index 是消息在完整历史中的位置。 */
+  /** 改写已有的历史消息，例如核实后的工具结果。index 是消息在完整历史中的位置，消息保留原来的 ID。 */
   readonly rewrite?: readonly { readonly index: number; readonly message: StoredMessage }[]
   readonly prompt?: string
   /** 替换任务部分。null 表示任务结束，会话回到空闲。 */

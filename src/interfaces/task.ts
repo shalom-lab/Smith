@@ -129,6 +129,11 @@ export type TaskOutcome =
   /** drafts 是停止时还没被取出的用户消息，退回给宿主作为草稿。 */
   | { readonly status: "stopped"; readonly drafts: readonly string[] }
 
+/** 停止时还没开始的调用，结果记为这个错误码。 */
+export const STOPPED_CALL = 499
+/** 崩溃或停止时已经开始、无法确认是否生效的调用，结果记为这个错误码，并列入待核实操作。 */
+export const UNKNOWN_OUTCOME = 520
+
 /** 命令在当前状态下不合法时返回的错误码。失败结果的 msg 写明当前状态，宿主据此刷新界面。 */
 export const INVALID_COMMAND = 409
 

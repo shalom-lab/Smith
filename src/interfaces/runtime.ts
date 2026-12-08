@@ -3,7 +3,7 @@ import type { Result } from "./result.js"
 import type { EventSink } from "./events.js"
 import type { ContextUsageSnapshot } from "./session.js"
 import type { SessionStore } from "./persistence.js"
-import type { ToolDispatcher, ToolScope } from "./tools.js"
+import type { ToolAccess, ToolCatalog, ToolScope } from "./tools.js"
 import type { ProviderSelection, ContextBuilder, ContextSections, ContextUsage, ModelBinding } from "./model.js"
 
 /** 读取最近一次请求的实际用量快照，或估算输入草稿的用量。 */
@@ -32,10 +32,12 @@ export interface RuntimeSessionOptions {
   requireExisting?: boolean
 }
 
-/** 创建运行时所需的依赖和限制：会话仓库、本任务的工具入口、模型来源和步数预算。 */
+/** 创建运行时所需的依赖和限制：会话仓库、工具目录和授权、模型来源和步数预算。 */
 export type RuntimeOptions = RuntimeSessionOptions & ModelSource & {
   sessions: SessionStore
-  tools: ToolDispatcher
+  catalog: ToolCatalog
+  /** 本会话的工具授权。委派时子任务的授权不超过它。 */
+  tools: ToolAccess
   /** 每个任务默认允许的步数。预算用完后任务挂起，用户可以追加。 */
   maxSteps: number
   events?: EventSink

@@ -1,7 +1,7 @@
 import { describe, failure, success } from "../kernel/result.js"
 import { toJsonValue } from "../kernel/storage/storage.js"
 import type { Result } from "../interfaces/result.js"
-import type { IStorage, JsonValue } from "../interfaces/storage.js"
+import type { IStorage, JsonValue, StorageChange } from "../interfaces/storage.js"
 
 /** SQLite 存储驱动向宿主借用的数据库操作。打开数据库、准备语句是同步的，语句读写可以异步完成。 */
 export interface SQLiteDatabase {
@@ -43,8 +43,10 @@ function readKey(row: { key: string; kind: string; bytes: string | null; encodin
 export class SQLiteStorage implements IStorage {
   readonly keys?: IStorage["keys"]
   readonly coordinationId?: string
+  // Statements may complete asynchronously. Serialize writes so a batch's transaction holds only its own changes.
+  private writes: Promise<unknown> = Promise.resolve()
   private constructor(private readonly select: Statement, private readonly upsert: Statement,
-    private readonly erase: Statement, database: SQLiteDatabase, coordinationId?: string) {
+    private readonly erase: Statement, private readonly database: SQLiteDatabase, coordinationId?: string) {
     const path = coordinationId === undefined ? database.location?.() : undefined
     const canonical = path && /^(?:[a-z]:[\\/]|\\\\)/i.test(path) ? path.replace(/\\/g, "/").toLowerCase() : path
     this.coordinationId = coordinationId ?? (canonical ? JSON.stringify(["sqlite", canonical]) : undefined)
@@ -93,16 +95,38 @@ export class SQLiteStorage implements IStorage {
   }
 
   async set(key: string, value: JsonValue): Promise<Result<void>> {
-    const json = toJsonValue(value)
-    if (!json.ok) return json
-    try {
-      await this.upsert.run(...bindKey(key), JSON.stringify(json.data))
-      return success(undefined)
-    } catch (error) { return failure(describe(error)) }
+    return this.applyBatch([{ key, value }])
   }
 
   async remove(key: string): Promise<Result<void>> {
-    try { await this.erase.run(...bindKey(key)); return success(undefined) }
-    catch (error) { return failure(describe(error)) }
+    return this.applyBatch([{ key, remove: true }])
+  }
+
+  async applyBatch(changes: readonly StorageChange[]): Promise<Result<void>> {
+    const rows: Array<[string, string | null]> = []
+    for (const change of changes) {
+      if ("remove" in change) { rows.push([change.key, null]); continue }
+      const json = toJsonValue(change.value)
+      if (!json.ok) return json
+      rows.push([change.key, JSON.stringify(json.data)])
+    }
+    const write = async (): Promise<Result<void>> => {
+      const single = rows.length === 1
+      try {
+        if (!single) this.database.exec("BEGIN IMMEDIATE")
+        for (const [key, value] of rows) {
+          if (value === null) await this.erase.run(...bindKey(key))
+          else await this.upsert.run(...bindKey(key), value)
+        }
+        if (!single) this.database.exec("COMMIT")
+        return success(undefined)
+      } catch (error) {
+        if (!single) try { this.database.exec("ROLLBACK") } catch { /* The original error explains the failure. */ }
+        return failure(describe(error))
+      }
+    }
+    const result = this.writes.then(write)
+    this.writes = result
+    return result
   }
 }
