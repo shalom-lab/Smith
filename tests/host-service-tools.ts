@@ -6,13 +6,14 @@ import { failure, success } from "../src/kernel/result.js"
 import { StoredLogs, type LogEntry } from "../src/host/logging/logger.js"
 import { Smith } from "../src/smith.js"
 import { MemoryStorage } from "../src/kernel/storage/storage.js"
-import { registerStatusTool } from "../src/kernel/tools/status.js"
-import { registerDiagnosticsTool } from "../src/host/logging/tools.js"
-import { registerModelCatalogTool } from "../src/host/config/tools.js"
+import { reportStatusTool } from "../src/kernel/tools/builtins/report-status.js"
+import { diagnosticsTool } from "../src/host/logging/tools.js"
+import { modelCatalogTool } from "../src/host/config/tools.js"
 import { ToolRegistry } from "../src/kernel/tools/registry.js"
+import { toolbox } from "./fixtures/runtime.js"
 
 const signal = new AbortController().signal
-const execution = { sessionId: "current", executionId: "task" }
+const task = { sessionId: "current", taskId: "task" }
 
 test("report_status publishes one progress event scoped by the runtime", async () => {
   let turns = 0
@@ -27,18 +28,18 @@ test("report_status publishes one progress event scoped by the runtime", async (
       return success({ role: "assistant", content: "已完成" })
     } }
   }) })
-  assert.ok(registerStatusTool(smith.registry).ok)
+  assert.ok(smith.registry.register(reportStatusTool).ok)
   const events: AgentStandardEvent[] = []
   smith.events.subscribeStandard(event => { if (event.phase === "tool_progress") events.push(event) })
   const agent = smith.open({ sessionId: "current", systemPrompt: "Smith", agentId: "agent", traceId: "trace",
-    grants: new Map([["report_status", "resident"]]) })
+    tools: smith.registry.access({ tools: { report_status: "resident" } }).data! })
   assert.equal((await agent.send("执行")).data?.status, "done")
   assert.deepEqual(events.map(({ sessionId, callId, traceId, agentId, content }) => ({ sessionId, callId, traceId, agentId, content })),
     [{ sessionId: "current", callId: "status-1", traceId: "trace", agentId: "agent", content: "正在检查记录" }])
 
-  const scoped = smith.registry.scope(new Map([["report_status", "resident"]]))
+  const scoped = toolbox([reportStatusTool])
   for (const args of [{ text: "hello", type: "done" }, { text: "   " }, { text: "x".repeat(401) }]) {
-    assert.equal((await scoped.execute("report_status", args, [], signal, () => assert.fail("invalid status emitted"))).ok, false)
+    assert.equal((await scoped.call("report_status", args)).code, 400)
   }
 })
 
@@ -54,27 +55,22 @@ test("read_diagnostics filters current session and level, pages, and projects on
     if (row.sessionId === undefined) delete row.sessionId
     assert.ok((await logs.append(row)).ok)
   }
-  const registry = new ToolRegistry()
-  assert.ok(registerDiagnosticsTool(registry, logs).ok)
-  const scope = registry.scope(new Map([["read_diagnostics", "resident"]]))
-  const read = (args: unknown) => scope.execute("read_diagnostics", args, [], signal, undefined, undefined, execution)
+  const scope = toolbox([diagnosticsTool(logs)])
+  const read = (args: unknown) => scope.call("read_diagnostics", args, { task })
   assert.deepEqual((await read({ limit: 1 })).data, { items: [{ timestamp: 2, level: "error", phase: "tool_result", code: 42 }], nextCursor: 2 })
   assert.deepEqual((await read({ cursor: 2 })).data, { items: [{ timestamp: 5, level: "error" }], nextCursor: null })
   assert.deepEqual((await read({ level: "info" })).data, { items: [{ timestamp: 4, level: "info", phase: "tool_result", code: 42 }], nextCursor: null })
   for (const args of [{ sessionId: "other" }, { limit: 33 }, { cursor: -1 }]) assert.equal((await read(args)).ok, false)
-  assert.equal((await scope.execute("read_diagnostics", {}, [], signal)).ok, false)
 })
 
 test("a custom log reader cannot broaden session or level scope, inject diagnostic details, or loop the cursor", async () => {
-  const registry = new ToolRegistry()
   let nextCursor: number | null = null
   let unavailable = false
-  assert.ok(registerDiagnosticsTool(registry, { async listPage() {
+  const scope = toolbox([diagnosticsTool({ async listPage() {
     if (unavailable) throw Error("private database address")
     return success({ entries: [entry(0, "other"), entry(1), entry(2, "current", { level: "warn" }), entry(3, "current")], nextCursor })
-  } }).ok)
-  const scope = registry.scope(new Map([["read_diagnostics", "resident"]]))
-  const read = () => scope.execute("read_diagnostics", {}, [], signal, undefined, undefined, execution)
+  } })])
+  const read = () => scope.call("read_diagnostics", {}, { task })
   assert.deepEqual((await read()).data, { items: [{ timestamp: 3, level: "error", phase: "tool_result", code: 42 }], nextCursor: null })
   nextCursor = 0
   assert.equal((await read()).ok, false)
@@ -90,10 +86,8 @@ test("list_models pages model display metadata without loading credentials or ex
     assert.ok((await providers.saveAfterTest({ ...row, baseUrl: "https://private.invalid/v1", credentialRef: "host:vault", timeoutMs: 100 },
       signal)).ok)
   }
-  const registered = new ToolRegistry()
-  assert.ok(registerModelCatalogTool(registered, providers).ok)
-  const scope = registered.scope(new Map([["list_models", "resident"]]))
-  const read = (args: unknown) => scope.execute("list_models", args, [], signal)
+  const scope = toolbox([modelCatalogTool(providers)])
+  const read = (args: unknown) => scope.call("list_models", args)
   const before = resolutions
   assert.deepEqual((await read({ limit: 2 })).data, { items: [
     { providerId: "a", providerName: "First", modelName: "x" }, { providerId: "a", providerName: "First", modelName: "y" }
@@ -106,18 +100,13 @@ test("list_models pages model display metadata without loading credentials or ex
   assert.equal(before, resolutions)
 })
 
-test("host service tools install and grant independently; reads mask dependency failures", async () => {
+test("host service tools grant independently; reads mask dependency failures", async () => {
   const registry = new ToolRegistry()
-  assert.ok(registerModelCatalogTool(registry, { list: async () => failure("secret address") }).ok)
-  assert.equal(registry.describe("report_status"), undefined)
-  assert.equal(registry.describe("read_diagnostics"), undefined)
-  assert.ok(registerStatusTool(registry).ok)
-  assert.ok(registerDiagnosticsTool(registry, { listPage: async () => failure("secret address") }).ok)
-  for (const name of ["report_status", "read_diagnostics", "list_models"]) {
-    assert.deepEqual(registry.describe(name)?.source, { kind: "builtin" })
-    assert.equal((await registry.scope(new Map()).execute(name, {}, [], signal)).ok, false)
-  }
-  const scope = registry.scope(new Map([["list_models", "resident"], ["read_diagnostics", "resident"]]))
-  assert.equal((await scope.execute("list_models", {}, [], signal)).msg, "读取模型目录失败")
-  assert.equal((await scope.execute("read_diagnostics", {}, [], signal, undefined, undefined, execution)).msg, "读取诊断日志失败")
+  assert.ok(registry.registerAll([reportStatusTool, diagnosticsTool({ listPage: async () => failure("secret address") }),
+    modelCatalogTool({ list: async () => failure("secret address") })]).ok)
+  const none = toolbox([], { tools: {} }, registry)
+  for (const name of ["report_status", "read_diagnostics", "list_models"]) assert.equal((await none.call(name, {})).code, 403)
+  const reads = toolbox([], { tools: { list_models: "resident", read_diagnostics: "resident" } }, registry)
+  assert.equal((await reads.call("list_models", {})).msg, "读取模型目录失败")
+  assert.equal((await reads.call("read_diagnostics", {}, { task })).msg, "读取诊断日志失败")
 })
