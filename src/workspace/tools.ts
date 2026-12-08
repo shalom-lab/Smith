@@ -46,6 +46,19 @@ const editInput = z.strictObject({
 type EditInput = z.output<typeof editInput>
 type FileChange = z.output<typeof writeInput> | EditInput
 const targetSchema = z.tuple([z.string().min(1).nullable(), z.string()])
+const mountIdPattern = /^[A-Za-z0-9._:-]{1,128}$/
+
+/** 文件工具的短纸条：只留路径、版本和合法目录 ID，不留正文。目录 ID 不合法时整张纸条作废。 */
+export function fileReceipt(result: Result<unknown>): string | undefined {
+  if (!result.ok || !result.data || typeof result.data !== "object") return undefined
+  const data = result.data as Record<string, unknown>
+  if (typeof data.path !== "string" || data.path.length === 0 || data.path.length > 512) return undefined
+  const rawMount = typeof data.mountId === "string" ? data.mountId : typeof data.rootId === "string" ? data.rootId : undefined
+  if (rawMount !== undefined && !mountIdPattern.test(rawMount)) return undefined
+  const revision = typeof data.revision === "string" && data.revision.length > 0 && data.revision.length <= 128
+    ? data.revision : undefined
+  return [data.path, revision && "版本 " + revision, rawMount && "目录 " + rawMount].filter(Boolean).join(" ")
+}
 
 function applyEdit(input: EditInput, file: WorkspaceText): Result<string> {
   if (file.revision !== input.expectedRevision) return failure("文件版本已改变，请重新读取文件再编辑", TOOL_ERRORS.stalePreview)
@@ -147,6 +160,7 @@ function buildFileTools(source: FileSource): ToolDefinition[] {
     input: z.ZodType<I>): ToolDefinition {
     return defineTool({
       name, description, input, idempotent: true, category: smithToolCategories.file,
+      receipt: (_args, result) => fileReceipt(result),
       approvalId: scoped ? "smith." + scoped.kind + "." + name + "/1" : approvalId && "smith." + name + "/1:" + approvalId,
       prepare(args: I, { signal, task }: ToolContext) {
         return withFiles(args.mountId, task, "write", async (files, target) => {
@@ -233,6 +247,7 @@ function buildFileTools(source: FileSource): ToolDefinition[] {
   }))
   tools.push(defineTool({
     name: "read_file", category: smithToolCategories.file, readOnly: true,
+    receipt: (_args, result) => fileReceipt(result),
     description: "分段读取工作区文本文件。Read text, then continue with nextOffset and revision.",
     input: (scoped ? readInput.extend(mountSelector) : readInput) as z.ZodType<z.output<typeof readInput> & SelectedMount>,
     run: (args, { signal, task }) => withFiles(args.mountId, task, "read", async (files, target) => {

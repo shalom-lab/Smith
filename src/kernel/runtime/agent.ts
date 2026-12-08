@@ -44,7 +44,10 @@ function localTools(options: RuntimeOptions, origin: RuntimeEnv["origin"]): Tool
 }
 
 function unavailable(reason: Result<never>): ToolDispatcher {
-  return { describe: () => [], dispatch: async () => ({ kind: "done", result: reason }), checkOutcome: async () => reason }
+  return {
+    describe: () => [], dispatch: async () => ({ kind: "done", result: reason }),
+    checkOutcome: async () => reason, receipt: () => undefined
+  }
 }
 
 /**

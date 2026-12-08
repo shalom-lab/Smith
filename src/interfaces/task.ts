@@ -82,7 +82,7 @@ export type UnverifiedOperation = z.infer<typeof unverifiedOperationSchema>
 /** 带稳定 ID 的历史消息。 */
 export type StoredMessage = Message & { readonly id: string }
 
-/** 对话部分：系统提示和历史的近期窗口。具体字段在上下文工程讨论后定稿。 */
+/** 对话部分：系统提示和历史的近期窗口。发给模型的内容由上下文构建投影出来，不在这里另存一份。 */
 export interface ConversationState {
   readonly prompt: string
   /** 近期窗口里的消息，按时间顺序排列。 */

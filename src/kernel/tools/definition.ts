@@ -29,6 +29,8 @@ export function inspectDefinition(def: ToolDefinition): Result<ToolSpec> {
     return failure("工具审批标识无效：" + def.name, 400)
   if (def.timeoutMs !== undefined && (!Number.isSafeInteger(def.timeoutMs) || def.timeoutMs <= 0))
     return failure("工具超时必须是正整数毫秒：" + def.name, 400)
+  if (def.receipt !== undefined && typeof def.receipt !== "function")
+    return failure("工具回执必须是函数：" + def.name, 400)
   try {
     const inputSchema = structuredClone(def.inputSchema ?? z.toJSONSchema(def.input, { io: "input" }))
     return success({ name: def.name, description: def.description, inputSchema })

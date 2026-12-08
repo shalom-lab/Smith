@@ -94,7 +94,7 @@ export type ToolResult<R> = Result<R> | ToolSuspend
 /** 审批前的预览。token 描述预览时看到的状态，提交时状态变了就返回"需重新预览"。 */
 export interface ToolPreview { readonly preview: string; readonly token: string }
 
-interface ToolMeta<A> {
+interface ToolMeta<A, R = unknown> {
   readonly name: string
   readonly description: string
   readonly input: z.ZodType<A>
@@ -110,10 +110,15 @@ interface ToolMeta<A> {
   readonly timeoutMs?: number
   /** 崩溃或停止后，按 operationId 核实这次调用是否已经生效。 */
   checkOutcome?(args: A, ctx: ToolContext): Promise<Result<OperationOutcome>>
+  /**
+   * 旧轮放不进窗口时，给模型留下的短纸条。只看这次调用的参数和结果，同步返回，不能读文件或访问网络。
+   * 返回空或 undefined 时，内核只留工具名、成败和错误码。当前任务的调用和结果始终完整，不会用到它。
+   */
+  receipt?(args: A, result: Result<R>): string | undefined
 }
 
 /** 直接执行的工具。不能被授权为"询问"，构建授权时检查。 */
-export type DirectTool<A = unknown, R = unknown> = ToolMeta<A> & {
+export type DirectTool<A = unknown, R = unknown> = ToolMeta<A, R> & {
   run(args: A, ctx: ToolContext): Promise<ToolResult<R>>
   readonly prepare?: never
   readonly commit?: never
@@ -121,7 +126,7 @@ export type DirectTool<A = unknown, R = unknown> = ToolMeta<A> & {
 }
 
 /** 先预览、后提交的工具。授权为"允许"时同样先预览再提交，只是不等用户确认。 */
-export type ApprovableTool<A = unknown, R = unknown> = ToolMeta<A> & {
+export type ApprovableTool<A = unknown, R = unknown> = ToolMeta<A, R> & {
   prepare(args: A, ctx: ToolContext): Promise<Result<ToolPreview>>
   /** 提交时把核对 token 和写入作为一个原子操作。状态已变时返回 TOOL_ERRORS.stalePreview。 */
   commit(args: A, token: string, ctx: ToolContext): Promise<Result<R>>
@@ -231,6 +236,8 @@ export interface ToolDispatcher {
   /** 授权检查、参数校验、审批、超时、结果大小上限都在这里完成。 */
   dispatch(call: ToolCall, ctx: DispatchContext): Promise<DispatchResult>
   checkOutcome(call: ToolCall, ctx: DispatchContext): Promise<Result<OperationOutcome>>
+  /** 向已注册的工具要一张短纸条。工具没有提供、已撤销或执行出错时返回 undefined。 */
+  receipt(name: string, args: unknown, result: Result<unknown>): string | undefined
 }
 
 /** 运行时用它为一个任务创建工具入口。local 是运行时按会话提供的工具，例如 ask_user。 */

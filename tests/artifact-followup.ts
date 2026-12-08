@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import {
-  MemorySessions, MemoryStorage, Smith, StorageWorkspaceFiles, buildContext, failure, fileTools, success,
+  MemorySessions, MemoryStorage, Smith, StorageWorkspaceFiles, buildContext, failure, fileReceipt, fileTools, success,
   type JsonValue, type Message, type ToolGrantRules, type ModelBinding, type ModelRequest, type Reply, type Result
 } from "../src/index.js"
 
@@ -89,12 +89,21 @@ test("compact history keeps confirmed paths and failure status while leaving pri
       adapter: { continuationScope: () => "connection", async generate() { return failure("unused") } },
       budget: { window: 4096, reserve: 500, count }
     }
-    const payload = JSON.stringify(value(buildContext("Test", rows, [], selection)).messages)
-    for (const retained of [path, "reference-mount", "legacy-mount", "mountId", "v2", subject, "写完了。", "409"]) assert.ok(payload.includes(retained))
+    const receipts = (_name: string, _args: unknown, result: Result<unknown>) => fileReceipt(result)
+    const payload = JSON.stringify(value(buildContext("Test", rows, [], selection, { receipts })).messages)
+    for (const retained of [path, "reference-mount", "legacy-mount", "v2", subject, "写完了。", "409"]) assert.ok(payload.includes(retained))
     for (const omitted of ["not-written.md", "ambiguous.md", "篇幅预算测试", "private failure details", "private-continuation"])
       assert.ok(!payload.includes(omitted))
     // An incomplete exchange cannot attest that a file was written.
     const missing = rows.filter(row => row.role !== "tool" || row.callId !== "no")
-    assert.ok(!JSON.stringify(value(buildContext("Test", missing, [], selection))).includes(path))
+    assert.ok(!JSON.stringify(value(buildContext("Test", missing, [], selection, { receipts }))).includes(path))
+    const plain = JSON.stringify(value(buildContext("Test", rows, [], selection)).messages)
+    assert.ok(plain.includes("409") && !plain.includes(path), "没有回执函数时不从结果里猜路径")
+    const noisy = (_name: string, _args: unknown, result: Result<unknown>) => {
+      if (!result.ok) throw new Error(result.msg)
+      return "x".repeat(600)
+    }
+    const guarded = JSON.stringify(value(buildContext("Test", rows, [], selection, { receipts: noisy })).messages)
+    assert.ok(guarded.includes("409") && !guarded.includes("x".repeat(80)) && !guarded.includes("private failure"))
   }
 })

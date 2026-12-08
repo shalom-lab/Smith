@@ -31,6 +31,7 @@ test("注册时检查定义：名称、执行方式二选一、有副作用必�
     prepare: async () => success({ preview: "", token: "" }), commit: async () => success(1) }).ok, false)
   assert.equal(bad({ name: "unsafe", description: "x", input: z.object({}), run: async () => success(1) }).ok, false)
   assert.equal(bad({ name: "ask_user", description: "x", input: z.object({}), readOnly: true, run: async () => success(1) }).ok, false)
+  assert.equal(bad({ ...read, receipt: "path" }).ok, false)
   assert.equal(registry.register(read).ok, true)
   assert.equal(registry.register(read).ok, false, "重名应被拒绝")
 })
@@ -157,6 +158,26 @@ test("没有可发现工具时不提供发现工具", () => {
   must(registry.register(read))
   const dispatcher = must(registry.dispatcher(must(registry.access({ tools: { read: "resident" } }))))
   assert.deepEqual(dispatcher.describe([]).map(tool => tool.spec.name), ["read"])
+})
+
+test("回执只在工具提供时返回，抛错或未注册时为空", () => {
+  const registry = new ToolRegistry()
+  const noted = defineTool({
+    name: "noted", description: "有纸条", readOnly: true, input: z.object({}),
+    receipt: (_args, result) => result.ok ? "留下路径" : undefined,
+    run: async () => success(1)
+  })
+  const broken = defineTool({
+    name: "broken", description: "纸条出错", readOnly: true, input: z.object({}),
+    receipt: () => { throw new Error("no") },
+    run: async () => success(1)
+  })
+  must(registry.registerAll([noted, read, broken]))
+  const dispatcher = must(registry.dispatcher(must(registry.access({ tools: { noted: "resident", read: "resident", broken: "resident" } }))))
+  assert.equal(dispatcher.receipt("noted", {}, success(1)), "留下路径")
+  assert.equal(dispatcher.receipt("read", {}, success("x")), undefined)
+  assert.equal(dispatcher.receipt("broken", {}, success(1)), undefined)
+  assert.equal(dispatcher.receipt("missing", {}, success(1)), undefined)
 })
 
 test("核实结果交给工具的 checkOutcome；没有实现时结果未知", async () => {

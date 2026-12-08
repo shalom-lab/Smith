@@ -46,7 +46,8 @@ export async function buildRequest(env: RuntimeEnv, record: SessionRecord, tools
     return success(undefined)
   }
   const build = options.buildContext
-  if (!build || build === defaultBuildContext) return buildPagedContext(prompt, window, tools, binding, signal, prepend, materials)
+  const receipts = (name: string, args: unknown, result: Result<unknown>) => env.tools.receipt(name, args, result)
+  if (!build || build === defaultBuildContext) return buildPagedContext(prompt, window, tools, binding, signal, prepend, materials, receipts)
   if (window.historyOffset) {
     const loaded = await prepend(Infinity)
     if (!loaded.ok) return loaded

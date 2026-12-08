@@ -135,6 +135,14 @@ export function createDispatcher(registry: ToolRegistry, access: ToolAccess, loc
       return guarded(found.data.def, ctx, done(failure(call.name + " 超时未返回", TOOL_ERRORS.timeout)),
         toolCtx => execute(call, ctx, found.data, toolCtx), done)
     },
+    receipt(name, args, result) {
+      const def = locals.get(name)?.def ?? registry.get(name)?.def
+      if (typeof def?.receipt !== "function") return undefined
+      try {
+        const text = def.receipt(args, result)
+        return typeof text === "string" ? text : undefined
+      } catch { return undefined }
+    },
     async checkOutcome(call, ctx): Promise<Result<OperationOutcome>> {
       const found = resolve(call.name, null, () => {})
       if (!found.ok) return found
