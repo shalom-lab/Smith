@@ -1,8 +1,8 @@
 import { z } from "zod"
 import type { Result } from "./result.js"
 import type { Message } from "./model.js"
-import { askSchema, toolScopeSchema, type Answer, type OperationOutcome } from "./tools.js"
-import { toolCallSchema, type ApprovalRule } from "./tool-system.js"
+import { askSchema, toolCallSchema, toolScopeSchema, type Answer, type ApprovalRule, type OperationOutcome } from "./tools.js"
+import type { ContextUsageSnapshot } from "./session.js"
 
 /*
  * 执行模型：
@@ -18,22 +18,28 @@ const count = z.int().nonnegative()
 export const SUSPEND_REASONS = ["question", "approval", "budget", "error"] as const
 export type SuspendReason = typeof SUSPEND_REASONS[number]
 
-/** 用户发送消息或任务开始时选定的模型连接。消息与当前任务的模型不一致时，先留在队列里。 */
+/** 用户发送消息或任务开始时选定的模型连接。消息与当前任务的模型不一致时不能并入。 */
 export const modelRouteSchema = z.strictObject({ providerId: id, modelName: id, routeKey: z.string().optional() })
 export type ModelRoute = z.infer<typeof modelRouteSchema>
 
-/** 挂起的内容。每种原因只带解除它所需的数据。 */
+/** 挂起的内容。每种原因只带解除它所需的数据；等回答和等审批的调用仍在 pending 的第一项。 */
 export const suspensionSchema = z.discriminatedUnion("reason", [
   z.strictObject({ reason: z.literal("question"), callId: id, ask: askSchema }),
-  z.strictObject({ reason: z.literal("approval"), approvalId: id, call: toolCallSchema, preview: z.string(), token: z.string() }),
+  z.strictObject({ reason: z.literal("approval"), callId: id, preview: z.string(), token: z.string() }),
   z.strictObject({ reason: z.literal("budget") }),
   z.strictObject({ reason: z.literal("error"), code: z.int(), message: z.string() })
 ])
 export type Suspension = z.infer<typeof suspensionSchema>
 
-/** 有副作用的调用在执行前先记下来。崩溃或停止后，按 operationId 核实它是否已经生效。 */
-export const inFlightCallSchema = z.strictObject({ call: toolCallSchema, operationId: id })
-export type InFlightCall = z.infer<typeof inFlightCallSchema>
+/**
+ * 模型本步给出、还没写入结果的调用，按模型给出的顺序排列。
+ * started 表示有副作用的调用已经记账、开始执行；崩溃或停止后按 operationId 核实它是否已经生效。
+ */
+export const plannedCallSchema = z.strictObject({ call: toolCallSchema, operationId: id, started: z.literal(true).optional() })
+export type PlannedCall = z.infer<typeof plannedCallSchema>
+
+/** 事件来源，子 Agent 的事件据此归到父任务下。 */
+export const eventOriginSchema = z.strictObject({ agentId: id, traceId: id, subTraceId: z.string().optional() })
 
 /**
  * 任务检查点，保存在会话快照的 task 字段。task 为 null 表示空闲；
@@ -49,14 +55,10 @@ export const taskCheckpointSchema = z.strictObject({
   toolScope: toolScopeSchema.optional(),
   /** 任务开始时绑定的模型连接。 */
   route: modelRouteSchema.optional(),
-  /** 事件来源，子 Agent 的事件据此归到父任务下。 */
-  origin: z.strictObject({ agentId: id, traceId: id, subTraceId: z.string().optional() }).optional(),
+  origin: eventOriginSchema.optional(),
   /** 模型用 expand_tool 展开过的可发现工具。 */
   expanded: z.array(id),
-  /** 模型本步给出、还没开始执行的调用，按模型给出的顺序排列。 */
-  pending: z.array(toolCallSchema),
-  /** 已记账、正在执行的有副作用调用。只读调用不记账。 */
-  inFlight: z.array(inFlightCallSchema),
+  pending: z.array(plannedCallSchema),
   /** 用户在本任务中拒绝过的调用，相同调用直接拒绝。 */
   denied: z.array(z.string()),
   suspension: suspensionSchema.nullable(),
@@ -64,7 +66,9 @@ export const taskCheckpointSchema = z.strictObject({
   stopRequested: z.literal(true).optional()
 }).refine(task => task.steps <= task.stepLimit, "已完成步数超过预算")
   .refine(task => task.suspension?.reason !== "budget" || task.steps === task.stepLimit, "预算挂起时步数应等于预算")
-  .refine(task => task.suspension === null || task.inFlight.length === 0, "挂起的任务不能还有执行中的调用")
+  .refine(task => task.suspension === null || task.pending.every(item => !item.started), "挂起的任务不能还有执行中的调用")
+  .refine(task => !(task.suspension?.reason === "question" || task.suspension?.reason === "approval") ||
+    task.pending[0]?.call.id === task.suspension.callId, "等回答或审批的调用应排在待执行调用的第一项")
 export type TaskCheckpoint = z.infer<typeof taskCheckpointSchema>
 
 /** 结果未知的操作。记在会话上，不阻止新任务开始；新任务开始时自动核实。 */
@@ -93,6 +97,8 @@ export interface SessionSnapshot {
   readonly task: TaskCheckpoint | null
   readonly unverified: readonly UnverifiedOperation[]
   readonly approvalRules: readonly ApprovalRule[]
+  readonly contextUsage?: ContextUsageSnapshot
+  readonly updatedAt?: number
 }
 
 /** 宿主看到的任务状态。stalled 由"存储里是运行中、但会话锁没有持有者"推导，不写入存储。 */
@@ -109,8 +115,8 @@ export type TaskState =
 export type TaskCommand =
   | { readonly kind: "stop" }
   | { readonly kind: "answer"; readonly callId: string; readonly answers: readonly Answer[] }
-  | { readonly kind: "approve"; readonly approvalId: string; readonly remember?: boolean }
-  | { readonly kind: "deny"; readonly approvalId: string; readonly reason?: string }
+  | { readonly kind: "approve"; readonly callId: string; readonly remember?: boolean }
+  | { readonly kind: "deny"; readonly callId: string; readonly reason?: string }
   | { readonly kind: "continue"; readonly extraSteps?: number }
   | { readonly kind: "retry" }
   | { readonly kind: "resume" }
@@ -123,11 +129,12 @@ export type TaskOutcome =
   /** drafts 是停止时还没被取出的用户消息，退回给宿主作为草稿。 */
   | { readonly status: "stopped"; readonly drafts: readonly string[] }
 
-/** 命令在当前状态下不合法时返回的错误码。失败结果附带当前状态，宿主据此刷新界面。 */
+/** 命令在当前状态下不合法时返回的错误码。失败结果的 msg 写明当前状态，宿主据此刷新界面。 */
 export const INVALID_COMMAND = 409
 
 /** 宿主驱动一个会话的全部入口。每个会改变任务的方法都在任务停下来（完成、挂起或停止）时返回。 */
 export interface TaskControl {
+  readonly sessionId: string
   /** 当前任务状态。 */
   state(): Promise<Result<TaskState>>
   /**
@@ -136,6 +143,9 @@ export interface TaskControl {
    */
   send(text: string, route?: ModelRoute): Promise<Result<TaskOutcome>>
   command(command: TaskCommand): Promise<Result<TaskOutcome>>
-  /** 只读，核实一个操作是否已经生效。任何状态下都可以调用。 */
+  /** 核实一个结果未知的操作。任何状态下都可以调用，核实结果会写回历史。 */
   checkOperation(operationId: string): Promise<Result<OperationOutcome>>
+  /** 会话内"不再询问"的规则：列出，或撤销一条。 */
+  listApprovalRules(): Promise<Result<ApprovalRule[]>>
+  revokeApprovalRule(rule: Pick<ApprovalRule, "tool" | "mountId">): Promise<Result<void>>
 }

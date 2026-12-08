@@ -2,13 +2,9 @@ import { z } from "zod"
 import type { EventOrigin } from "./events.js"
 import type { Result } from "./result.js"
 import { workspaceMountInputSchema, workspaceMountSchema, type WorkspaceMount } from "./workspace.js"
-import { askSchema, toolScopeSchema, type ToolScope } from "./tools.js"
-import { contextUsageSchema, type ToolCall, type Message, type ProviderSelection } from "./model.js"
-
-export const pendingQuestionSchema = askSchema.extend({ callId: z.string() })
-
-/** 保存一次尚未回答的提问。恢复时用 callId 找到原来的工具调用，用问题 ID 对应每个回答。 */
-export type Pending = z.infer<typeof pendingQuestionSchema>
+import { toolScopeSchema, type ToolScope } from "./tools.js"
+import { contextUsageSchema, type Message, type ProviderSelection } from "./model.js"
+import type { StoredMessage, TaskState } from "./task.js"
 
 export const sessionMetaSchema = z.object({
   id: z.string().min(1), title: z.string(), createdAt: z.number(), updatedAt: z.number(),
@@ -70,8 +66,8 @@ export interface SessionManager {
   delete(id: string): Promise<Result<void>>
   readonly workspaces: SessionWorkspaces
   getModel(id: string): Promise<Result<ProviderSelection | null>>
-  setModel(id: string, providerId: string, modelName: string): Promise<Result<void>>
-  setModel(id: string, selection: null): Promise<Result<void>>
+  /** 传 null 清除会话自己的模型选择，改用宿主默认模型。 */
+  setModel(id: string, selection: ProviderSelection | null): Promise<Result<void>>
   applyPrompt(id: string, templateId: string): Promise<Result<void>>
   getHistory(id: string): Promise<Result<StoredMessage[]>>
   addMessage(id: string, message: Message): Promise<Result<void>>
@@ -79,23 +75,6 @@ export interface SessionManager {
   deleteMessage(id: string, messageId: string): Promise<Result<void>>
   clearMessages(id: string): Promise<Result<void>>
 }
-
-/** 目录管理比执行循环多用到删除和可选的活动时间索引。 */
-export interface ManagedSessionStore extends SessionStore {
-  remove(id: string): Promise<Result<void>>
-  activityIndex?(): Promise<Result<Map<string, number>>>
-  indexActivity?(id: string): Promise<Result<number | null>>
-}
-
-export const expectedModelSchema = z.object({ providerId: z.string(), modelName: z.string(), routeKey: z.string().optional() })
-
-/** 用户提交输入时选定的模型连接，用于判断排队文字能否交给当前任务。 */
-export type InputRoute = z.infer<typeof expectedModelSchema>
-
-export const inputQueueEntrySchema = z.object({ id: z.string(), text: z.string(), taskId: z.string().nullable(), expectedModel: expectedModelSchema.optional() })
-
-/** 队列中已收到的一条输入。id 用于确认消费，taskId 为 null 表示等待作为独立输入处理。 */
-export type InputQueueEntry = z.infer<typeof inputQueueEntrySchema>
 
 const textRole = z.enum(["user", "assistant"])
 
@@ -142,130 +121,19 @@ export type SessionNoteInput = z.infer<typeof noteInputSchema>
 /** 列表中一条笔记的摘要。包含 ID、顺序和标题，按 ID 可以另取正文。 */
 export type SessionNoteSummary = z.infer<typeof noteSummarySchema>
 
-/** 协调同一会话的写入者。需要独占修改时把操作交给 runExclusive，让它持有执行权直到操作完成。 */
-export interface SessionOwnership {
-  runExclusive<T>(sessionId: string, action: () => Promise<Result<T>>): Promise<Result<T>>
-  /** 如果已有写入者持有执行权，立即返回 undefined，调用方可以决定稍后再试。 */
-  tryRunExclusive?<T>(sessionId: string, action: () => Promise<Result<T>>): Promise<Result<T> | undefined>
-}
-
-/** 等用户确认的工具调用。保存预览及对应的状态凭据，恢复后才能核对用户批准的是哪次修改。 */
-export interface PendingApproval {
-  approvalId: string
-  call: ToolCall
-  preview: string
-  preconditionToken: string
-}
-
-/** 可保存、可恢复的会话快照。除了历史，还记录任务走到哪一步。待回答、待审批和已派发调用三个状态互斥。 */
-export type Session = SessionPending & {
-  prompt: string
-  history: Message[]
-  /** 近期快照省略的早期消息条数。读取更早的历史时用它定位分页。 */
-  historyOffset?: number
-  /** 与 history 按位置对应的消息 ID。旧快照可在需要时补齐。 */
-  messageIds?: string[]
-  updatedAt?: number
-  origin?: EventOrigin
-  contextUsage?: ContextUsageSnapshot
-  expectedModel?: InputRoute
-  toolScope?: ToolScope
-  consumedInputIds?: string[]
-  /** 标识本次任务。一次任务可以多次请求模型，也可能中途等待回答或审批。 */
-  taskId?: string
-  operationId?: string
-  pendingOperations?: { operationId: string; call: ToolCall; historyIndex: number;
-    executionId?: string; toolScope?: ToolScope; retryCallId?: string; retryOperationId?: string }[]
-  expanded: string[]
-  remaining: ToolCall[]
-  /** 当前任务已经计入的模型请求轮次，用于限制该任务的请求预算。会话界面的对话轮数另按历史统计。 */
-  rounds: number
-  active: boolean
-}
-
-/** 会话挂起时允许保存的组合。类型约束可防止同一时刻既等待回答又等待工具审批。 */
-export type SessionPending = { denied?: string[] } & (
-  | { pending: Pending; approval?: null; inFlight?: null }
-  | { pending: null; approval: PendingApproval; inFlight?: null }
-  | { pending: null; approval?: null; inFlight?: ToolCall | null }
-)
-
-/** 一页历史消息及对应 ID，historyOffset 表示这页之前还有多少条消息。 */
-export interface HistoryPage {
-  history: Session["history"]
-  messageIds: string[]
-  historyOffset: number
-}
-
-type Commit = () => Promise<Result<void>>
-
-/** 模型仍在运行时，宿主也能把用户输入放进队列。收尾时，队列把新到的输入和任务保存协调起来。 */
-export interface SessionInputQueue {
-  read(id: string): Promise<Result<InputQueueEntry[]>>
-  /** 在队列锁下操作尚未领取的条目。回调返回 null 表示移除。成功结果为 false 表示条目已离开队列。 */
-  updatePending(id: string, inputId: string, change: (entry: Readonly<InputQueueEntry>) =>
-    Promise<Result<Pick<InputQueueEntry, "text" | "taskId"> | null>>): Promise<Result<boolean>>
-  append(id: string, text: string, taskId: string | null, validate?: Commit): Promise<Result<void>>
-  appendRouted?(id: string, text: string, taskId: string | null, expectedModel: InputRoute, validate?: Commit): Promise<Result<void>>
-  appendBatch?(id: string, texts: readonly string[], expectedModel?: InputRoute, validate?: Commit): Promise<Result<void>>
-  defer?(id: string, receipts: readonly string[]): Promise<Result<void>>
-  /** 按输入 ID 确认已经消费的条目，使恢复时能区分已处理和待处理的输入。 */
-  acknowledge(id: string, ids: readonly string[]): Promise<Result<void>>
-  /** 持有队列锁时检查是否还有当前任务的输入。有则返回 false，否则执行提交并报告结果。 */
-  finish(id: string, taskId: string | undefined, commit: Commit, route?: InputRoute): Promise<Result<boolean>>
-  interrupt(id: string, taskId: string | undefined, commit: (inputs: InputQueueEntry[]) => Promise<Result<void>>): Promise<Result<void>>
-  removeSession(id: string, consumed: readonly string[], removeSnapshot: Commit): Promise<Result<void>>
-}
-
-/** 运行时通过 load 取回会话，通过 save 保存进度。宿主可以更换存储方式，也可提供分页读取。 */
-export interface SessionStore {
-  /** 宿主和运行时通过这个入口访问同一份会话输入队列。 */
-  readonly inputQueue?: SessionInputQueue
-  readonly ownership?: SessionOwnership
-  /** 读取完整快照。查询成功但会话不存在时，data 为 null。 */
-  load(id: string, origin?: EventOrigin): Promise<Result<Session | null>>
-  /** 保存完整快照。涉及修改较早的消息时，应使用完整读写。 */
-  save(id: string, session: Session): Promise<Result<void>>
-  loadRecent?(id: string, origin?: EventOrigin): Promise<Result<Session | null>>
-  /** 读取独立的近期快照供界面估算用量，读取过程不会发布运行时的会话加载事件。 */
-  inspectRecent?(id: string): Promise<Result<Session | null>>
-  /** 读取当前快照中以 beforeOffset 为终点的上一页，原快照的历史和位置保持不变。 */
-  readPreviousHistoryPage?(id: string, snapshot: Session, beforeOffset: number): Promise<Result<HistoryPage>>
-  /** 在快照前面补入指定页数的旧消息，传 Infinity 表示读完更早的历史。 */
-  prependHistory?(id: string, state: Session, pages?: number): Promise<Result<void>>
-  /** 保存进度和新追加的消息。要编辑更早的历史，请使用完整的 load 和 save。 */
-  saveRecent?(id: string, state: Session): Promise<Result<void>>
-  archivedCallIds?(state: Session): readonly string[]
-}
-
-/** 实现全部四个分页方法后，运行时可以只读写近期历史。缺少其中任何一个时会使用完整快照。 */
-export interface PagedSessionStore extends SessionStore {
-  loadRecent(id: string, origin?: EventOrigin): Promise<Result<Session | null>>
-  saveRecent(id: string, state: Session): Promise<Result<void>>
-  prependHistory(id: string, state: Session, pages?: number): Promise<Result<void>>
-  archivedCallIds(state: Session): readonly string[]
-}
-
-/** 带稳定 ID 的历史消息，宿主可以在分页或重新加载后按这个 ID 找到它。 */
-export type StoredMessage = Message & { id: string }
-
 /** 会话附带的数据，例如另存的计划。删除会话时会调用清理方法，失败后应允许重试。 */
 export interface SessionResource {
-  removeSession(sessionId: string, lastExecution?: string): Promise<Result<void>>
+  removeSession(sessionId: string): Promise<Result<void>>
 }
 
-/** 宿主读取的状态摘要，用来决定显示空闲、继续任务、回答问题还是审批工具。 */
-export type SessionStatus = {
+/** 宿主读取的会话摘要：任务状态、待核实操作、上下文用量和消息数。 */
+export interface SessionStatus {
+  state: TaskState
+  unverified: { operationId: string; toolName: string }[]
   contextUsage?: ContextUsageSnapshot
-  taskId?: string
-  messageCount?: number
-  unresolvedOperations?: { operationId: string; toolName: string }[]
-} & (
-  | { status: "idle" }
-  | { status: "unfinished" }
-  | { status: "waiting_user_reply"; pending: Pending }
-  | { status: "waiting_approval"; pending: Pick<PendingApproval, "approvalId" | "preview"> & { call: Pick<ToolCall, "id" | "name"> } }
-)
+  messageCount: number
+  queued: number
+}
 
 /** 一条完整的会话笔记，在摘要字段之外包含正文。 */
 export interface SessionNote extends SessionNoteSummary { body: string }

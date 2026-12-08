@@ -1,41 +1,10 @@
 import type { Delegation } from "./orchestration.js"
 import type { Result } from "./result.js"
 import type { EventSink } from "./events.js"
-import type { ContextUsageSnapshot, Pending, InputQueueEntry, InputRoute, PendingApproval, SessionStore } from "./session.js"
-import type { OperationOutcome, ToolScope, ScopedTools } from "./tools.js"
+import type { ContextUsageSnapshot } from "./session.js"
+import type { SessionStore } from "./persistence.js"
+import type { ToolDispatcher, ToolScope } from "./tools.js"
 import type { ProviderSelection, ContextBuilder, ContextSections, ContextUsage, ModelBinding } from "./model.js"
-
-/** 一次执行返回给宿主的状态。完成或截断时读取正文，等待回答或审批时读取 pending。 */
-export type Outcome =
-  | { status: "done"; text: string }
-  | { status: "truncated"; text: string }
-  | { status: "waiting_user_reply"; pending: Pending }
-  | { status: "waiting_approval"; pending: PendingApproval }
-
-/** 宿主操作当前会话的待处理输入，输入 ID 在编辑和立即发送时保持不变。 */
-export interface AgentInputQueue {
-  /** 保存普通输入，由运行时依序领取。成功表示已经入队。 */
-  add(text: string | readonly string[]): Promise<Result<void>>
-  list(): Promise<Result<InputQueueEntry[]>>
-  update(inputId: string, text: string): Promise<Result<void>>
-  delete(inputId: string): Promise<Result<void>>
-  /** 立即把已有输入交给指定的运行中任务。任务已切换时原输入继续排队。 */
-  steer(inputId: string, taskId: string): Promise<Result<void>>
-  /** 唤醒队列，或等待现有队列运行结束。 */
-  drain(): Promise<Result<void>>
-}
-
-/** 根据审批单 ID 提交一次决定，并继续原任务。 */
-export interface AgentApprovals {
-  approve(approvalId: string): Promise<Result<Outcome>>
-  deny(approvalId: string): Promise<Result<Outcome>>
-}
-
-/** 按工具操作 ID 核对结果，或显式重试。 */
-export interface AgentOperations {
-  check(operationId: string): Promise<Result<OperationOutcome>>
-  retry(operationId: string, options?: { requireNotCompleted?: boolean }): Promise<Result<Outcome>>
-}
 
 /** 读取最近一次请求的实际用量快照，或估算输入草稿的用量。 */
 export interface AgentContext {
@@ -45,29 +14,30 @@ export interface AgentContext {
 
 /** 一次打开会话时由宿主决定的身份、提示词和协作设置，与依赖注入无关。 */
 export interface RuntimeSessionOptions {
+  sessionId: string
+  systemPrompt: string
   agentId?: string
   traceId?: string
   subTraceId?: string
+  /** 宿主关闭这个控制器时触发，等同于停止正在运行的任务。 */
   abortSignal?: AbortSignal
+  /** 设为 false 时不提供 ask_user。 */
   allowAskUser?: boolean
   delegation?: Delegation
   buildContext?: ContextBuilder
   contextSections?: ContextSections
-  /** 第一次请求模型前取得当前授权范围，任务恢复时沿用已经保存的范围。 */
+  /** 新任务开始时取得当前授权范围，任务恢复时沿用已经保存的范围。 */
   captureToolScope?: (signal: AbortSignal) => Promise<Result<ToolScope>>
-  sessionId: string
   /** 设为 true 时只能打开已有会话。其他地方删除会话后，这个控制器不能把它重新建出来。 */
   requireExisting?: boolean
-  /** 用户授权本次操作时在界面看到的模型连接，用于执行时核对。 */
-  expectedModel?: InputRoute
-  systemPrompt: string
 }
 
-/** 创建运行时控制器所需的依赖和限制，包括会话仓库、已授权工具、模型来源和请求次数上限。 */
+/** 创建运行时所需的依赖和限制：会话仓库、本任务的工具入口、模型来源和步数预算。 */
 export type RuntimeOptions = RuntimeSessionOptions & ModelSource & {
   sessions: SessionStore
-  tools: ScopedTools
-  maxModelRequests: number
+  tools: ToolDispatcher
+  /** 每个任务默认允许的步数。预算用完后任务挂起，用户可以追加。 */
+  maxSteps: number
   events?: EventSink
 }
 

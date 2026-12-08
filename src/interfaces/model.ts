@@ -40,7 +40,7 @@ export interface ToolCall { id: string; name: string; args: unknown }
 export type Message =
   | { role: "user"; content: string; steer?: true }
   | { role: "system"; content: string }
-  | { role: "assistant"; content: string; stopReason?: "complete" | "length"; calls?: ToolCall[]; continuation?: { scope: string; data: JsonValue } }
+  | { role: "assistant"; content: string; stopReason?: "complete" | "length" | "stopped"; calls?: ToolCall[]; continuation?: { scope: string; data: JsonValue } }
   | { role: "tool"; callId: string; result: Result<unknown> }
 /** 模型服务实际报告的输入和输出 token 数。服务支持时随回复返回。 */
 export interface TokenUsage { readonly inputTokens: number; readonly outputTokens: number }

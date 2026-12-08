@@ -19,7 +19,10 @@ export interface IStorage {
   remove(key: string): Promise<Result<void>>
   /** 可选能力。列出以指定文字开头的键，区分大小写。 */
   keys?(prefix: string): Promise<Result<string[]>>
-  /** 一次提交一组关联修改，例如值和索引。要么全部成功，要么所有键都保持原状。 */
-  applyBatch?(changes: readonly StorageChange[]): Promise<Result<void>>
+  /**
+   * 一次提交一组关联修改，例如会话头记录和历史页。要么全部成功，要么所有键都保持原状。
+   * localStorage 无法提供事务，空间不足时可能只写入一部分，宿主应改用 IndexedDB 或 SQLite 保存会话。
+   */
+  applyBatch(changes: readonly StorageChange[]): Promise<Result<void>>
 }
 

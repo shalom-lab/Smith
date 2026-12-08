@@ -1,18 +1,14 @@
 import { z } from "zod"
 import type { Result } from "./result.js"
-import type { IStorage } from "./storage.js"
 import type { ContextUsageSnapshot } from "./session.js"
-import type { ApprovalRule } from "./tool-system.js"
+import type { ApprovalRule } from "./tools.js"
 import {
   modelRouteSchema, type SessionSnapshot, type StoredMessage, type TaskCheckpoint, type UnverifiedOperation
 } from "./task.js"
 
-/** 会话持久化要求底层存储能原子提交一组修改。阶段二并入 IStorage，applyBatch 改为必需。 */
-export type TransactionalStorage = IStorage & Required<Pick<IStorage, "applyBatch">>
-
 /**
- * 同一会话同一时刻只有一个执行者。先支持单窗口（内存实现），契约按键加锁，为多窗口（Web Locks）留余地。
- * 持锁的人才能改任务状态；空闲时也必须持锁才能开始任务。
+ * 同一把锁同一时刻只有一个持有者。先支持单窗口（内存实现），契约按键加锁，为多窗口（Web Locks）留余地。
+ * 会话执行、会话存储的短读写、项目和目录的编辑都使用这份契约，各自用不同的键。
  */
 export interface SessionLock {
   /** 等锁可用后执行。 */
@@ -27,11 +23,11 @@ const id = z.string().min(1)
 
 /**
  * 输入队列里的一条用户消息。队列只存用户说的话，按钮类操作不进队列。
- * taskId 是发送时正在运行的任务：非空表示插话，任务结束前没取走就退回为草稿；null 表示开始新任务。
+ * taskId 是发送时的当前任务：非空表示插话或对挂起的回应，任务结束前没取走就退回为草稿；null 表示开始新任务。
  */
 export const queuedMessageSchema = z.strictObject({
   id,
-  text: z.string().min(1),
+  text: z.string().refine(text => text.trim().length > 0, "消息不能为空"),
   taskId: id.nullable(),
   route: modelRouteSchema.optional(),
   createdAt: z.int().nonnegative()
@@ -46,12 +42,15 @@ export interface InputQueue {
 }
 
 /**
- * 一次状态变化。每个字段都是可选的；出现的字段一起原子提交，要么全部生效，要么都不生效。
- * 例如"取走插话"是 dequeue + append + task 一起提交。
+ * 一次状态变化。出现的字段一起原子提交，要么全部生效，要么都不生效。
+ * 例如"取走插话"是 dequeue、append 和 task 一起提交。
  */
 export interface SessionChange {
   /** 追加到历史末尾的消息。 */
   readonly append?: readonly StoredMessage[]
+  /** 改写已有的历史消息，例如核实后的工具结果。index 是消息在完整历史中的位置。 */
+  readonly rewrite?: readonly { readonly index: number; readonly message: StoredMessage }[]
+  readonly prompt?: string
   /** 替换任务部分。null 表示任务结束，会话回到空闲。 */
   readonly task?: TaskCheckpoint | null
   readonly unverified?: readonly UnverifiedOperation[]
@@ -62,11 +61,10 @@ export interface SessionChange {
   readonly contextUsage?: ContextUsageSnapshot | null
 }
 
-/** 读到的会话：快照、队列，以及最近一次上下文用量。 */
+/** 读到的会话：快照和输入队列。 */
 export interface SessionRecord {
   readonly snapshot: SessionSnapshot
   readonly queue: readonly QueuedMessage[]
-  readonly contextUsage: ContextUsageSnapshot | null
 }
 
 /** 历史的一页。offset 是本页第一条消息在完整历史里的位置。 */
@@ -81,10 +79,19 @@ export interface SessionStore {
   readonly inputQueue: InputQueue
   /** 读取会话的近期窗口。会话不存在时 data 为 null。 */
   read(sessionId: string): Promise<Result<SessionRecord | null>>
-  /** 提交一次状态变化。修改 task 的提交必须在会话锁内进行。 */
-  commit(sessionId: string, change: SessionChange): Promise<Result<void>>
-  /** 整体写入快照，用于创建会话和编辑历史。 */
+  /**
+   * 提交一次状态变化。传函数时，存储在短锁内读取最新记录、按它决定变化再提交，用于"检查后修改"。
+   * 会话不存在时返回 404。成功时返回提交后的记录。
+   */
+  commit(sessionId: string, change: SessionChange | ((current: SessionRecord) => Result<SessionChange>)): Promise<Result<SessionRecord>>
+  /** 整体写入快照，用于创建会话和编辑历史。conversation.offset 必须为 0，messages 是完整历史。 */
   replace(sessionId: string, snapshot: SessionSnapshot): Promise<Result<void>>
-  /** 读取 before 之前的最多 limit 条消息。 */
+  /** 读取完整历史中 before 之前的最多 limit 条消息。 */
   readHistory(sessionId: string, before: number, limit: number): Promise<Result<HistoryPage>>
+}
+
+/** 会话目录需要的额外能力：删除会话，以及可选的活动时间索引。 */
+export interface ManagedSessionStore extends SessionStore {
+  remove(sessionId: string): Promise<Result<void>>
+  activityIndex?(): Promise<Result<Map<string, number>>>
 }
