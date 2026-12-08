@@ -1,4 +1,4 @@
-import type { EventBus } from "../core/events.js"
+import type { EventBus } from "../kernel/events.js"
 import type { Delegation } from "./orchestration.js"
 import type { Result } from "./result.js"
 import type { EventSink } from "./events.js"
@@ -6,7 +6,7 @@ import type { Logger } from "./logging.js"
 import type { ContextUsageSnapshot, Pending, InputQueueEntry, InputRoute, PendingApproval, SessionStore } from "./session.js"
 import type { OperationOutcome, ToolScope, ScopedTools, ToolGrants } from "./tools.js"
 import type { ProviderSelection, ContextBuilder, ContextSections, ContextUsage, ModelBinding } from "./model.js"
-import type { ToolRegistry } from "../tools/registry.js"
+import type { ToolRegistry } from "../kernel/tools/registry.js"
 
 /** 一次执行返回给宿主的状态。完成或截断时读取正文，等待回答或审批时读取 pending。 */
 export type Outcome =

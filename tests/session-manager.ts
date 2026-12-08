@@ -1,11 +1,11 @@
-import { PromptManager } from "../src/config/prompts.js"
-import { failure, success, type Result } from "../src/core/result.js"
+import { PromptManager } from "../src/host/config/prompts.js"
+import { failure, success, type Result } from "../src/kernel/result.js"
 import { SessionManager, countConversationProgress } from "../src/session/manager.js"
-import { MemoryOwnership } from "../src/session/ownership.js"
+import { MemoryOwnership } from "../src/kernel/session/ownership.js"
 import { BrowserSessions, StoredSessions } from "../src/session/store.js"
-import { MemoryStorage, type JsonValue } from "../src/storage/storage.js"
+import { MemoryStorage, type JsonValue } from "../src/kernel/storage/storage.js"
 import { Smith } from "../src/smith.js"
-import { Catalog } from "../src/config/catalog.js"
+import { Catalog } from "../src/kernel/storage/catalog.js"
 import { z } from "zod"
 
 function assert(value: unknown, message: string): asserts value { if (!value) throw new Error(message) }

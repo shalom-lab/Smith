@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import test, { type TestContext } from "node:test"
-import { NodeWorkspaceFiles } from "../src/workspace/node.js"
+import { NodeWorkspaceFiles } from "../src/adapters/node/workspace.js"
 import { MAX_WORKSPACE_BYTES } from "../src/workspace/files.js"
 
 const signal = new AbortController().signal

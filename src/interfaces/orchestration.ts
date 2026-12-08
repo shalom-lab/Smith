@@ -1,5 +1,5 @@
 import { z } from "zod"
-import type { AgentRuntime } from "../runtime/agent.js"
+import type { AgentRuntime } from "../kernel/runtime/agent.js"
 import type { EventOrigin } from "./events.js"
 import type { Result } from "./result.js"
 import type { ModelBinding } from "./model.js"

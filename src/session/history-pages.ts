@@ -1,6 +1,6 @@
 import { z } from "zod"
-import { failure, success } from "../core/result.js"
-import { toJsonValue } from "../storage/storage.js"
+import { failure, success } from "../kernel/result.js"
+import { toJsonValue } from "../kernel/storage/storage.js"
 import { decodeSession, storedMessageSchema } from "./codec.js"
 import type { Result } from "../interfaces/result.js"
 import type { IStorage, JsonValue, StorageChange } from "../interfaces/storage.js"

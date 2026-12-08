@@ -1,8 +1,8 @@
 import { isMainThread, MessageChannel, type MessagePort, threadId, Worker, workerData } from "node:worker_threads"
 import { z } from "zod"
 import { bindWorkerAgent, WorkerAgentClient } from "../src/host/worker.js"
-import { failure, success } from "../src/core/result.js"
-import type { ModelBinding } from "../src/model/adapter.js"
+import { failure, success } from "../src/kernel/result.js"
+import type { ModelBinding } from "../src/kernel/model/adapter.js"
 import { Smith } from "../src/smith.js"
 
 if (isMainThread) {

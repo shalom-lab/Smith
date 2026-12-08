@@ -52,7 +52,7 @@ if (result.data.status === "done") console.log(result.data.text)
 | `events` | 共享事件总线。省略时 Smith 创建一个，CLI 和 Web UI 都可以通过 `smith.events` 订阅。 |
 | `logger`、`onLogFailure` | 可选的日志器和日志写入失败回调。提供 `logger` 后，Smith 会将它接到事件总线上。 |
 
-当前 CLI 用内存保存聊天历史，用 SQLite 保存提示词预设。开发自己的宿主时，可以分别选择这两类数据的存储方式。[宿主装配与存储注入示例](../ARCHITECTURE.md#宿主如何组装-smith) · [模型绑定接口](../src/model/adapter.ts)
+当前 CLI 用内存保存聊天历史，用 SQLite 保存提示词预设。开发自己的宿主时，可以分别选择这两类数据的存储方式。[宿主装配与存储注入示例](../ARCHITECTURE.md#宿主如何组装-smith) · [模型绑定接口](../src/kernel/model/adapter.ts)
 
 ## Agent 配置 · `smith.open(options)`
 
@@ -182,7 +182,7 @@ const editor = smith.open({ sessionId: "chat-001", systemPrompt: "你是项目�
 
 Tauri 的 capability 需要 `fs:allow-open`、`fs:allow-read`、`fs:allow-write`、`fs:allow-lstat`、`fs:allow-fstat`、`fs:allow-exists`、`fs:allow-rename`、`fs:allow-remove` 和 `core:resources:allow-close`。路径作用域包括授权根本身及其允许访问的文件。在启用 `requireLiteralLeadingDot` 的平台上，还需显式允许授权目录中的 `.smith-workspace.lock` 和 `.smith-workspace-*.tmp`，用于协调写入、暂存与清理。[Tauri 文件系统作用域](https://v2.tauri.app/plugin/file-system/)
 
-文件工具接受以 `/` 分隔的相对路径和不超过 1 MiB 的 UTF-8 文本。`read_file({ path, offset?, length?, revision? })` 返回文本片段、版本和 `nextOffset`。翻页时原样传回版本和偏移量，偏移量按 UTF-16 码元计数。`write_file({ path, text, expectedRevision? })` 会替换整份文本。编辑已有内容时，传刚读到的 `revision`；仅新建时传 `null`。省略时，审批绑定到预览那一刻的版本。如果指定的版本已过期，工具返回 `409` 供模型重新读取。[工具定义](../src/tools/workspace.ts)
+文件工具接受以 `/` 分隔的相对路径和不超过 1 MiB 的 UTF-8 文本。`read_file({ path, offset?, length?, revision? })` 返回文本片段、版本和 `nextOffset`。翻页时原样传回版本和偏移量，偏移量按 UTF-16 码元计数。`write_file({ path, text, expectedRevision? })` 会替换整份文本。编辑已有内容时，传刚读到的 `revision`；仅新建时传 `null`。省略时，审批绑定到预览那一刻的版本。如果指定的版本已过期，工具返回 `409` 供模型重新读取。[工具定义](../src/workspace/tools.ts)
 
 只改一处文字时，先用 `read_file` 获取原文和版本，再调用 `edit_file({ path, expectedRevision, oldText, newText })`。例如将一条任务标为完成，可以传 `oldText: "- [ ] 核对引用"` 和 `newText: "- [x] 核对引用"`。原文须逐字匹配一次，包括空格和换行。找不到原文或存在多处匹配时返回 `422`，可以补上相邻文字缩小范围。传空字符串作为 `newText` 会删除匹配的片段。版本过期返回 `409`，成功写入返回新的 `revision`。项目中的文件还可传 `mountId`。
 
@@ -250,7 +250,7 @@ export async function openWritingProject(currentModel: () => ModelBinding) {
 
 目录权限按挂载入口生效。若要让一组本地资料在整个项目中只读，宿主应选用与可写目录互不包含的目录树。同一文件经另一个入口访问时，会采用那个入口的权限。
 
-跨刷新使用时，宿主将项目、会话元数据及执行状态保存到持久化驱动，并让各标签页共用同一锁命名空间。重开项目对话时按保存的 `projectId` 组装注册表和文件驱动。若要恢复原审批，向 `registerProjectFileTools` 的第五个参数传入稳定的 `{ approvalScope }`，用它标识实际数据库和项目。内核还会核对具体根目录、底层工作区、路径、版本和写入内容。[项目元数据与授权](../src/workspace/projects.ts) · [文件工具及审批验证](../tests/project-file-tools.test.ts)
+跨刷新使用时，宿主将项目、会话元数据及执行状态保存到持久化驱动，并让各标签页共用同一锁命名空间。重开项目对话时按保存的 `projectId` 组装注册表和文件驱动。若要恢复原审批，向 `registerProjectFileTools` 的第五个参数传入稳定的 `{ approvalScope }`，用它标识实际数据库和项目。内核还会核对具体根目录、底层工作区、路径、版本和写入内容。[项目元数据与授权](../src/project/manager.ts) · [文件工具及审批验证](../tests/project-file-tools.test.ts)
 
 ## 收到结果后怎样继续
 
@@ -263,9 +263,9 @@ export async function openWritingProject(currentModel: () => ModelBinding) {
 | `waiting_user_reply` | 展示 `pending.questions`，收集答案后调用 `agent.resume(pending.callId, answers)`。 |
 | `waiting_approval` | 展示 `pending.preview`，按用户选择调用 `agent.approvals.approve(pending.approvalId)` 或 `agent.approvals.deny(pending.approvalId)`。 |
 
-表中的 `pending` 是相应分支的 `result.data.pending`。恢复执行后，继续按同样的状态处理下一次结果。[运行时接口](../src/runtime/agent.ts)
+表中的 `pending` 是相应分支的 `result.data.pending`。恢复执行后，继续按同样的状态处理下一次结果。[运行时接口](../src/kernel/runtime/agent.ts)
 
-刷新页面或重新打开应用时，先用 `chats.getHistory(id)` 还原消息，再用 `getSessionStatus(smith.sessions, id)` 读取当前检查点。这两次读取各自返回读取时的状态。若状态为 `waiting_user_reply` 或 `waiting_approval`，用返回的 ID 接着处理。`unfinished` 表示上次保存时执行尚未结束，另一个标签页可能仍在处理。`idle` 表示当前没有活跃任务，会话不存在时返回 `success(null)`。[状态接口](../src/session/status.ts)
+刷新页面或重新打开应用时，先用 `chats.getHistory(id)` 还原消息，再用 `getSessionStatus(smith.sessions, id)` 读取当前检查点。这两次读取各自返回读取时的状态。若状态为 `waiting_user_reply` 或 `waiting_approval`，用返回的 ID 接着处理。`unfinished` 表示上次保存时执行尚未结束，另一个标签页可能仍在处理。`idle` 表示当前没有活跃任务，会话不存在时返回 `success(null)`。[状态接口](../src/kernel/session/status.ts)
 
 进程重启后，若状态为 `unfinished` 且含有 `taskId`，宿主可在运行队列前调用 `agent.resumeTask(taskId)`。它在共享会话锁内接续原计划、轮数和工具范围。过期任务返回 409。同一任务若已转为等待回答或审批，入口返回原待办。若派发的工具缺少已完成回执，恢复会保留检查点；宿主可稍后再次恢复，或显式停止并核实该操作。
 
@@ -284,13 +284,13 @@ async function loadModels(baseUrl: string, getApiKey: () => string, signal: Abor
 }
 ```
 
-宿主用返回的 `id` 做选择值，用 `displayName ?? id` 展示，把用户选中的 ID 写入 `ProviderInput.models`。如果某个私有部署的别名未列出，宿主也可以接收手动填写的 ID。模型是否支持工具调用、上下文预算等能力由宿主在 `ModelBinding` 里声明。[模型接口](../src/model/adapter.ts) · [提供方管理](../src/config/providers.ts)
+宿主用返回的 `id` 做选择值，用 `displayName ?? id` 展示，把用户选中的 ID 写入 `ProviderInput.models`。如果某个私有部署的别名未列出，宿主也可以接收手动填写的 ID。模型是否支持工具调用、上下文预算等能力由宿主在 `ModelBinding` 里声明。[模型接口](../src/kernel/model/adapter.ts) · [提供方管理](../src/host/config/providers.ts)
 
 同一连接可同时配置纯文本模型和支持工具的模型。将需要关闭工具的模型 ID 放入 `ProviderInput.textOnlyModels`，宿主绑定时取 `supportsTools: !info.textOnlyModels.includes(modelName)`。旧连接读出的 `textOnlyModels` 默认为空数组。
 
 `createOpenAIAdapter(options)` 为 OpenAI 官方端点选择 Responses 协议，其他兼容端点默认使用 Chat Completions。宿主可传第二个参数显式选择 `"responses"` 或 `"chat-completions"`，适用于自定义代理。Smith CLI 的 `SMITH_API_PROTOCOL` 环境变量也支持这两个值。
 
-模型目录可读后，用户还可以单独测试所选模型能否回答文本。宿主在用户确认测试时调用下面的函数。这会发出一次可能计费的生成请求，输入为固定的简短文本，不带会话历史或工具。[测试实现](../src/model/test-model.ts)
+模型目录可读后，用户还可以单独测试所选模型能否回答文本。宿主在用户确认测试时调用下面的函数。这会发出一次可能计费的生成请求，输入为固定的简短文本，不带会话历史或工具。[测试实现](../src/kernel/model/test-model.ts)
 
 ```ts
 import { testModel, type ModelBinding } from "smith-agent-harness"
@@ -331,4 +331,4 @@ if (!changed.ok) throw new Error(changed.msg)
 
 ## 创建子 Agent
 
-子 Agent 也通过 `smith.open(...)` 创建。编排器会沿用宿主的会话仓库和事件总线，分配新的 `sessionId` 和 `subTraceId`，并传入该角色的提示词、工具授权与模型请求上限。[子 Agent 的实际创建代码](../src/orchestration/orchestrator.ts)
+子 Agent 也通过 `smith.open(...)` 创建。编排器会沿用宿主的会话仓库和事件总线，分配新的 `sessionId` 和 `subTraceId`，并传入该角色的提示词、工具授权与模型请求上限。[子 Agent 的实际创建代码](../src/host/orchestration/orchestrator.ts)

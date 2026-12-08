@@ -5,8 +5,8 @@ import { createInterface } from "node:readline"
 import { once } from "node:events"
 import { fileURLToPath } from "node:url"
 import test from "node:test"
-import { failure, success } from "../src/core/result.js"
-import { createMcpSessionTools } from "../src/tools/mcp-host.js"
+import { failure, success } from "../src/kernel/result.js"
+import { createMcpSessionTools } from "../src/adapters/mcp/server.js"
 
 test("host selects session capabilities and owns each request signal", async () => {
   let opens = 0

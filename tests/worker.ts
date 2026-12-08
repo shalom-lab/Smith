@@ -1,8 +1,8 @@
 import { isMainThread, MessageChannel, type MessagePort, Worker, workerData } from "node:worker_threads"
 import { bindWorkerAgent, WorkerAgentClient } from "../src/host/worker.js"
-import { failure, success } from "../src/core/result.js"
-import type { AgentEvent, AgentStandardEvent } from "../src/core/events.js"
-import type { ModelBinding } from "../src/model/adapter.js"
+import { failure, success } from "../src/kernel/result.js"
+import type { AgentEvent, AgentStandardEvent } from "../src/kernel/events.js"
+import type { ModelBinding } from "../src/kernel/model/adapter.js"
 import { Smith } from "../src/smith.js"
 
 function check(condition: unknown, why: string): asserts condition { if (!condition) throw new Error(why) }

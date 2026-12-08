@@ -1,4 +1,4 @@
-import { failure, success } from "../core/result.js"
+import { failure, success } from "../kernel/result.js"
 import type { Result } from "../interfaces/result.js"
 import type { WorkspaceManager as Manager, WorkspaceRecord, WorkspaceStore } from "../interfaces/workspace.js"
 

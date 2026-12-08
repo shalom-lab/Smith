@@ -1,10 +1,10 @@
-import { OpenAICompatibleAdapter } from "../src/model/openai-compatible.js"
+import { OpenAICompatibleAdapter } from "../src/adapters/openai/compatible.js"
 import assert from "node:assert/strict"
 import test from "node:test"
 import { createServer } from "node:http"
 import { once } from "node:events"
-import { success } from "../src/core/result.js"
-import type { ModelRequest } from "../src/model/adapter.js"
+import { success } from "../src/kernel/result.js"
+import type { ModelRequest } from "../src/kernel/model/adapter.js"
 
 function check(value: unknown, reason: string): asserts value {
   if (!value) throw new Error(reason)

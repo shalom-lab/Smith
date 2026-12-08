@@ -1,9 +1,9 @@
-import { failure, success } from "../core/result.js"
+import { failure, success } from "../kernel/result.js"
 import { workspaceMountInputSchema } from "../interfaces/workspace.js"
 import { mountPatchSchema } from "../interfaces/project.js"
 
 import type { EventSink } from "../interfaces/events.js"
-import { emitSafely } from "../core/events.js"
+import { emitSafely } from "../kernel/events.js"
 import type { Project, ProjectManager } from "../interfaces/project.js"
 import type { Result } from "../interfaces/result.js"
 import type { SessionDirectoryStore, SessionMeta, SessionOwnership, SessionWorkspace, SessionWorkspaces } from "../interfaces/session.js"

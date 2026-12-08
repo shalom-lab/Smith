@@ -1,7 +1,7 @@
 import { z } from "zod"
-import { success, type Result } from "../src/core/result.js"
-import { registerMcpTools, type McpToolClient } from "../src/tools/mcp.js"
-import { ToolRegistry, type Grant, type OperationContext } from "../src/tools/registry.js"
+import { success, type Result } from "../src/kernel/result.js"
+import { registerMcpTools, type McpToolClient } from "../src/adapters/mcp/client.js"
+import { ToolRegistry, type Grant, type OperationContext } from "../src/kernel/tools/registry.js"
 
 function check(value: unknown, message: string): asserts value { if (!value) throw new Error(message) }
 const registry = new ToolRegistry()

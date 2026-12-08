@@ -1,6 +1,6 @@
 import { z } from "zod"
-import { Catalog } from "../config/catalog.js"
-import { failure, success } from "../core/result.js"
+import { Catalog } from "../kernel/storage/catalog.js"
+import { failure, success } from "../kernel/result.js"
 import type { SessionOwnership } from "../interfaces/session.js"
 import type { IStorage, JsonValue } from "../interfaces/storage.js"
 import type { WorkspaceRecord, WorkspaceStore } from "../interfaces/workspace.js"

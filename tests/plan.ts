@@ -1,11 +1,11 @@
-import { MemoryOwnership } from "../src/session/ownership.js"
-import { MemoryStorage } from "../src/storage/storage.js"
-import { PlanStore, registerPlanTool } from "../src/tools/plan.js"
+import { MemoryOwnership } from "../src/kernel/session/ownership.js"
+import { MemoryStorage } from "../src/kernel/storage/storage.js"
+import { PlanStore, registerPlanTool } from "../src/session/tools/plan.js"
 import { SessionManager } from "../src/session/manager.js"
 import { MemorySessions } from "../src/session/store.js"
-import { ToolRegistry } from "../src/tools/registry.js"
-import { failure } from "../src/core/result.js"
-import type { IStorage } from "../src/storage/storage.js"
+import { ToolRegistry } from "../src/kernel/tools/registry.js"
+import { failure } from "../src/kernel/result.js"
+import type { IStorage } from "../src/kernel/storage/storage.js"
 
 function check(value: unknown, message: string): asserts value { if (!value) throw new Error(message) }
 const storage = new MemoryStorage()

@@ -26,7 +26,7 @@
 3. `executeApproved(args, expectedToken, signal, reportProgress, context)` 在提交时原子核对预览对应的状态。状态过期应返回 409。若宿主声明跨重启可用的审批绑定，目标或审批语义变化时必须更改其修订标识。
 4. 中断后，用 `registerOutcomeCheck` 注册的核实逻辑区分 `completed`、`not_completed` 和 `unknown`。结果未知时应交由宿主判断，自动重发可能让副作用执行两次。
 
-[工具注册与契约](https://github.com/shalom-lab/Smith/blob/83b3636/src/tools/registry.ts) · [审批测试](https://github.com/shalom-lab/Smith/blob/83b3636/tests/approval.ts)
+[工具注册与契约](https://github.com/shalom-lab/Smith/blob/83b3636/src/kernel/tools/registry.ts) · [审批测试](https://github.com/shalom-lab/Smith/blob/83b3636/tests/approval.ts)
 
 ## 随内核提供的工具
 
@@ -39,7 +39,7 @@
 | 文件 | 单工作区工具绑定一个文件接口；项目工具还要核对任务可访问的目录与权限 |
 | MCP | 宿主装配 MCP 连接，将远端工具目录接入注册表，再经同一套授权与作用域调用 |
 
-[计划工具](https://github.com/shalom-lab/Smith/blob/83b3636/src/tools/plan.ts) · [历史](https://github.com/shalom-lab/Smith/blob/83b3636/src/tools/history.ts) · [笔记](https://github.com/shalom-lab/Smith/blob/83b3636/src/tools/notes.ts) · [MCP 接入](https://github.com/shalom-lab/Smith/blob/83b3636/src/tools/mcp-host.ts)
+[计划工具](https://github.com/shalom-lab/Smith/blob/83b3636/src/session/tools/plan.ts) · [历史](https://github.com/shalom-lab/Smith/blob/83b3636/src/session/tools/history.ts) · [笔记](https://github.com/shalom-lab/Smith/blob/83b3636/src/session/tools/notes.ts) · [MCP 接入](https://github.com/shalom-lab/Smith/blob/83b3636/src/adapters/mcp/server.ts)
 
 ### 计划怎样更新
 
@@ -75,4 +75,4 @@
 | 让 Smith 调用外部工具 | `registerMcpTools(registry, namespace, client, signal)` 从客户端读取工具目录，成功后返回注册名列表 | 宿主指定工具类别、能力和会话授权；远端服务提供参数描述 |
 | 让外部客户端调用 Smith | `createMcpSessionTools({ open, capabilities })` 将已绑定的会话暴露为 `smith_run`、`smith_resume` 中获准的部分 | 宿主的 `open(signal)` 选择会话和授权。客户端不能借请求参数改成另一段会话 |
 
-例如，只开放 `resume` 的宿主可以接收外部的提问答案。若执行随后进入等待审批，客户端收到等待结果，批准写入仍由绑定该会话的宿主处理。[导入外部工具](https://github.com/shalom-lab/Smith/blob/83b3636/src/tools/mcp.ts) · [导出会话能力测试](https://github.com/shalom-lab/Smith/blob/83b3636/tests/mcp-host.ts)
+例如，只开放 `resume` 的宿主可以接收外部的提问答案。若执行随后进入等待审批，客户端收到等待结果，批准写入仍由绑定该会话的宿主处理。[导入外部工具](https://github.com/shalom-lab/Smith/blob/83b3636/src/adapters/mcp/client.ts) · [导出会话能力测试](https://github.com/shalom-lab/Smith/blob/83b3636/tests/mcp-host.ts)

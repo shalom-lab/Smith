@@ -1,12 +1,12 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { success } from "../src/core/result.js"
-import type { ModelBinding } from "../src/model/adapter.js"
-import { Orchestrator } from "../src/orchestration/orchestrator.js"
+import { success } from "../src/kernel/result.js"
+import type { ModelBinding } from "../src/kernel/model/adapter.js"
+import { Orchestrator } from "../src/host/orchestration/orchestrator.js"
 import { Smith } from "../src/smith.js"
-import { createToolGrants } from "../src/tools/category-grants.js"
-import { ToolRegistry, type Grant } from "../src/tools/registry.js"
-import { registerFileTools } from "../src/tools/workspace.js"
+import { createToolGrants } from "../src/kernel/tools/grants.js"
+import { ToolRegistry, type Grant } from "../src/kernel/tools/registry.js"
+import { registerFileTools } from "../src/workspace/tools.js"
 import type { WorkspaceFiles } from "../src/workspace/files.js"
 
 const files: WorkspaceFiles = {

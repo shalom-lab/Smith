@@ -4,7 +4,7 @@ import { access, link, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, r
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import test, { type TestContext } from "node:test"
-import { TauriWorkspaceFiles, type TauriWorkspaceFS } from "../src/workspace/tauri.js"
+import { TauriWorkspaceFiles, type TauriWorkspaceFS } from "../src/adapters/tauri/workspace.js"
 
 const signal = new AbortController().signal
 type Hooks = {

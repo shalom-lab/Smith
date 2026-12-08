@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { failure, type Result } from "../src/core/result.js"
+import { failure, type Result } from "../src/kernel/result.js"
 import { StoredSessions, type Session } from "../src/session/store.js"
-import { MemoryStorage, toJsonValue, type JsonValue } from "../src/storage/storage.js"
+import { MemoryStorage, toJsonValue, type JsonValue } from "../src/kernel/storage/storage.js"
 
 function value<T>(result: Result<T>): T {
   assert.ok(result.ok, result.msg)

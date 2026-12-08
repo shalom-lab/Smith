@@ -5,7 +5,7 @@ import { performance } from "node:perf_hooks"
 import { z } from "zod"
 import { AgentRuntime, MemoryOwnership, MemoryStorage, StoredSessions, ToolRegistry, success } from "../dist/src/index.js"
 
-const file = "src/tools/registry.ts"
+const file = "src/kernel/tools/registry.ts"
 const lines = (await readFile(new URL("../" + file, import.meta.url), "utf8")).split(/\r?\n/)
 const sectionCount = Math.ceil(lines.length / 16)
 const toolName = "read_source_excerpt"

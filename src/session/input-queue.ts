@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { describe, failure, success } from "../core/result.js"
+import { describe, failure, success } from "../kernel/result.js"
 import type { Result } from "../interfaces/result.js"
 import type { IStorage } from "../interfaces/storage.js"
 import {

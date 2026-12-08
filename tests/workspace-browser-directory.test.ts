@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import type { Result } from "../src/core/result.js"
-import { MemoryOwnership } from "../src/session/ownership.js"
-import { BrowserDirectoryWorkspaceFiles } from "../src/workspace/browser-directory.js"
+import type { Result } from "../src/kernel/result.js"
+import { MemoryOwnership } from "../src/kernel/session/ownership.js"
+import { BrowserDirectoryWorkspaceFiles } from "../src/adapters/browser/directory.js"
 import { MAX_WORKSPACE_BYTES } from "../src/workspace/files.js"
 
 const signal = new AbortController().signal

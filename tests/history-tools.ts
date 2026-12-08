@@ -1,14 +1,14 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { success, type Result } from "../src/core/result.js"
+import { success, type Result } from "../src/kernel/result.js"
 import { SessionHistoryReader } from "../src/session/history-reader.js"
 import { SessionManager } from "../src/session/manager.js"
-import { MemoryOwnership } from "../src/session/ownership.js"
+import { MemoryOwnership } from "../src/kernel/session/ownership.js"
 import { MemorySessions, StoredSessions, type Session } from "../src/session/store.js"
 import { Smith } from "../src/smith.js"
-import { MemoryStorage, toJsonValue } from "../src/storage/storage.js"
-import { registerHistoryTools } from "../src/tools/history.js"
-import { ToolRegistry } from "../src/tools/registry.js"
+import { MemoryStorage, toJsonValue } from "../src/kernel/storage/storage.js"
+import { registerHistoryTools } from "../src/session/tools/history.js"
+import { ToolRegistry } from "../src/kernel/tools/registry.js"
 
 function value<T>(result: Result<T>): T {
   assert.ok(result.ok, result.msg)

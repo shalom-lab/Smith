@@ -10,7 +10,7 @@
 
 `Delegation.roles` 列出可用角色。`spawn?(request, origin, signal, caller?, scope?)` 接收任务、角色、父链路、取消信号以及可选调用方权限和任务范围，返回 `Promise<Result<AgentReport>>`。报告包含 `agentId`、`sessionId`、`subTraceId` 与文本。需要让另一个角色回答结构化问题时，使用 `answer?` 返回 `Answer[]`。
 
-`Orchestrator` 根据 `AgentRole` 选择提示、工具授权、可继续委派的角色和模型请求上限。`OrchestratorOptions` 控制并发数、队列和最大深度。池满时顶层请求可以排队，嵌套委派会被拒绝，避免父任务占住所有槽位后等待子任务。等待人类输入时由宿主配置的 `handleWaiting` 决定怎样继续。[协议](https://github.com/shalom-lab/Smith/blob/83b3636/src/orchestration/protocol.ts) · [编排器](https://github.com/shalom-lab/Smith/blob/83b3636/src/orchestration/orchestrator.ts) · [编排测试](https://github.com/shalom-lab/Smith/blob/83b3636/tests/orchestration.ts)
+`Orchestrator` 根据 `AgentRole` 选择提示、工具授权、可继续委派的角色和模型请求上限。`OrchestratorOptions` 控制并发数、队列和最大深度。池满时顶层请求可以排队，嵌套委派会被拒绝，避免父任务占住所有槽位后等待子任务。等待人类输入时由宿主配置的 `handleWaiting` 决定怎样继续。[协议](https://github.com/shalom-lab/Smith/blob/83b3636/src/host/orchestration/protocol.ts) · [编排器](https://github.com/shalom-lab/Smith/blob/83b3636/src/host/orchestration/orchestrator.ts) · [编排测试](https://github.com/shalom-lab/Smith/blob/83b3636/tests/orchestration.ts)
 
 ## Worker 边界
 

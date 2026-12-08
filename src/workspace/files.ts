@@ -1,5 +1,5 @@
-import { failure, success } from "../core/result.js"
-import { emitSafely } from "../core/events.js"
+import { failure, success } from "../kernel/result.js"
+import { emitSafely } from "../kernel/events.js"
 import type { Result } from "../interfaces/result.js"
 import type { EventSink } from "../interfaces/events.js"
 import type { WorkspaceDirectoryListing, WorkspaceFiles } from "../interfaces/workspace.js"

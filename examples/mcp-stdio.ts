@@ -1,9 +1,9 @@
 import process from "node:process"
 import { createInterface } from "node:readline"
 import { z } from "zod"
-import { success } from "../src/core/result.js"
+import { success } from "../src/kernel/result.js"
 import { Smith } from "../src/smith.js"
-import { createMcpSessionTools } from "../src/tools/mcp-host.js"
+import { createMcpSessionTools } from "../src/adapters/mcp/server.js"
 
 // Local MCP stdio example. Only the tools capability is negotiated.
 const supportedVersion = "2025-11-25"
