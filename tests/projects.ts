@@ -65,7 +65,7 @@ test("previously saved project bindings reopen in order and the next edit persis
 })
 
 test("project changes serialize with authorized IO per project; archive preserves records and file data", async () => {
-  const storage = new MemoryStorage(), events = new EventBus(), projects = new ProjectManager(storage, undefined, events)
+  const storage = new MemoryStorage(), events = new EventBus(), projects = new ProjectManager(storage, { events })
   let changes = 0
   events.subscribe(event => { if (event.type === "projects_changed") changes++ })
   const create = (name: string) => projects.create(name, { workspaceId: name, label: name })

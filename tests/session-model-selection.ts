@@ -15,7 +15,7 @@ function fixture(metadata = new MemoryStorage()) {
   const events = new EventBus()
   function open() {
     const sessions = new StoredSessions(records, undefined, owner)
-    const chats = new SessionManager(metadata, sessions, prompts, [], events)
+    const chats = new SessionManager(metadata, sessions, { prompts, events })
     return { sessions, chats }
   }
   return { ...open(), open, metadata, prompts, owner, events }

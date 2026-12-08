@@ -15,9 +15,9 @@ function value<T>(result: Result<T>): T {
 
 test("project inheritance is live, direct links are per-session, and removing a chat preserves shared files", async () => {
   const store = new MemoryStorage(), sessions = new MemorySessions()
-  const projects = new ProjectManager(store, sessions.lock)
+  const projects = new ProjectManager(store, { lock: sessions.lock })
   const catalog = new WorkspaceManager(new StoredWorkspaces(store))
-  const chats = new SessionManager(store, sessions, undefined, [], undefined, projects)
+  const chats = new SessionManager(store, sessions, { projects })
   const extra = { workspaceId: "notes", label: "笔记", mode: "read-write" as const }
   value(await catalog.add({ id: "notes", name: "笔记", binding: { path: "notes" } }))
   const files = new StorageWorkspaceFiles(store, "notes")
@@ -55,7 +55,7 @@ test("project inheritance is live, direct links are per-session, and removing a 
   value(await chats.delete(a.id))
   assert.equal((await chats.workspaces.list(a.id)).code, 404)
   assert.ok(value(await catalog.get("notes")))
-  const reopened = new SessionManager(store, sessions, undefined, [], undefined, projects)
+  const reopened = new SessionManager(store, sessions, { projects })
   const linked = value(await reopened.workspaces.list(c.id)).find(m => m.workspaceId === "notes")!
   const content = value(await reopened.workspaces.withMount(value(await reopened.workspaces.snapshot(c.id)), linked.id, "read",
     mount => new StorageWorkspaceFiles(store, mount.workspaceId).readText("记录.md", signal)))
@@ -64,11 +64,11 @@ test("project inheritance is live, direct links are per-session, and removing a 
 
 test("existing chats join, switch and leave projects without losing their history or direct links", async () => {
   const store = new MemoryStorage(), sessions = new MemorySessions()
-  const projects = new ProjectManager(store, sessions.lock)
+  const projects = new ProjectManager(store, { lock: sessions.lock })
   const changes: string[] = []
-  const chats = new SessionManager(store, sessions, undefined, [], { emit(event) {
+  const chats = new SessionManager(store, sessions, { projects, events: { emit(event) {
     if (event.type === "session_project_changed") changes.push(event.sessionId)
-  } }, projects)
+  } } })
   const a = value(await projects.create("甲", { workspaceId: "a", label: "甲目录" }))
   const b = value(await projects.create("乙", { workspaceId: "b", label: "乙目录" }))
   const link = { workspaceId: "notes", label: "笔记", mode: "read-write" as const }
@@ -88,7 +88,7 @@ test("existing chats join, switch and leave projects without losing their histor
   value(await chats.setProject(chat.id, a.id))
   assert.deepEqual(value(await chats.workspaces.snapshot(chat.id)), aScope)
   value(await chats.setProject(chat.id, b.id))
-  const reopened = new SessionManager(store, sessions, undefined, [], undefined, projects)
+  const reopened = new SessionManager(store, sessions, { projects })
   assert.equal(value(await reopened.get(chat.id))?.projectId, b.id)
   assert.deepEqual(value(await reopened.workspaces.list(chat.id)).map(m => m.workspaceId), ["b", "notes"])
   value(await chats.setProject(chat.id, a.id))
@@ -104,8 +104,8 @@ test("existing chats join, switch and leave projects without losing their histor
 
 test("a pending write cannot follow a chat to a project at the same version or revive on return", async () => {
   const store = new MemoryStorage(), sessions = new MemorySessions()
-  const projects = new ProjectManager(store, sessions.lock)
-  const chats = new SessionManager(store, sessions, undefined, [], undefined, projects)
+  const projects = new ProjectManager(store, { lock: sessions.lock })
+  const chats = new SessionManager(store, sessions, { projects })
   const a = value(await projects.create("A", { workspaceId: "a", label: "A" }))
   const b = value(await projects.create("B", { workspaceId: "b", label: "B" }))
   const chat = value(await chats.create({ projectId: a.id }))
@@ -184,7 +184,7 @@ test("a task snapshots roots before generation and cannot regain write permissio
   const store = new MemoryStorage(), sessions = new MemorySessions(), projects = new ProjectManager(store)
   const p = value(await projects.create("项目", { workspaceId: "main", label: "主目录" }))
   const writable = value(await projects.attach(p.id, { workspaceId: "extra", label: "附加目录", mode: "read-write" })).workspaces[1]
-  const chats = new SessionManager(store, sessions, undefined, [], undefined, projects)
+  const chats = new SessionManager(store, sessions, { projects })
   const chat = value(await chats.create({ projectId: p.id }))
   const main = new StorageWorkspaceFiles(store, "main"), extra = new StorageWorkspaceFiles(store, "extra")
   const files = (id: string) => id === "main" ? main : extra

@@ -89,7 +89,7 @@ test("IndexedDB directories list activity from the index and remove it together 
 test("appending and changing the prompt preserve sealed pages and existing message IDs", async () => {
   const store = new CountPageReads(), sessions = new StoredSessions(store, undefined, new MemoryLock())
   const prompts = new PromptManager(store)
-  const chats = new SessionManager(store, sessions, prompts)
+  const chats = new SessionManager(store, sessions, { prompts })
   const { id } = value(await chats.create())
   const template = value(await prompts.create({ name: "Review", content: "Review this." }))
   value(await chats.addMessages(id, Array.from({ length: 96 }, (_, i) => ({ role: "user", content: String(i) }))))
@@ -150,7 +150,7 @@ test("a throwing persistence observer cannot change a committed Result; lifecycl
   const observed: AgentEvent[] = []
   events.subscribe(e => observed.push(e))
   const sessions = new StoredSessions(store, { emit() { throw Error("unavailable observer") } }, new MemoryLock())
-  const chats = new SessionManager(store, sessions, undefined, [], events)
+  const chats = new SessionManager(store, sessions, { events })
   const { id } = value(await chats.create())
   value(await chats.rename(id, "new name"))
   value(await chats.clearMessages(id))

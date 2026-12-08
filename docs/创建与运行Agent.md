@@ -212,9 +212,9 @@ export async function openWritingProject(currentModel: () => ModelBinding) {
   const store = new MemoryStorage()
   const owner = new MemoryOwnership()
   const events = new EventBus()
-  const projects = new ProjectManager(store, owner, events)
+  const projects = new ProjectManager(store, { lock: owner, events })
   const sessions = new StoredSessions(store, events, owner)
-  const chats = new SessionManager(store, sessions, undefined, [], events, projects)
+  const chats = new SessionManager(store, sessions, { events, projects })
   const project = value(await projects.create("写作", { workspaceId: "drafts", label: "文稿" }))
   value(await projects.attach(project.id, { workspaceId: "references", label: "资料", mode: "read-only" }))
 
@@ -306,7 +306,7 @@ async function checkSelectedModel(binding: ModelBinding, signal: AbortSignal) {
 让 `SessionManager` 和 `Smith` 使用同一个会话仓库。下面假设宿主已有 `sessions`、`metadataStorage`、`events` 和可用的 `ModelBinding[]` 列表 `bindings`，其中包含所选模型。
 
 ```ts
-const chats = new SessionManager(metadataStorage, sessions, undefined, [], events)
+const chats = new SessionManager(metadataStorage, sessions, { events })
 const smith = new Smith({
   sessions,
   events,

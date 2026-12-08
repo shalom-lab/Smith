@@ -54,6 +54,14 @@ function checkExchanges(messages: readonly Message[]): Result<void> {
   return expected.size ? failure("工具调用和全部结果须一并追加") : success(undefined)
 }
 
+/** 会话目录的可选依赖：新会话的提示词来源、随会话删除的资源、事件出口和项目目录。 */
+export interface SessionManagerOptions {
+  prompts?: PromptSource
+  resources?: readonly SessionResource[]
+  events?: EventSink
+  projects?: Pick<ProjectManager, "withActive" | "withProject" | "listMounts">
+}
+
 /** The directory stores metadata. StoredSessions owns execution state and formal history. */
 export class SessionManager implements Manager {
   /** Directory-owned sessions must be created explicitly before a runtime may write them. */
@@ -61,12 +69,15 @@ export class SessionManager implements Manager {
   readonly workspaces: Manager["workspaces"]
   private readonly directory: SessionDirectoryStore
   private readonly unreadable = new Set<string>()
+  private readonly prompts?: PromptSource
+  private readonly resources: readonly SessionResource[]
+  private readonly events?: EventSink
+  private readonly projects?: SessionManagerOptions["projects"]
   constructor(metadata: SessionDirectoryStore | IStorage, private readonly sessions: ManagedSessionStore,
-    private readonly prompts?: PromptSource,
-    private readonly resources: readonly SessionResource[] = [], private readonly events?: EventSink,
-    private readonly projects?: Pick<ProjectManager, "withActive" | "withProject" | "listMounts">) {
+    options: SessionManagerOptions = {}) {
+    ({ prompts: this.prompts, resources: this.resources = [], events: this.events, projects: this.projects } = options)
     this.directory = "edit" in metadata ? metadata : new StoredSessionDirectory(metadata, sessions.lock)
-    this.workspaces = new ManagedSessionWorkspaces(this.directory, sessions.lock, projects, events)
+    this.workspaces = new ManagedSessionWorkspaces(this.directory, sessions.lock, this.projects, this.events)
   }
 
   private async promptFor(input: NewSession): Promise<Result<string>> {

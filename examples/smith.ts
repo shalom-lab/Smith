@@ -157,7 +157,7 @@ async function main() {
   const storage = new MemoryStorage()
   const notes = new SessionNotes(storage, sessions.lock, events)
   const plans = new PlanStore(storage, sessions.lock)
-  const chats = new SessionManager(storage, sessions, presets.system, [notes, plans], events)
+  const chats = new SessionManager(storage, sessions, { prompts: presets.system, resources: [notes, plans], events })
   const input = createInterface({ input: process.stdin, output: process.stdout, crlfDelay: Infinity })
   const lines = input[Symbol.asyncIterator]()
   const controller = new AbortController()

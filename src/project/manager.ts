@@ -28,19 +28,23 @@ const missing = () => failure("项目不存在", 404)
 const archived = () => failure("项目已归档", 403)
 const policyLock = (id: string) => JSON.stringify(["smith:project-roots", id])
 
+/** 项目目录的可选依赖。lock 只在直接传入存储时使用，sessions 用于检查项目是否仍被会话引用。 */
+export interface ProjectManagerOptions {
+  lock?: SessionLock
+  events?: EventSink
+  sessions?: Pick<SessionDirectoryStore, "read">
+}
+
 /** Stores only project membership and access policy. The host owns the underlying files and handles. */
 export class ProjectManager implements Manager {
   private readonly store: ProjectStore
   private readonly events?: EventSink
   private readonly sessions?: Pick<SessionDirectoryStore, "read">
 
-  constructor(store: ProjectStore, events?: EventSink, sessions?: Pick<SessionDirectoryStore, "read">)
-  constructor(storage: IStorage, owner?: SessionLock, events?: EventSink, sessions?: Pick<SessionDirectoryStore, "read">)
-  constructor(storage: ProjectStore | IStorage, ownerOrEvents?: SessionLock | EventSink, eventsOrSessions?: EventSink | Pick<SessionDirectoryStore, "read">, sessions?: Pick<SessionDirectoryStore, "read">) {
-    this.store = "edit" in storage ? storage : new StoredProjects(storage,
-      ownerOrEvents && "run" in ownerOrEvents ? ownerOrEvents : undefined)
-    this.events = ownerOrEvents && "emit" in ownerOrEvents ? ownerOrEvents : eventsOrSessions && "emit" in eventsOrSessions ? eventsOrSessions : undefined
-    this.sessions = eventsOrSessions && "read" in eventsOrSessions ? eventsOrSessions : sessions
+  constructor(storage: ProjectStore | IStorage, options: ProjectManagerOptions = {}) {
+    this.store = "edit" in storage ? storage : new StoredProjects(storage, options.lock)
+    this.events = options.events
+    this.sessions = options.sessions
   }
 
   private async edit<T>(change: (projects: StoredProject[]) => Result<T>) {
