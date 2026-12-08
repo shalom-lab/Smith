@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { SessionManager, EventBus, MemoryOwnership, MemoryStorage, PromptManager, ProviderManager,
+import { SessionManager, EventBus, MemoryLock, MemoryStorage, PromptManager, ProviderManager,
   StoredSessions, failure, success, type JsonValue, type Result } from "../src/index.js"
 
 function value<T>(result: Result<T>): T {
@@ -10,7 +10,7 @@ function value<T>(result: Result<T>): T {
 
 function fixture(metadata = new MemoryStorage()) {
   const records = new MemoryStorage()
-  const owner = new MemoryOwnership()
+  const owner = new MemoryLock()
   const prompts = new PromptManager(metadata)
   const events = new EventBus()
   function open() {
@@ -34,30 +34,29 @@ test("a session model survives reopening, independently of prompts, other chats 
   const history = value(await chats.getHistory(first.id))
   assert.equal(value(await chats.getModel(first.id)), null)
 
-  value(await chats.setModel(first.id, "local", "review"))
+  value(await chats.setModel(first.id, { providerId: "local", modelName: "review" }))
   const restarted = open()
   assert.deepEqual(value(await restarted.chats.getModel(first.id)), { providerId: "local", modelName: "review" })
   assert.deepEqual(value(await restarted.chats.getModel(other.id)), { providerId: "local", modelName: "quick" })
   assert.equal(value(await restarted.chats.list()).find(chat => chat.id === first.id)?.modelName, "review")
   assert.deepEqual(value(await restarted.chats.getHistory(first.id)), history)
-  assert.equal(value(await restarted.sessions.load(first.id))?.prompt, preset.content)
+  assert.equal(value(await restarted.sessions.read(first.id))?.snapshot.conversation.prompt, preset.content)
   value(await restarted.chats.setModel(first.id, null))
   assert.equal(value(await open().chats.getModel(first.id)), null)
   assert.deepEqual(value(await providers.getDefault()), { providerId: "local", modelName: "quick" })
   assert.equal(value(await prompts.getDefault())?.id, preset.id)
 })
 
-test("changing the model while an execution holds its lease leaves the pending question intact", async () => {
+test("changing the model while a task holds the session lock leaves the pending question intact", async () => {
   const { chats, sessions, owner } = fixture()
   const { id } = value(await chats.create())
-  const state = value(await sessions.load(id))!
-  state.active = true
-  state.pending = { callId: "ask", questions: [{ kind: "text", id: "city", prompt: "City?" }] }
-  value(await sessions.save(id, state))
-  const before = value(await sessions.load(id))
+  value(await sessions.commit(id, { task: { taskId: "t", steps: 1, stepLimit: 4, expanded: [], denied: [],
+    pending: [{ call: { id: "ask", name: "ask_user", args: {} }, operationId: "op" }],
+    suspension: { reason: "question", callId: "ask", ask: { questions: [{ kind: "text", id: "city", prompt: "City?" }] } } } }))
+  const before = value(await sessions.read(id))
 
-  value(await owner.runExclusive(id, () => chats.setModel(id, "local", "review")))
-  assert.deepEqual(value(await sessions.load(id)), before)
+  value(await owner.run(id, () => chats.setModel(id, { providerId: "local", modelName: "review" })))
+  assert.deepEqual(value(await sessions.read(id)), before)
   assert.deepEqual(value(await chats.getModel(id)), { providerId: "local", modelName: "review" })
 })
 
@@ -67,9 +66,9 @@ test("simultaneous model changes and renaming preserve complete selections and o
   const { id } = value(await chats.create())
   const { id: other } = value(await chats.create())
   const changes = await Promise.all([
-    chats.setModel(id, "one", "a"),
+    chats.setModel(id, { providerId: "one", modelName: "a" }),
     peer.rename(id, "review"),
-    peer.setModel(other, "two", "b")
+    peer.setModel(other, { providerId: "two", modelName: "b" })
   ])
   changes.forEach(value)
   assert.equal(value(await chats.get(id))?.title, "review")
@@ -83,14 +82,14 @@ test("a legacy partial selection can be completed, but a missing snapshot cannot
   const { id } = old
   value(await metadata.set("smith:session-directory", [{ ...old, providerId: "legacy" }]))
   assert.equal(value(await chats.getModel(id)), null)
-  value(await chats.setModel(id, "local", "review"))
+  value(await chats.setModel(id, { providerId: "local", modelName: "review" }))
   assert.deepEqual(value(await chats.getModel(id)), { providerId: "local", modelName: "review" })
 
   // A process may stop after deleting the snapshot and before forgetting its directory entry.
   value(await sessions.remove(id))
   assert.equal(value(await chats.get(id)), null)
-  assert.equal((await chats.setModel(id, "local", "new")).ok, false)
-  assert.equal(value(await sessions.load(id)), null)
+  assert.equal((await chats.setModel(id, { providerId: "local", modelName: "new" })).ok, false)
+  assert.equal(value(await sessions.read(id)), null)
 })
 
 test("failed updates preserve the old choice and only committed changes publish a model event", async () => {
@@ -108,20 +107,20 @@ test("failed updates preserve the old choice and only committed changes publish 
     if (event.type === "session_model_changed") changed.push(event.sessionId)
   })
 
-  assert.equal((await chats.setModel(id, " ", "b")).ok, false)
-  assert.equal((await chats.setModel(id, "local", "")).ok, false)
-  assert.equal((await chats.setModel(id, 42 as unknown as string, "b")).ok, false)
-  assert.equal((await chats.setModel("missing", "local", "b")).ok, false)
+  assert.equal((await chats.setModel(id, { providerId: " ", modelName: "b" })).ok, false)
+  assert.equal((await chats.setModel(id, { providerId: "local", modelName: "" })).ok, false)
+  assert.equal((await chats.setModel(id, { providerId: 42 as unknown as string, modelName: "b" })).ok, false)
+  assert.equal((await chats.setModel("missing", { providerId: "local", modelName: "b" })).ok, false)
   metadata.rejectWrite = true
-  assert.equal((await chats.setModel(id, "local", "b")).ok, false)
+  assert.equal((await chats.setModel(id, { providerId: "local", modelName: "b" })).ok, false)
   assert.deepEqual(value(await chats.getModel(id)), { providerId: "local", modelName: "a" })
   assert.deepEqual(changed, [])
 
   metadata.rejectWrite = false
-  value(await chats.setModel(id, "local", "b"))
-  value(await chats.setModel(id, "local", "b"))
+  value(await chats.setModel(id, { providerId: "local", modelName: "b" }))
+  value(await chats.setModel(id, { providerId: "local", modelName: "b" }))
   assert.deepEqual(changed, [id])
   value(await chats.delete(id))
-  assert.equal((await chats.setModel(id, "local", "b")).ok, false)
+  assert.equal((await chats.setModel(id, { providerId: "local", modelName: "b" })).ok, false)
   assert.equal(value(await chats.get(id)), null)
 })

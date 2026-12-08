@@ -17,7 +17,7 @@ import {
 } from "../interfaces/session.js"
 import type { ManagedSessionStore, SessionRecord } from "../interfaces/persistence.js"
 import type { SessionSnapshot, StoredMessage } from "../interfaces/task.js"
-import type { ProviderSelection, Message } from "../interfaces/model.js"
+import { providerSelectionSchema, type ProviderSelection, type Message } from "../interfaces/model.js"
 
 export type { SessionMeta, SessionWorkspace, SessionWorkspaces, NewSession, SessionResource } from "../interfaces/session.js"
 export type { StoredMessage } from "../interfaces/task.js"
@@ -194,7 +194,8 @@ export class SessionManager implements Manager {
     if (typeof id !== "string" || !id.trim()) return failure("会话标识不能为空")
     let selection: ProviderSelection | null = null
     if (choice !== null) {
-      const providerId = choice?.providerId?.trim(), modelName = choice?.modelName?.trim()
+      const parsed = providerSelectionSchema.safeParse(choice)
+      const providerId = parsed.data?.providerId.trim(), modelName = parsed.data?.modelName.trim()
       if (!providerId || !modelName) return failure("请选择有效的 Provider 和模型")
       selection = { providerId, modelName }
     }
