@@ -96,8 +96,8 @@ test("custom builders count pinned instructions during selection and include onl
   const runtime = open()
   assert.equal((await runtime.context.previewUsage("x")).code, 501)
   assert.equal(builderCalls, 0)
-  data(await runtime.run("q".repeat(42)))
-  data(await open().run("follow-up question"))
+  data(await runtime.send("q".repeat(42)))
+  data(await open().send("follow-up question"))
   assert.equal(builderCalls, 2)
   assert.equal(summarized, 1)
   for (const request of requests) {
@@ -106,6 +106,6 @@ test("custom builders count pinned instructions during selection and include onl
     assert.ok(!usage.breakdown.some(p => p.category === "workspace"))
     assert.ok(usage.used + usage.reserved <= usage.window)
   }
-  const state = data(await smith.sessions.load("s"))
-  assert.ok(state && !JSON.stringify(state.history).includes("host-material"))
+  const state = data(await smith.sessions.read("s"))
+  assert.ok(state && !JSON.stringify(state.snapshot.conversation.messages).includes("host-material"))
 })

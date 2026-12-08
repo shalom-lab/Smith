@@ -1,9 +1,9 @@
-import { MemoryOwnership } from "../session/ownership.js"
-import type { SessionOwnership } from "../../interfaces/session.js"
+import { MemoryLock, prefixedLock } from "../session/lock.js"
+import type { SessionLock } from "../../interfaces/persistence.js"
 import type { IStorage } from "../../interfaces/storage.js"
 
 const ids = new WeakMap<object, string>()
-const writes = new MemoryOwnership()
+const writes = new MemoryLock()
 
 export function resourceId(resource: object): string {
   let id = ids.get(resource)
@@ -15,8 +15,7 @@ export function resourceId(resource: object): string {
 }
 
 /** Isolate unrelated stores while coordinating managers that share a store in this JS realm. */
-export function storageOwner(storage: IStorage): SessionOwnership {
+export function storageLock(storage: IStorage): SessionLock {
   // Unknown adapters may wrap the same file or remote service.
-  const id = storage.coordinationId ?? "smith:unidentified-storage"
-  return { runExclusive(key, work) { return writes.runExclusive(JSON.stringify([id, key]), work) } }
+  return prefixedLock(writes, storage.coordinationId ?? "smith:unidentified-storage")
 }

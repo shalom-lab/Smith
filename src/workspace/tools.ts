@@ -4,9 +4,9 @@ import { waitWithSignal } from "../kernel/abort.js"
 import { failure, success } from "../kernel/result.js"
 import { splitsCharacter } from "../kernel/text.js"
 import { validateWorkspacePath, validateWorkspaceText } from "./files.js"
-import { boundGuardRevision, STALE_APPROVAL, type ToolRegistry } from "../kernel/tools/registry.js"
+import { defineTool } from "../kernel/tools/definition.js"
 import type { Result } from "../interfaces/result.js"
-import type { ApprovalBinding, ExecutionScope, GuardedTool, ToolScope } from "../interfaces/tools.js"
+import { TOOL_ERRORS, type TaskScope, type ToolContext, type ToolDefinition, type ToolScope } from "../interfaces/tools.js"
 import type { WorkspaceEntry, WorkspaceFiles, WorkspaceMount, WorkspaceText } from "../interfaces/workspace.js"
 
 const pathSchema = z.string().min(1).describe("Path relative to the host workspace. Use / between components.")
@@ -46,9 +46,22 @@ const editInput = z.strictObject({
 type EditInput = z.output<typeof editInput>
 type FileChange = z.output<typeof writeInput> | EditInput
 const targetSchema = z.tuple([z.string().min(1).nullable(), z.string()])
+const mountIdPattern = /^[A-Za-z0-9._:-]{1,128}$/
+
+/** 文件工具的短纸条：只留路径、版本和合法目录 ID，不留正文。目录 ID 不合法时整张纸条作废。 */
+export function fileReceipt(result: Result<unknown>): string | undefined {
+  if (!result.ok || !result.data || typeof result.data !== "object") return undefined
+  const data = result.data as Record<string, unknown>
+  if (typeof data.path !== "string" || data.path.length === 0 || data.path.length > 512) return undefined
+  const rawMount = typeof data.mountId === "string" ? data.mountId : typeof data.rootId === "string" ? data.rootId : undefined
+  if (rawMount !== undefined && !mountIdPattern.test(rawMount)) return undefined
+  const revision = typeof data.revision === "string" && data.revision.length > 0 && data.revision.length <= 128
+    ? data.revision : undefined
+  return [data.path, revision && "版本 " + revision, rawMount && "目录 " + rawMount].filter(Boolean).join(" ")
+}
 
 function applyEdit(input: EditInput, file: WorkspaceText): Result<string> {
-  if (file.revision !== input.expectedRevision) return failure("文件版本已改变，请重新读取文件再编辑", STALE_APPROVAL)
+  if (file.revision !== input.expectedRevision) return failure("文件版本已改变，请重新读取文件再编辑", TOOL_ERRORS.stalePreview)
   const start = file.text.indexOf(input.oldText)
   if (start < 0) return failure("找不到完全匹配的原文，请重新读取并核对空格和换行", 422)
   if (file.text.indexOf(input.oldText, start + 1) !== -1) return failure("原文匹配多处，请补充前后文以定位唯一位置", 422)
@@ -118,139 +131,141 @@ export interface MountedFiles {
 }
 type MountTarget = { scopeId: string; mount: WorkspaceMount }
 type SelectedMount = { mountId?: string }
+type FileSource = { files: WorkspaceFiles; approvalId?: string } | MountedFiles
 
-/** A single workspace retains its original schemas, result shapes and persisted write approvals. */
-export function registerFileTools(registry: ToolRegistry, files: WorkspaceFiles, binding?: ApprovalBinding): Result<void> {
-  return installFiles(registry, { files }, binding)
+/** 单个工作区的文件工具。approvalId 标识这个工作区，提供时审批可以跨重启保留。 */
+export function fileTools(files: WorkspaceFiles, approvalId?: string): ToolDefinition[] {
+  return buildFileTools({ files, ...(approvalId && { approvalId }) })
 }
 
-/** Install file tools whose root is resolved per call from the mounts granted to the current task. */
-export function registerMountedFileTools(registry: ToolRegistry, source: MountedFiles, binding?: ApprovalBinding): Result<void> {
-  return installFiles(registry, source, binding)
+/** 按任务授权的挂载点解析根目录的文件工具。 */
+export function mountedFileTools(source: MountedFiles): ToolDefinition[] {
+  return buildFileTools(source)
 }
 
-function installFiles(registry: ToolRegistry, source: { files: WorkspaceFiles } | MountedFiles, binding?: ApprovalBinding) {
+function buildFileTools(source: FileSource): ToolDefinition[] {
   const scoped = "mounts" in source ? source : undefined
   const accessDenied = () => failure("本次任务没有对应的目录授权", 403)
-  async function withFiles<T>(mountId: string | undefined, execution: ExecutionScope | undefined, access: "read" | "write",
+  async function withFiles<T>(mountId: string | undefined, task: TaskScope, access: "read" | "write",
     run: (files: WorkspaceFiles, target?: MountTarget) => Promise<Result<T>>): Promise<Result<T>> {
     if ("files" in source) return run(source.files)
-    const scope = execution?.toolScope
+    const scope = task.toolScope
     if (!scope || scope.id !== source.scopeId || (source.kind === "session") !== !!scope.sessionMounts) return accessDenied()
     return source.mounts.withMount(scope, mountId, access, mount =>
       run(source.resolveWorkspace(mount.workspaceId), { scopeId: source.scopeId, mount }))
   }
 
-  function fileGuard(name: "write_file" | "edit_file"): GuardedTool<FileChange & SelectedMount,
-    { path: string; revision: string; mountId?: string }> {
-    return {
-      revision: boundGuardRevision((scoped ? "smith." + scoped.kind + "." : "smith.") + name + "/1", binding),
-      prepare(input, signal, execution) {
-        return withFiles(input.mountId, execution, "write", async (files, target) => {
-          const file = await waitWithSignal(signal, () => files.readText(input.path, signal))
+  const approvalId = "files" in source ? source.approvalId : undefined
+  function changeTool<I extends FileChange & SelectedMount>(name: "write_file" | "edit_file", description: string,
+    input: z.ZodType<I>): ToolDefinition {
+    return defineTool({
+      name, description, input, idempotent: true, category: smithToolCategories.file,
+      receipt: (_args, result) => fileReceipt(result),
+      approvalId: scoped ? "smith." + scoped.kind + "." + name + "/1" : approvalId && "smith." + name + "/1:" + approvalId,
+      prepare(args: I, { signal, task }: ToolContext) {
+        return withFiles(args.mountId, task, "write", async (files, target) => {
+          const file = await waitWithSignal(signal, () => files.readText(args.path, signal))
           if (!file.ok && file.code !== 404) return file
           const revision = file.data?.revision ?? null
           let text: string
-          if ("text" in input) {
-            if (input.expectedRevision !== undefined && input.expectedRevision !== revision)
-              return failure("文件状态与预期版本不同，请重新读取文件再编辑", STALE_APPROVAL)
-            text = input.text
+          if ("text" in args) {
+            if (args.expectedRevision !== undefined && args.expectedRevision !== revision)
+              return failure("文件状态与预期版本不同，请重新读取文件再编辑", TOOL_ERRORS.stalePreview)
+            text = args.text
           } else {
             if (!file.ok) return file
-            const edit = applyEdit(input, file.data)
+            const edit = applyEdit(args, file.data)
             if (!edit.ok) return edit
             text = edit.data
           }
           const heading = target ? "工作区目录 " + quoted(target.mount.label) + " (" + quoted(target.mount.id) + ")\n" : ""
-          return success({ preview: heading + previewChange(input.path, file.data, text),
-            preconditionToken: await targetToken(input, revision, target) })
+          return success({ preview: heading + previewChange(args.path, file.data, text), token: await targetToken(args, revision, target) })
         })
       },
-      executeApproved(input, token, signal, _progress, { execution }) {
-        return withFiles(input.mountId, execution, "write", async (files, target) => {
+      commit(args: I, token: string, { signal, task }: ToolContext) {
+        return withFiles(args.mountId, task, "write", async (files, target) => {
           let parsed
           try { parsed = targetSchema.parse(JSON.parse(token)) }
-          catch { return failure("文件审批标记无效，请重新预览", STALE_APPROVAL) }
+          catch { return failure("文件审批标记无效，请重新预览", TOOL_ERRORS.stalePreview) }
           const [revision] = parsed
-          if ((input.expectedRevision !== undefined && input.expectedRevision !== revision) ||
-            await targetToken(input, revision, target) !== token) return failure("批准的文件或内容已改变，请重新预览", STALE_APPROVAL)
+          if ((args.expectedRevision !== undefined && args.expectedRevision !== revision) ||
+            await targetToken(args, revision, target) !== token) return failure("批准的文件或内容已改变，请重新预览", TOOL_ERRORS.stalePreview)
           let text: string
-          if ("text" in input) text = input.text
+          if ("text" in args) text = args.text
           else {
-            const current = await waitWithSignal(signal, () => files.readText(input.path, signal))
+            const current = await waitWithSignal(signal, () => files.readText(args.path, signal))
             if (!current.ok) return current
-            const edit = applyEdit(input, current.data)
+            const edit = applyEdit(args, current.data)
             if (!edit.ok) return edit
             text = edit.data
           }
           signal.throwIfAborted()
-          const written = await files.writeText(input.path, text, revision, signal)
-          return written.ok ? { ...written, data: { ...(target && { mountId: target.mount.id }), path: input.path,
-            revision: written.data.revision } } : written
+          const written = await files.writeText(args.path, text, revision, signal)
+          return written.ok ? success({ ...(target && { mountId: target.mount.id }), path: args.path, revision: written.data.revision }) : written
         })
       }
-    }
+    })
   }
 
-  return registry.registerBuiltinGroup(smithToolCategories.file, group => {
-    if (scoped) {
-      const mounts = group.register("list_mounts", "列出本次任务可用的工作区目录、稳定 ID 和读写权限。Omit mountId in file tools to use the default workspace.",
-        mountsInput, async ({ cursor = "", limit }, signal, _progress, { execution }) => {
-          const scope = execution?.toolScope
-          if (!scope || scope.id !== scoped.scopeId || (scoped.kind === "session") !== !!scope.sessionMounts) return accessDenied()
-          const available = await waitWithSignal(signal, () => scoped.mounts.listMounts(scope))
-          if (!available.ok) return available
-          const first = available.data[0]?.id
-          const primaryMountId = scope.defaultMountId !== undefined
-            ? (available.data.some(m => m.id === scope.defaultMountId) ? scope.defaultMountId ?? undefined : undefined)
-            : scope.sessionMounts && scope.version === 0 && first !== scope.sessionMounts[0] ? undefined : first
-          const ordered = available.data.filter(mount => mount.id > cursor)
-            .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
-          const items = ordered.slice(0, limit).map(mount => ({ mountId: mount.id, label: mount.label, mode: mount.mode,
-            ...("source" in mount && { source: mount.source }) }))
-          const hasMore = ordered.length > limit
-          return success({ ...(primaryMountId && { primaryMountId }), items, hasMore, ...(hasMore && { nextCursor: ordered[limit - 1].id }) })
-        })
-      if (!mounts.ok) return mounts
+  const tools: ToolDefinition[] = []
+  if (scoped) tools.push(defineTool({
+    name: "list_mounts", category: smithToolCategories.file, readOnly: true, input: mountsInput,
+    description: "列出本次任务可用的工作区目录、稳定 ID 和读写权限。Omit mountId in file tools to use the default workspace.",
+    async run({ cursor = "", limit }, { signal, task }) {
+      const scope = task.toolScope
+      if (!scope || scope.id !== scoped.scopeId || (scoped.kind === "session") !== !!scope.sessionMounts) return accessDenied()
+      const available = await waitWithSignal(signal, () => scoped.mounts.listMounts(scope))
+      if (!available.ok) return available
+      const first = available.data[0]?.id
+      const primaryMountId = scope.defaultMountId !== undefined
+        ? (available.data.some(m => m.id === scope.defaultMountId) ? scope.defaultMountId ?? undefined : undefined)
+        : scope.sessionMounts && scope.version === 0 && first !== scope.sessionMounts[0] ? undefined : first
+      const ordered = available.data.filter(mount => mount.id > cursor)
+        .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+      const items = ordered.slice(0, limit).map(mount => ({ mountId: mount.id, label: mount.label, mode: mount.mode,
+        ...("source" in mount && { source: mount.source }) }))
+      const hasMore = ordered.length > limit
+      return success({ ...(primaryMountId && { primaryMountId }), items, hasMore, ...(hasMore && { nextCursor: ordered[limit - 1].id }) })
     }
-    if (!("files" in source) || source.files.listDirectory) {
-      const listed = group.register("list_files", "列出工作区目录的直接子项。Browse file or directory names; continue with the same directory and nextCursor.",
-        scoped ? listInput.extend(mountSelector) : listInput,
-        (input: z.output<typeof listInput> & SelectedMount, signal, _progress, { execution }) =>
-          withFiles(input.mountId, execution, "read", async (files, target) => {
-            if (!files.listDirectory) return failure("此目录未提供浏览能力", 501)
-            const { directory, cursor = "", limit } = input
-            const result = await waitWithSignal(signal, () => files.listDirectory!(directory, signal))
-            if (!result.ok) return result
-            const ordered = result.data.map(entry => ({ entry, key: entryKey(entry) }))
-              .filter(row => row.key > cursor).sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
-            const items = ordered.slice(0, limit).map(({ entry }) => ({ path: entry.path, kind: entry.kind }))
-            const hasMore = ordered.length > limit
-            return success({ ...(target && { mountId: target.mount.id }), items, hasMore,
-              ...(hasMore && { nextCursor: ordered[limit - 1].key }) })
-          }))
-      if (!listed.ok) return listed
-    }
-    const read = group.register("read_file", "分段读取工作区文本文件。Read text, then continue with nextOffset and revision.",
-      scoped ? readInput.extend(mountSelector) : readInput,
-      (input: z.output<typeof readInput> & SelectedMount, signal, _progress, { execution }) =>
-        withFiles(input.mountId, execution, "read", async (files, target) => {
-          const { path, offset, length, revision } = input
-          const file = await waitWithSignal(signal, () => files.readText(path, signal))
-          if (!file.ok) return file
-          if (revision !== undefined && file.data.revision !== revision) return failure("文件版本已改变，请从头读取", 409)
-          const { text } = file.data
-          if (offset > text.length || splitsCharacter(text, offset)) return failure("文件偏移量超出范围或位于字符中间", 400)
-          let end = Math.min(offset + length, text.length)
-          if (splitsCharacter(text, end)) end--
-          return success({ ...(target && { mountId: target.mount.id }), path, text: text.slice(offset, end),
-            revision: file.data.revision, offset, totalLength: text.length, nextOffset: end < text.length ? end : null })
-        }))
-    if (!read.ok) return read
-    const write = group.registerGuarded("write_file", "新建或替换工作区文本文件。Write complete file text; use expectedRevision for edits.",
-      scoped ? writeInput.extend(mountSelector) : writeInput, fileGuard("write_file"))
-    if (!write.ok) return write
-    return group.registerGuarded("edit_file", "局部编辑已有工作区文件。Use read_file first, then replace one unique literal match at its revision.",
-      scoped ? editInput.extend(mountSelector) : editInput, fileGuard("edit_file"))
-  })
+  }))
+  if (!("files" in source) || source.files.listDirectory) tools.push(defineTool({
+    name: "list_files", category: smithToolCategories.file, readOnly: true,
+    description: "列出工作区目录的直接子项。Browse file or directory names; continue with the same directory and nextCursor.",
+    input: (scoped ? listInput.extend(mountSelector) : listInput) as z.ZodType<z.output<typeof listInput> & SelectedMount>,
+    run: (args, { signal, task }) => withFiles(args.mountId, task, "read", async (files, target) => {
+      if (!files.listDirectory) return failure("此目录未提供浏览能力", 501)
+      const { directory, cursor = "", limit } = args
+      const result = await waitWithSignal(signal, () => files.listDirectory!(directory, signal))
+      if (!result.ok) return result
+      const ordered = result.data.map(entry => ({ entry, key: entryKey(entry) }))
+        .filter(row => row.key > cursor).sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
+      const items = ordered.slice(0, limit).map(({ entry }) => ({ path: entry.path, kind: entry.kind }))
+      const hasMore = ordered.length > limit
+      return success({ ...(target && { mountId: target.mount.id }), items, hasMore,
+        ...(hasMore && { nextCursor: ordered[limit - 1].key }) })
+    })
+  }))
+  tools.push(defineTool({
+    name: "read_file", category: smithToolCategories.file, readOnly: true,
+    receipt: (_args, result) => fileReceipt(result),
+    description: "分段读取工作区文本文件。Read text, then continue with nextOffset and revision.",
+    input: (scoped ? readInput.extend(mountSelector) : readInput) as z.ZodType<z.output<typeof readInput> & SelectedMount>,
+    run: (args, { signal, task }) => withFiles(args.mountId, task, "read", async (files, target) => {
+      const { path, offset, length, revision } = args
+      const file = await waitWithSignal(signal, () => files.readText(path, signal))
+      if (!file.ok) return file
+      if (revision !== undefined && file.data.revision !== revision) return failure("文件版本已改变，请从头读取", 409)
+      const { text } = file.data
+      if (offset > text.length || splitsCharacter(text, offset)) return failure("文件偏移量超出范围或位于字符中间", 400)
+      let end = Math.min(offset + length, text.length)
+      if (splitsCharacter(text, end)) end--
+      return success({ ...(target && { mountId: target.mount.id }), path, text: text.slice(offset, end),
+        revision: file.data.revision, offset, totalLength: text.length, nextOffset: end < text.length ? end : null })
+    })
+  }))
+  tools.push(changeTool("write_file", "新建或替换工作区文本文件。Write complete file text; use expectedRevision for edits.",
+    (scoped ? writeInput.extend(mountSelector) : writeInput) as z.ZodType<z.output<typeof writeInput> & SelectedMount>))
+  tools.push(changeTool("edit_file", "局部编辑已有工作区文件。Use read_file first, then replace one unique literal match at its revision.",
+    (scoped ? editInput.extend(mountSelector) : editInput) as z.ZodType<EditInput & SelectedMount>))
+  return tools
 }

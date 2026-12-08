@@ -26,7 +26,7 @@
 | 切换已有会话继承的项目目录 | `chats.setProject(sessionId, projectId)`，传 `null` 移出项目 |
 | 为当前会话添加目录 | `chats.workspaces.attach(sessionId, { workspaceId, label, mode })`，返回关联及其 `id` |
 | 从当前会话移除直接关联 | `chats.workspaces.detach(sessionId, mountId)` |
-| 为任务装配文件工具 | `registerSessionFileTools(registry, chats.workspaces, sessionId, resolveWorkspace)` 配合 `captureToolScope: () => chats.workspaces.snapshot(sessionId)` |
+| 为任务装配文件工具 | `registry.registerAll(sessionFileTools(chats.workspaces, sessionId, resolveWorkspace))` 配合 `captureToolScope: () => chats.workspaces.snapshot(sessionId)` |
 
 已继承的工作区再次添加会返回 409。如果项目后来加入了会话已关联的同一个工作区，项目关联和权限优先生效，原会话关联暂时隐藏。项目主目录是默认目标。独立会话以任务开始时的首个关联为默认目标，执行期间移除它后，需要明确指定其他已授权目录。
 
@@ -52,7 +52,7 @@ interface WorkspaceFiles extends Partial<WorkspaceDirectoryListing> {
 - **列目录**是可选能力。空字符串表示根，只返回直接子项，条目包含工作区相对路径和 `file` 或 `directory` 类型。
 - **通知更新**可用 `withWorkspaceEvents` 包装驱动，在成功写入后发送 `workspace_files_changed`，让订阅者重新读取。
 
-[文件契约](https://github.com/shalom-lab/Smith/blob/83b3636/src/workspace/files.ts) · [浏览器目录测试](https://github.com/shalom-lab/Smith/blob/83b3636/tests/workspace-browser-directory.test.ts)
+[文件契约](https://github.com/shalom-lab/Smith/blob/main/src/workspace/files.ts) · [浏览器目录测试](https://github.com/shalom-lab/Smith/blob/main/tests/workspace-browser-directory.test.ts)
 
 ## 项目如何约束目录
 
@@ -62,16 +62,16 @@ interface WorkspaceFiles extends Partial<WorkspaceDirectoryListing> {
 
 模型调用 `list_mounts` 可以看到本次任务可用的工作区。传 `mountId` 就能访问指定工作区，省略它会使用任务开始时选定的默认目录。项目可以没有工作区，也可以全部只读，`defaultMountId: null` 表示没有默认目录，此时工具调用需要指定 `mountId`。任务开始时保存 `ProjectAccessSnapshot { id, version, defaultMountId }`，之后每次访问由 `withMount` 检查权限。进行中的任务可以失去权限，新增授权从后续任务起生效。
 
-宿主用 `registerFileTools` 安装单工作区工具，或用 `registerProjectFileTools` 安装项目文件工具。Node 可从 `smith-agent-harness/workspace/node` 引入驱动，浏览器目录与 Tauri 驱动由根入口导出。文件树、预览和选择目录的交互由宿主实现。[项目策略](https://github.com/shalom-lab/Smith/blob/83b3636/src/workspace/projects.ts) · [文件工具接线](https://github.com/shalom-lab/Smith/blob/83b3636/src/tools/workspace.ts) · [项目文件测试](https://github.com/shalom-lab/Smith/blob/83b3636/tests/project-file-tools.test.ts)
+宿主用 `fileTools(files, approvalId?)` 得到单工作区工具，或用 `projectFileTools(projects, projectId, resolveWorkspace)` 得到项目文件工具，再交给 `registry.registerAll` 注册。Node 可从 `smith-agent-harness/adapters/node` 引入驱动，浏览器目录与 Tauri 驱动由根入口导出。文件树、预览和选择目录的交互由宿主实现。[项目管理](https://github.com/shalom-lab/Smith/blob/main/src/project/manager.ts) · [文件工具](https://github.com/shalom-lab/Smith/blob/main/src/workspace/tools.ts) · [项目文件测试](https://github.com/shalom-lab/Smith/blob/main/tests/project-file-tools.test.ts)
 
 ## 删除、归档与权限修改
 
 > **通俗解释**：对话、项目和目录分别管理。删除对话会释放关联，目录文件由工作区管理单独处理。归档只是停用项目，之后可以恢复或整理关联。
 
-会话删除先保存 `deleting` 标记，再清理输入队列、计划、笔记、消息及目录记录。中途失败的记录可以重试，读取会话列表时也会继续清理，避免留下看不到的工作区引用。
+会话删除先保存 `deleting` 标记，再清理会话记录（含输入队列）、计划、笔记及目录记录。中途失败的记录可以重试，读取会话列表时也会继续清理，避免留下看不到的工作区引用。
 
 项目支持 `archive()`、`restore()`、`delete()`。归档项目仍可通过 `detach()` 解除工作区，恢复后需要新任务取得授权。删除项目要求先移出或删除所属会话，项目管理器由宿主注入会话目录的读取接口，以检查这一条件。工作区文件独立保留。
 
-会话直接关联的工作区通过 `session.workspaces.update()` 修改名称或权限。权限变化会更换关联 ID，旧任务不能使用新的授权。同一目录同时直接关联并由项目继承时，以项目设置为准；直接关联仍保存，移出项目后恢复，管理界面应标明这一规则。
+会话直接关联的工作区通过 `chats.workspaces.update()` 修改名称或权限。权限变化会更换关联 ID，旧任务不能使用新的授权。同一目录同时直接关联并由项目继承时，以项目设置为准；直接关联仍保存，移出项目后恢复，管理界面应标明这一规则。
 
 默认工作区通过 `setDefaultMount()` 选择或清空。删除默认关联会清空默认选择。已开始的任务始终使用原快照中的关联 ID，无法自动改写到其他目录。

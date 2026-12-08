@@ -3,6 +3,7 @@ import { z } from "zod"
 import { failure, success } from "../../kernel/result.js"
 import { isEventStream, ModelResponseError, OpenAITransport, readJson, readSseData, safeProviderDiagnostic } from "./transport.js"
 import type { Result } from "../../interfaces/result.js"
+import type { JsonValue } from "../../interfaces/storage.js"
 import type { LLMAdapter, Message, ModelConfig, ModelRequest, Reply, ToolCall } from "../../interfaces/model.js"
 
 const id = z.string().min(1)
@@ -123,7 +124,7 @@ function readReply(payload: unknown, scope: string): Result<Reply> {
     } else {
       if (ids.has(item.call_id)) return failure("模型工具调用标识重复")
       ids.add(item.call_id)
-      let args: unknown
+      let args: JsonValue
       try { args = JSON.parse(item.arguments) } catch { return failure("模型工具参数不是合法 JSON") }
       if (!args || typeof args !== "object" || Array.isArray(args)) return failure("模型工具参数必须为对象")
       calls.push({ id: item.call_id, name: item.name, args })

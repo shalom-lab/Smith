@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import {
-  MemorySessions, MemoryStorage, Smith, StorageWorkspaceFiles, buildContext, failure, registerFileTools, success,
-  type Grant, type Message, type ModelBinding, type ModelRequest, type Reply, type Result
+  MemorySessions, MemoryStorage, Smith, StorageWorkspaceFiles, buildContext, failure, fileReceipt, fileTools, success,
+  type JsonValue, type Message, type ToolGrantRules, type ModelBinding, type ModelRequest, type Reply, type Result
 } from "../src/index.js"
 
 const path = "作品/看清处境.md"
@@ -11,7 +11,7 @@ const draft = "大家好，我是知候。\n" + "这是篇幅预算测试使用�
 const article = draft + "这是工作区里修订后的结尾。"
 const windowBytes = 32768, reserve = 4096
 const count = (request: ModelRequest) => new TextEncoder().encode(JSON.stringify(request)).length
-function call(id: string, name: string, args: object): Result<Reply> {
+function call(id: string, name: string, args: JsonValue): Result<Reply> {
   return success({ role: "assistant", content: "", calls: [{ id, name, args }] })
 }
 function value<T>(result: Result<T>): T {
@@ -21,9 +21,7 @@ function value<T>(result: Result<T>): T {
 
 test("a follow-up in a reopened chat can locate the article from the previous large write and read its saved text", async () => {
   const sessions = new MemorySessions(), files = new StorageWorkspaceFiles(new MemoryStorage(), "editor")
-  const grants = new Map<string, Grant>([
-    ["write_file", { visibility: "discoverable", permission: "ask" }], ["read_file", "discoverable"]
-  ])
+  const grants: ToolGrantRules = { tools: { write_file: { visibility: "discoverable", permission: "ask" }, read_file: "discoverable" } }
   let step = 0
   function host() {
     const smith = new Smith({ sessions, currentModel: () => ({
@@ -54,19 +52,19 @@ test("a follow-up in a reopened chat can locate the article from the previous la
         }
       } }
     }) })
-    value(registerFileTools(smith.registry, files, { approvalScope: "editor" }))
-    return smith.open({ sessionId: "article", systemPrompt: "Smith", grants })
+    value(smith.registry.registerAll(fileTools(files, "editor")))
+    return smith.open({ sessionId: "article", systemPrompt: "Smith", tools: value(smith.registry.access(grants)) })
   }
   const writer = host()
-  let outcome = value(await writer.run(subject))
+  let outcome = value(await writer.send(subject))
   for (let i = 0; i < 2; i++) {
-    assert.ok(outcome.status === "waiting_approval")
-    outcome = value(await writer.approvals.approve(outcome.pending.approvalId))
+    assert.ok(outcome.status === "suspended" && outcome.suspension.reason === "approval")
+    outcome = value(await writer.command({ kind: "approve", callId: outcome.suspension.callId }))
   }
   assert.equal(outcome.status, "done")
-  assert.deepEqual(value(await host().run("就是你刚刚生成的那篇文章")), { status: "done", text: "已读到修订后的正文。" })
+  assert.deepEqual(value(await host().send("就是你刚刚生成的那篇文章")), { status: "done", text: "已读到修订后的正文。" })
   assert.equal(value(await files.readText(path, new AbortController().signal)).text, article)
-  const original = value(await sessions.load("article"))!.history
+  const original = value(await sessions.read("article"))!.snapshot.conversation.messages
   assert.ok(JSON.stringify(original).includes("篇幅预算测试"))
 })
 
@@ -91,12 +89,21 @@ test("compact history keeps confirmed paths and failure status while leaving pri
       adapter: { continuationScope: () => "connection", async generate() { return failure("unused") } },
       budget: { window: 4096, reserve: 500, count }
     }
-    const payload = JSON.stringify(value(buildContext("Test", rows, [], selection)).messages)
-    for (const retained of [path, "reference-mount", "legacy-mount", "mountId", "v2", subject, "写完了。", "409"]) assert.ok(payload.includes(retained))
+    const receipts = (_name: string, _args: unknown, result: Result<unknown>) => fileReceipt(result)
+    const payload = JSON.stringify(value(buildContext("Test", rows, [], selection, { receipts })).messages)
+    for (const retained of [path, "reference-mount", "legacy-mount", "v2", subject, "写完了。", "409"]) assert.ok(payload.includes(retained))
     for (const omitted of ["not-written.md", "ambiguous.md", "篇幅预算测试", "private failure details", "private-continuation"])
       assert.ok(!payload.includes(omitted))
     // An incomplete exchange cannot attest that a file was written.
     const missing = rows.filter(row => row.role !== "tool" || row.callId !== "no")
-    assert.ok(!JSON.stringify(value(buildContext("Test", missing, [], selection))).includes(path))
+    assert.ok(!JSON.stringify(value(buildContext("Test", missing, [], selection, { receipts }))).includes(path))
+    const plain = JSON.stringify(value(buildContext("Test", rows, [], selection)).messages)
+    assert.ok(plain.includes("409") && !plain.includes(path), "没有回执函数时不从结果里猜路径")
+    const noisy = (_name: string, _args: unknown, result: Result<unknown>) => {
+      if (!result.ok) throw new Error(result.msg)
+      return "x".repeat(600)
+    }
+    const guarded = JSON.stringify(value(buildContext("Test", rows, [], selection, { receipts: noisy })).messages)
+    assert.ok(guarded.includes("409") && !guarded.includes("x".repeat(80)) && !guarded.includes("private failure"))
   }
 })

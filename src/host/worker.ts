@@ -1,35 +1,32 @@
 import { z } from "zod"
 import type { EventBus } from "../kernel/events.js"
 import { describe, failure } from "../kernel/result.js"
-import { createResultParser } from "../kernel/result-schema.js"
+import { createResultParser, resultSchema } from "../kernel/result-schema.js"
 import type { AgentRuntime } from "../kernel/runtime/agent.js"
 import type { WorkerPort } from "../interfaces/host.js"
 import type { AgentEvent, AgentStandardEvent } from "../interfaces/events.js"
 import type { Result } from "../interfaces/result.js"
-import type { Outcome } from "../interfaces/runtime.js"
-import { answerSchema, type Answer } from "../interfaces/tools.js"
-import { pendingQuestionSchema } from "../interfaces/session.js"
-import { pendingApprovalSchema } from "../session/codec.js"
+import { modelRouteSchema, taskCommandSchema, taskOutcomeSchema, taskStateSchema, type ModelRoute, type TaskCommand } from "../interfaces/task.js"
 
 export type { WorkerPort } from "../interfaces/host.js"
 
-const command = z.discriminatedUnion("action", [
-  z.strictObject({ action: z.literal("run"), input: z.string() }),
-  z.strictObject({ action: z.literal("resumeTask"), taskId: z.string().min(1) }),
-  z.strictObject({ action: z.literal("resume"), callId: z.string(), answers: z.array(answerSchema.strict()) }),
-  z.strictObject({ action: z.literal("approve"), approvalId: z.string() }),
-  z.strictObject({ action: z.literal("deny"), approvalId: z.string() }),
-  z.strictObject({ action: z.literal("stop") })
+const request = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("send"), text: z.string(), route: modelRouteSchema.optional() }),
+  z.strictObject({ action: z.literal("command"), command: taskCommandSchema }),
+  z.strictObject({ action: z.literal("state") }),
+  z.strictObject({ action: z.literal("checkOperation"), operationId: z.string().min(1) })
 ])
-type Command = z.infer<typeof command>
-const parseOutcome = createResultParser(z.discriminatedUnion("status", [
-  z.object({ status: z.literal("done"), text: z.string() }),
-  z.object({ status: z.literal("truncated"), text: z.string() }),
-  z.object({ status: z.literal("waiting_user_reply"), pending: pendingQuestionSchema }),
-  z.object({ status: z.literal("waiting_approval"), pending: pendingApprovalSchema })
-]) satisfies z.ZodType<Outcome>)
-const parseStopped = createResultParser(z.void())
-type Response = { type: "smith/reply"; id: string; result: Result<Outcome | void> }
+type Request = z.infer<typeof request>
+const operationOutcomeSchema = z.discriminatedUnion("status", [
+  z.strictObject({ status: z.literal("completed"), result: resultSchema(z.unknown()) }),
+  z.strictObject({ status: z.literal("not_completed") }),
+  z.strictObject({ status: z.literal("unknown") })
+])
+const parsers = {
+  send: createResultParser(taskOutcomeSchema), command: createResultParser(taskOutcomeSchema),
+  state: createResultParser(taskStateSchema), checkOperation: createResultParser(operationOutcomeSchema)
+}
+type Response = { type: "smith/reply"; id: string; result: Result<unknown> }
   | { type: "smith/event"; event: AgentEvent; standard: AgentStandardEvent }
   | { type: "smith/disconnected" }
 
@@ -56,14 +53,12 @@ export function bindWorkerAgent(port: WorkerPort, runtime: AgentRuntime, events?
       send({ type: "smith/event", event, standard })
     }
   })
-  function execute(input: Command) {
+  function execute(input: Request): Promise<Result<unknown>> {
     switch (input.action) {
-      case "run": return runtime.run(input.input)
-      case "resumeTask": return runtime.resumeTask(input.taskId)
-      case "resume": return runtime.resume(input.callId, input.answers)
-      case "approve": return runtime.approvals.approve(input.approvalId)
-      case "deny": return runtime.approvals.deny(input.approvalId)
-      case "stop": return runtime.stop()
+      case "send": return runtime.send(input.text, input.route)
+      case "command": return runtime.command(input.command)
+      case "state": return runtime.state()
+      case "checkOperation": return runtime.checkOperation(input.operationId)
     }
   }
   const detach = listen(port, async event => {
@@ -71,7 +66,7 @@ export function bindWorkerAgent(port: WorkerPort, runtime: AgentRuntime, events?
     if (message?.type === "smith/close") { await close(); return }
     if (message?.type !== "smith/command" || typeof message.id !== "string") return
     try {
-      const parsed = command.safeParse(message.command)
+      const parsed = request.safeParse(message.command)
       const result = parsed.success ? await execute(parsed.data) : failure("Worker 命令格式错误")
       send({ type: "smith/reply", id: message.id, result })
     } catch (error) { send({ type: "smith/reply", id: message.id, result: failure(describe(error)) }) }
@@ -82,7 +77,7 @@ export function bindWorkerAgent(port: WorkerPort, runtime: AgentRuntime, events?
     detach()
     unsubscribe?.()
     try { port.postMessage({ type: "smith/disconnected" }) } catch { /* The host has already left. */ }
-    await runtime.stop()
+    await runtime.command({ kind: "stop" })
   }
   return close
 }
@@ -112,23 +107,18 @@ export class WorkerAgentClient {
     }, () => this.close())
   }
 
-  run(input: string) { return this.request({ action: "run", input }) }
-  resumeTask(taskId: string) { return this.request({ action: "resumeTask", taskId }) }
-  resume(callId: string, answers: Answer[]) { return this.request({ action: "resume", callId, answers }) }
-  approve(approvalId: string) { return this.request({ action: "approve", approvalId }) }
-  deny(approvalId: string) { return this.request({ action: "deny", approvalId }) }
-  stop() { return this.request({ action: "stop" }) }
+  send(text: string, route?: ModelRoute) { return this.request("send", { action: "send", text, ...(route && { route }) }) }
+  command(command: TaskCommand) { return this.request("command", { action: "command", command }) }
+  state() { return this.request("state", { action: "state" }) }
+  checkOperation(operationId: string) { return this.request("checkOperation", { action: "checkOperation", operationId }) }
 
-  private request(command: { action: "stop" }): Promise<Result<void>>
-  private request(command: Exclude<Command, { action: "stop" }>): Promise<Result<Outcome>>
-  private request(command: Command): Promise<Result<Outcome | void>> {
-    if (this.closed) return Promise.resolve(failure("Worker 连接已关闭"))
+  private request<K extends Request["action"]>(action: K, command: Extract<Request, { action: K }>): Promise<ReturnType<typeof parsers[K]>> {
+    if (this.closed) return Promise.resolve(failure("Worker 连接已关闭") as ReturnType<typeof parsers[K]>)
     const id = crypto.randomUUID()
-    const parse = command.action === "stop" ? parseStopped : parseOutcome
     return new Promise(resolve => {
-      this.pending.set(id, raw => resolve(parse(raw, "Worker." + command.action)))
+      this.pending.set(id, raw => resolve(parsers[action](raw, "Worker." + action) as ReturnType<typeof parsers[K]>))
       try { this.port.postMessage({ type: "smith/command", id, command }) }
-      catch (error) { this.pending.delete(id); resolve(failure(describe(error))) }
+      catch (error) { this.pending.delete(id); resolve(failure(describe(error)) as ReturnType<typeof parsers[K]>) }
     })
   }
 

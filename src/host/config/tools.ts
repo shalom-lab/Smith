@@ -6,8 +6,9 @@ import { redactText } from "../../kernel/logging/redact.js"
 import { waitWithSignal } from "../../kernel/abort.js"
 import { failure, success } from "../../kernel/result.js"
 import { splitsCharacter } from "../../kernel/text.js"
-import type { ToolRegistry } from "../../kernel/tools/registry.js"
+import { defineTool } from "../../kernel/tools/definition.js"
 import type { Result } from "../../interfaces/result.js"
+import type { ToolDefinition } from "../../interfaces/tools.js"
 
 const listInput = z.strictObject({
   query: z.string().trim().max(256).optional(),
@@ -21,13 +22,13 @@ const readInput = z.strictObject({
 })
 
 /** Bind only the user shortcut catalog that this host intends to share with the agent. */
-export function registerPromptPresetTools(registry: ToolRegistry,
-  prompts: Pick<PromptManager, "kind" | "list" | "get" | "getDefault">): Result<void> {
+export function promptPresetTools(prompts: Pick<PromptManager, "kind" | "list" | "get" | "getDefault">): Result<ToolDefinition[]> {
   if (prompts.kind !== "user") return failure("提示词工具需要用户快捷提示词目录")
-  return registry.registerBuiltinGroup(smithToolCategories.prompt, group => {
-    const listed = group.register("list_prompt_presets",
-      "查找用户快捷提示词预设。Find shortcuts by name or description. Returns IDs and summaries. Continue with nextCursor.",
-      listInput, async ({ query, cursor, limit }, signal) => {
+  return success([
+    defineTool({
+      name: "list_prompt_presets", category: smithToolCategories.prompt, readOnly: true, input: listInput,
+      description: "查找用户快捷提示词预设。Find shortcuts by name or description. Returns IDs and summaries. Continue with nextCursor.",
+      async run({ query, cursor, limit }, { signal }) {
         const loaded = await waitWithSignal(signal, () => prompts.list())
         if (!loaded.ok) return loaded
         const term = query?.toLowerCase()
@@ -37,11 +38,12 @@ export function registerPromptPresetTools(registry: ToolRegistry,
         const items = matches.slice(0, limit).map(({ id, name, description, isDefault }) =>
           ({ id, name: name.slice(0, 128), description: (description ?? "").slice(0, 192), isDefault }))
         return success({ items, nextCursor: matches.length > limit ? items[items.length - 1].id : null })
-      })
-    if (!listed.ok) return listed
-    return group.register("read_prompt_preset",
-      "读取用户快捷提示词预设。Read a shortcut as text. Omit id for the default. Continue with nextOffset.",
-      readInput, async ({ id, offset, length }, signal) => {
+      }
+    }),
+    defineTool({
+      name: "read_prompt_preset", category: smithToolCategories.prompt, readOnly: true, input: readInput,
+      description: "读取用户快捷提示词预设。Read a shortcut as text. Omit id for the default. Continue with nextOffset.",
+      async run({ id, offset, length }, { signal }) {
         const loaded = await waitWithSignal(signal, () => id === undefined ? prompts.getDefault() : prompts.get(id))
         if (!loaded.ok) return loaded
         const preset = loaded.data
@@ -51,8 +53,9 @@ export function registerPromptPresetTools(registry: ToolRegistry,
         if (splitsCharacter(preset.content, end)) end--
         return success({ id: preset.id, content: preset.content.slice(offset, end),
           nextOffset: end < preset.content.length ? end : null })
-      })
-  })
+      }
+    })
+  ])
 }
 
 const modelPage = {
@@ -70,11 +73,11 @@ interface ModelCatalogPage {
   nextCursor: number | null
 }
 
-export function registerModelCatalogTool(registry: ToolRegistry, providers: Pick<ProviderManager, "list">): Result<void> {
-  return registry.registerBuiltinGroup(smithToolCategories.model, group => group.register("list_models",
-    "列出宿主配置的 Provider 和模型名称。每行一个模型，超过 256 字符的名称以省略号结尾。用 nextCursor 继续读取。",
-    z.strictObject(modelPage),
-    async ({ cursor = 0, limit = 10 }, signal): Promise<Result<ModelCatalogPage>> => {
+export function modelCatalogTool(providers: Pick<ProviderManager, "list">): ToolDefinition {
+  return defineTool({
+    name: "list_models", category: smithToolCategories.model, readOnly: true, input: z.strictObject(modelPage),
+    description: "列出宿主配置的 Provider 和模型名称。每行一个模型，超过 256 字符的名称以省略号结尾。用 nextCursor 继续读取。",
+    async run({ cursor = 0, limit = 10 }, { signal }): Promise<Result<ModelCatalogPage>> {
       try {
         const result = await waitWithSignal(signal, () => providers.list())
         if (!result.ok) return failure("读取模型目录失败")
@@ -93,5 +96,6 @@ export function registerModelCatalogTool(registry: ToolRegistry, providers: Pick
         }
         return success({ items, nextCursor: null })
       } catch { return failure(signal.aborted ? "读取模型目录已取消" : "读取模型目录失败") }
-    }))
+    }
+  })
 }

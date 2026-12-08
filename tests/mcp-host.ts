@@ -10,31 +10,30 @@ import { createMcpSessionTools } from "../src/adapters/mcp/server.js"
 
 test("host selects session capabilities and owns each request signal", async () => {
   let opens = 0
-  const api = createMcpSessionTools({ capabilities: ["resume"], open: signal => {
+  const api = createMcpSessionTools({ capabilities: ["answer"], open: signal => {
     opens++
     return {
-      async run() { throw new Error("Unexpected run") },
-      async resume(callId, answers) {
+      async send() { throw new Error("Unexpected send") },
+      async answer(callId, answers) {
         if (callId === "wait") {
           await once(signal, "abort")
           return failure("cancelled")
         }
         assert.equal(answers[0].text, "yes")
-        return success({ status: "waiting_approval", pending: { approvalId: "a", preview: "Write",
-          preconditionToken: "private", call: { id: "internal", name: "write", args: { private: true } } } })
+        return success({ status: "suspended" as const, suspension: { reason: "approval" as const, callId: "c1", preview: "Write", token: "private" } })
       }
     }
   } })
-  assert.deepEqual(api.listTools().tools.map(tool => tool.name), ["smith_resume"])
+  assert.deepEqual(api.listTools().tools.map(tool => tool.name), ["smith_answer"])
   const controller = new AbortController()
-  assert((await api.callTool("smith_run", { input: "text" }, controller.signal)).isError)
-  assert((await api.callTool("smith_resume", { sessionId: "other", callId: "t", answers: [] }, controller.signal)).isError)
+  assert((await api.callTool("smith_send", { text: "text" }, controller.signal)).isError)
+  assert((await api.callTool("smith_answer", { sessionId: "other", callId: "t", answers: [] }, controller.signal)).isError)
   assert.equal(opens, 0)
-  const first = api.callTool("smith_resume", { callId: "wait", answers: [] }, controller.signal)
-  assert((await api.callTool("smith_resume", { callId: "another", answers: [] }, controller.signal)).isError)
+  const first = api.callTool("smith_answer", { callId: "wait", answers: [] }, controller.signal)
+  assert((await api.callTool("smith_answer", { callId: "another", answers: [] }, controller.signal)).isError)
   controller.abort()
   assert((await first).isError)
-  const result = await api.callTool("smith_resume", { callId: "ok", answers: [{ questionId: "q", text: "yes" }] },
+  const result = await api.callTool("smith_answer", { callId: "ok", answers: [{ questionId: "q", text: "yes" }] },
     new AbortController().signal)
   assert.equal(result.isError, false)
   assert(!JSON.stringify(result).includes("private"))
@@ -66,16 +65,16 @@ test("MCP stdio negotiates a version and calls the real Smith session", { timeou
   assert.deepEqual(initialized.capabilities, { tools: {} })
   write({ method: "notifications/initialized" }, { id: 3, method: "tools/list" })
   const list = (await read(3)).result.tools
-  assert.deepEqual(list.map((tool: { name: string }) => tool.name), ["smith_run"])
+  assert.deepEqual(list.map((tool: { name: string }) => tool.name), ["smith_send"])
   assert.equal(list[0].inputSchema.additionalProperties, false)
-  write({ id: 4, method: "tools/call", params: { name: "smith_resume", arguments: {} } })
+  write({ id: 4, method: "tools/call", params: { name: "smith_answer", arguments: {} } })
   assert.equal((await read(4)).error.code, -32602)
-  write({ id: 5, method: "tools/call", params: { name: "smith_run", arguments: { input: "x", sessionId: "other" } } })
+  write({ id: 5, method: "tools/call", params: { name: "smith_send", arguments: { text: "x", sessionId: "other" } } })
   assert((await read(5)).result.isError)
-  write({ id: 6, method: "tools/call", params: { name: "smith_run", arguments: { input: "cancel me" } } },
+  write({ id: 6, method: "tools/call", params: { name: "smith_send", arguments: { text: "cancel me" } } },
     { method: "notifications/cancelled", params: { requestId: 6 } }, { id: 7, method: "ping" })
   assert.deepEqual((await read(7)).result, {})
-  write({ id: 8, method: "tools/call", params: { name: "smith_run", arguments: { input: "hello Smith" } } })
+  write({ id: 8, method: "tools/call", params: { name: "smith_send", arguments: { text: "hello Smith" } } })
   const answer = (await read(8)).result
   assert.equal(answer.isError, false)
   assert.deepEqual(answer.structuredContent.data, { status: "done", text: "hello Smith" })

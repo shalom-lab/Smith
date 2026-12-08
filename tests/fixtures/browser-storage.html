@@ -3,9 +3,8 @@
 <title>Smith browser persistence test</title>
 <script type="importmap">{"imports":{"zod":"/node_modules/zod/index.js"}}</script>
 <script type="module">
-  import { BrowserOwnership, SessionManager, IndexedDBStorage, Smith, StoredSessions, getSessionStatus, success } from "/dist/src/index.js"
-  import { StorageWorkspaceFiles } from "/dist/src/workspace/storage.js"
-  import { BrowserDirectoryWorkspaceFiles } from "/dist/src/workspace/browser-directory.js"
+  import { BrowserDirectoryWorkspaceFiles, BrowserLock, IndexedDBStorage, SessionManager, Smith, StorageWorkspaceFiles,
+    StoredSessions, getSessionStatus, success } from "/dist/src/index.js"
 
   const value = result => {
     if (!result.ok) throw Error(result.msg)
@@ -15,22 +14,23 @@
   try {
     const resumeId = new URLSearchParams(location.search).get("resume")
     const storage = value(await IndexedDBStorage.open({ name: "smith-browser-test" }))
-    const owner = new BrowserOwnership("smith-browser-test")
-    const sessions = new StoredSessions(storage, undefined, owner)
+    const lock = new BrowserLock("smith-browser-test")
+    const sessions = new StoredSessions(storage, undefined, lock)
     const chats = new SessionManager(storage, sessions)
     const id = resumeId ?? value(await chats.create({ systemPrompt: "test" })).id
     const channel = new BroadcastChannel("smith-browser-test")
     const fileStore = value(await IndexedDBStorage.open({ name: "smith-browser-workspace" }))
-    const files = new StorageWorkspaceFiles(fileStore, "shared project")
+    const files = new StorageWorkspaceFiles(fileStore, "shared project", lock)
     const signal = new AbortController().signal
     const binding = modelName => ({
       model: { providerId: "fixture", modelName }, supportsTools: true,
       budget: { window: 16000, reserve: 128, monotonic: true, count: r => JSON.stringify(r).length },
-      adapter: { async generate() {
-        return success(modelName === "second" ? { role: "assistant", content: "finished" } : {
-          role: "assistant", content: "", calls: [{ id: "q", name: "ask_user",
-            args: { questions: [{ kind: "text", id: "message", prompt: "Continue?" }] } }]
-        })
+      adapter: { async generate({ messages }) {
+        const last = messages.at(-1)
+        if (last?.role === "tool") return success({ role: "assistant", content: "answered by " + modelName })
+        if (last?.role === "user" && last.content === "again") return success({ role: "assistant", content: "replied by " + modelName })
+        return success({ role: "assistant", content: "", calls: [{ id: "q", name: "ask_user",
+          args: { questions: [{ kind: "text", id: "message", prompt: "Continue?" }] } }] })
       } }
     })
     const runtime = new Smith({ sessions, currentModel: () => binding("first"),
@@ -51,20 +51,20 @@
       if ((await mount.writeText("docs/草稿.md", "stale", first.revision, signal)).code !== 409 ||
           value(await mount.readText("docs/草稿.md", signal)).text !== "用户自行保存的正文")
         throw Error("Directory adapter did not preserve an intervening edit")
-      const history = Array.from({ length: 96 }, (_, i) => [
+      const messages = Array.from({ length: 96 }, (_, i) => [
         { role: "user", content: "question " + i }, { role: "assistant", content: "x".repeat(160) }
-      ]).flat()
-      value(await sessions.save(id, { prompt: "test", history, expanded: [],
-        remaining: [], pending: null, active: false, rounds: 0 }))
+      ]).flat().map((message, i) => ({ ...message, id: "seed-" + i }))
+      value(await sessions.replace(id, { conversation: { prompt: "test", messages, offset: 0 },
+        task: null, unverified: [], approvalRules: [] }))
       for (const key of ["p\uffff", "p\uffffx", "q", "\uffff"]) value(await storage.set(key, 1))
       if (value(await storage.keys("p\uffff")).join() !== "p\uffff,p\uffffx" ||
         value(await storage.keys("\uffff")).length !== 1) throw Error("IndexedDB prefix range is incorrect")
-      const result = value(await runtime.run("ask"))
-      if (result.status !== "waiting_user_reply") throw Error("Expected a durable pending question")
-      value(await chats.setModel(id, "fixture", "second"))
+      const result = value(await runtime.send("ask"))
+      if (result.status !== "suspended" || result.suspension.reason !== "question") throw Error("Expected a durable pending question")
+      value(await chats.setModel(id, { providerId: "fixture", modelName: "second" }))
       storage.close()
       const { revision } = value(await files.writeText("report.md", "first version", null, signal))
-      value(await owner.runExclusive(id, async () => {
+      value(await lock.run(id, async () => {
         const checked = new Promise(resolve => channel.onmessage = resolve)
         if (!window.open("/?resume=" + encodeURIComponent(id))) throw Error("Could not open the second tab")
         await checked
@@ -73,8 +73,8 @@
       const change = await files.writeText("report.md", "first tab", revision, signal)
       channel.postMessage(change.code)
     } else {
-      const claimed = await owner.tryRunExclusive(id, async () => success(true))
-      if (claimed !== undefined) throw Error("Second tab acquired a lock still held in the first tab")
+      if (!value(await lock.isHeld(id)) || await lock.tryRun(id, async () => success(true)) !== null)
+        throw Error("Second tab acquired a lock still held in the first tab")
       const { revision } = value(await files.readText("report.md", signal))
       const peerCode = new Promise(resolve => channel.onmessage = event => resolve(event.data))
       channel.postMessage("lock observed")
@@ -82,15 +82,19 @@
       if ([await peerCode, change.code].sort().join() !== "0,409" ||
         value(await files.readText("report.md", signal)).text !== (change.ok ? "second tab" : "first tab"))
         throw Error("Cross-tab workspace write lost the approved file revision")
-      const state = value(await sessions.load(id))
-      if (state.history[0]?.content !== "question 0" || !value(await sessions.loadRecent(id)).historyOffset)
+      const { offset } = value(await sessions.read(id)).snapshot.conversation
+      if (!offset || value(await sessions.readHistory(id, offset, offset)).messages[0]?.content !== "question 0")
         throw Error("Second tab did not recover archived history")
-      const checkpoint = value(await getSessionStatus(sessions, id))
-      if (checkpoint?.status !== "waiting_user_reply") throw Error("Second tab did not recover the pending question")
-      const result = value(await runtime.resume(checkpoint.pending.callId, [{ questionId: "message", text: "yes" }]))
-      const end = value(await sessions.load(id))
-      if (result.status !== "done" || result.text !== "finished" || end.active || end.taskId !== state.taskId)
-        throw Error("Second tab could not resume the original task")
+      const status = value(await getSessionStatus(sessions, id))
+      if (status?.state.status !== "suspended" || status.state.suspension.reason !== "question")
+        throw Error("Second tab did not recover the pending question")
+      const { callId } = status.state.suspension
+      const answered = value(await runtime.command({ kind: "answer", callId, answers: [{ questionId: "message", text: "yes" }] }))
+      if (answered.status !== "done" || answered.text !== "answered by first" || value(await sessions.read(id)).snapshot.task)
+        throw Error("Second tab could not finish the original task on its bound model")
+      const next = value(await runtime.send("again"))
+      if (next.status !== "done" || next.text !== "replied by second")
+        throw Error("The saved model selection did not apply to the next task")
       storage.close()
       await fetch("/result", { method: "POST", body: "passed" })
     }

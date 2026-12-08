@@ -1,5 +1,5 @@
-import type { AgentEvent, AgentStandardEvent, EventOrigin, EventSink } from "../interfaces/events.js"
-export type { AgentEvent, AgentStandardEvent, EventOrigin, EventSink } from "../interfaces/events.js"
+import type { AgentEvent, AgentStandardEvent, EventOrigin, EventSink, HostEvent, KernelEvent } from "../interfaces/events.js"
+export type { AgentEvent, AgentStandardEvent, EventOrigin, EventSink, HostEvent, KernelEvent } from "../interfaces/events.js"
 
 /** Notify observers after a commit. A custom sink can throw or return a rejected promise. */
 export function emitSafely(sink: EventSink | undefined, event: AgentEvent, origin?: EventOrigin): void {
@@ -9,18 +9,31 @@ export function emitSafely(sink: EventSink | undefined, event: AgentEvent, origi
   } catch { /* Observers cannot roll back a committed mutation. */ }
 }
 
-const categories = {
-  config_changed: "status_change", prompts_changed: "status_change", providers_changed: "status_change",
-  default_model_changed: "status_change", projects_changed: "status_change", workspace_files_changed: "status_change", workspaces_changed: "status_change",
-  tool_registered: "status_change", tool_unregistered: "status_change", session_loaded: "status_change", session_saved: "status_change",
-  session_project_changed: "status_change", session_workspaces_changed: "status_change", session_model_changed: "status_change", notes_changed: "status_change", session_error: "error", error: "error", stopped: "status_change", waiting_user_reply: "status_change",
-  session_created: "status_change", session_renamed: "status_change", session_cleared: "status_change", session_deleted: "status_change",
-  waiting_approval: "status_change", input_queue_changed: "status_change",
-  model_capabilities: "status_change",
+export function emitKernel(sink: EventSink | undefined, event: KernelEvent, origin?: EventOrigin): void {
+  emitSafely(sink, event, origin)
+}
+
+export function emitHost(sink: EventSink | undefined, event: HostEvent, origin?: EventOrigin): void {
+  emitSafely(sink, event, origin)
+}
+
+const kernelCategories = {
+  tool_registered: "status_change", tool_unregistered: "status_change",
+  error: "error", stopped: "status_change", task_started: "status_change", suspended: "status_change",
   context_ready: "think",
   model_start: "status_change", model_end: "status_change", model_delta: "message", done: "message", output_truncated: "message",
   tool_call: "tool_call", tool_progress: "tool_call", tool_result: "tool_call"
-} as const satisfies Record<AgentEvent["type"], AgentStandardEvent["type"]>
+} as const satisfies Record<KernelEvent["type"], AgentStandardEvent["type"]>
+
+const hostCategories = {
+  config_changed: "status_change", prompts_changed: "status_change", providers_changed: "status_change",
+  default_model_changed: "status_change", projects_changed: "status_change", workspace_files_changed: "status_change",
+  session_saved: "status_change", session_error: "error", session_model_changed: "status_change", input_queue_changed: "status_change",
+  session_project_changed: "status_change", session_workspaces_changed: "status_change", notes_changed: "status_change",
+  session_created: "status_change", session_renamed: "status_change", session_cleared: "status_change", session_deleted: "status_change"
+} as const satisfies Record<HostEvent["type"], AgentStandardEvent["type"]>
+
+const categories = { ...kernelCategories, ...hostCategories }
 export class EventBus implements EventSink {
   private listeners = new Map<(event: AgentEvent, standard: AgentStandardEvent) => unknown, symbol>()
   subscribe(listener: (event: AgentEvent, standard: AgentStandardEvent) => unknown) {

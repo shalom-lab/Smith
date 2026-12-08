@@ -29,7 +29,7 @@ for (const protocol of ["chat", "responses"]) {
       smith.events.subscribe((event, standard) => {
         if (event.type === "model_end") reports.push(event.usage, standard.usage)
       })
-      const result = await smith.open({ sessionId: "usage", systemPrompt: "" }).run("hi")
+      const result = await smith.open({ sessionId: "usage", systemPrompt: "" }).send("hi")
       assert.deepEqual(result.data, { status: "done", text: "ok" }, result.msg)
       assert.deepEqual(reports, Array(2).fill({ inputTokens: 12, outputTokens: 0 }))
     })

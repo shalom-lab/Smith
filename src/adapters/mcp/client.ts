@@ -3,13 +3,16 @@ import { describe, failure, success } from "../../kernel/result.js"
 import { waitWithSignal } from "../../kernel/abort.js"
 import type { ToolRegistry } from "../../kernel/tools/registry.js"
 import { createToolResultParser } from "../../kernel/tools/results.js"
+import { defineTool } from "../../kernel/tools/definition.js"
 import type { Result } from "../../interfaces/result.js"
+import type { ToolDefinition } from "../../interfaces/tools.js"
 import type { McpToolClient, McpCatalogOptions, McpSchemaCompiler } from "../../interfaces/mcp.js"
 export type { McpToolClient, McpCatalogOptions, McpSchemaCompiler } from "../../interfaces/mcp.js"
 
 const jsonObject = z.record(z.string(), z.unknown())
 const pageSchema = z.object({
-  tools: z.array(z.object({ name: z.string().min(1), description: z.string().optional(), inputSchema: jsonObject })),
+  tools: z.array(z.object({ name: z.string().min(1), description: z.string().optional(), inputSchema: jsonObject,
+    annotations: z.looseObject({ readOnlyHint: z.boolean().optional(), idempotentHint: z.boolean().optional() }).optional() })),
   nextCursor: z.string().min(1).optional()
 })
 const resultSchema = z.object({
@@ -79,15 +82,19 @@ async function modelToolName(namespace: string, name: string) {
   return candidate.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 46) + "__" + suffix
 }
 
-/** The discovery signal bounds this call. Use connectionSignal to retire the catalog on disconnect. */
+/**
+ * 列出远端工具并整批注册。远端声明 readOnlyHint 的按只读处理，声明 idempotentHint 的按幂等处理；
+ * 其余工具停止或崩溃后无法核实，checkOutcome 返回结果未知。discovery 信号只限制这次列目录，
+ * connectionSignal 结束时撤下这条连接的全部工具。
+ */
 export async function registerMcpTools(registry: ToolRegistry, namespace: string, client: McpToolClient,
   signal: AbortSignal, options: McpSchemaCompiler | McpCatalogOptions = {}): Promise<Result<string[]>> {
   try {
     if (!namespace.trim()) return failure("缺少 MCP 服务名称")
-    const { compileSchema = compileWithZod, guardFor, categoryFor, connectionSignal, maxPages = 64, maxTools = 1024 } =
+    const { compileSchema = compileWithZod, approvalFor, categoryFor, connectionSignal, timeoutMs, maxPages = 64, maxTools = 1024 } =
       typeof options === "function" ? { compileSchema: options } : options
     if (![maxPages, maxTools].every(n => Number.isSafeInteger(n) && n > 0)) return failure("MCP 目录上限须为正整数")
-    const entries: Parameters<ToolRegistry["registerCatalog"]>[0][number][] = []
+    const tools: ToolDefinition[] = []
     const discovery = connectionSignal ? AbortSignal.any([signal, connectionSignal]) : signal
     const callRemote = client.callTool.bind(client)
     const cursors = new Set<string>()
@@ -97,43 +104,38 @@ export async function registerMcpTools(registry: ToolRegistry, namespace: string
       const raw = await waitWithSignal(discovery, () => client.listTools(cursor === undefined ? {} : { cursor }, { signal: discovery }))
       discovery.throwIfAborted()
       if (raw && typeof raw === "object" && "tools" in raw && Array.isArray(raw.tools) &&
-          raw.tools.length > maxTools - entries.length) return failure("MCP 目录超过工具数上限")
+          raw.tools.length > maxTools - tools.length) return failure("MCP 目录超过工具数上限")
       const page = pageSchema.parse(raw)
       for (const tool of page.tools) {
         if (tool.inputSchema.type !== "object") return failure("MCP 工具输入必须为对象：" + tool.name)
         const inputSchema = structuredClone(tool.inputSchema)
         const validate = compileSchema(inputSchema)
-        const parseArgs = (input: unknown) => {
-          const args = jsonObject.safeParse(input)
-          if (!args.success) return failure("MCP 工具输入必须为对象")
+        const input = z.unknown().transform((value, ctx) => {
+          const args = jsonObject.safeParse(value)
+          if (!args.success) { ctx.addIssue({ code: "custom", message: "MCP 工具输入必须为对象" }); return z.NEVER }
           const checked = parseValidationResult(validate(args.data), tool.name + ".validate")
-          return checked.ok ? success(args.data) : checked
+          if (!checked.ok) { ctx.addIssue({ code: "custom", message: checked.msg }); return z.NEVER }
+          return args.data
+        })
+        const readOnly = tool.annotations?.readOnlyHint === true
+        const idempotent = tool.annotations?.idempotentHint === true
+        const meta = {
+          name: await modelToolName(namespace, tool.name), description: tool.description ?? tool.name, input, inputSchema,
+          ...(categoryFor?.(tool.name) !== undefined && { category: categoryFor(tool.name) }),
+          capabilities: client.capabilities?.(tool.name) ?? ["network" as const],
+          ...(readOnly && { readOnly }), ...(idempotent && { idempotent }), ...(timeoutMs !== undefined && { timeoutMs }),
+          ...(!readOnly && !idempotent && { checkOutcome: async () => success({ status: "unknown" as const }) })
         }
-        const hostGuard = guardFor?.(tool.name)
-        const prepare = hostGuard?.prepare.bind(hostGuard)
-        const commit = hostGuard?.executeApproved.bind(hostGuard)
-        entries.push({
-          name: await modelToolName(namespace, tool.name), description: tool.description ?? tool.name, inputSchema,
-          source: { kind: "mcp", namespace, remoteName: tool.name }, category: categoryFor?.(tool.name),
-          capabilities: client.capabilities?.(tool.name) ?? ["network"],
-          guard: prepare && commit && {
-            revision: hostGuard?.revision,
-            async prepare(input, signal, execution) {
-              const args = parseArgs(input)
-              return args.ok ? prepare(args.data, signal, execution) : args
-            },
-            async executeApproved(input, token, signal, progress, context) {
-              const args = parseArgs(input)
-              return args.ok ? commit(args.data, token, signal, progress, context) : args
-            }
-          },
-          async handler(input, signal, _progress, context) {
-            const args = parseArgs(input)
-            if (!args.ok) return args
-            signal.throwIfAborted()
-            const result = resultSchema.parse(await callRemote({ name: tool.name, arguments: args.data },
-              { signal, operationId: context.operationId }))
-            signal.throwIfAborted()
+        const approval = approvalFor?.(tool.name)
+        tools.push(approval ? defineTool({
+          ...meta, ...(approval.approvalId !== undefined && { approvalId: approval.approvalId }),
+          prepare: (args, ctx) => approval.prepare(args, ctx),
+          commit: (args, token, ctx) => approval.commit(args, token, ctx)
+        }) : defineTool({
+          ...meta,
+          async run(args, { signal: callSignal, operationId }) {
+            const result = resultSchema.parse(await callRemote({ name: tool.name, arguments: args }, { signal: callSignal, operationId }))
+            callSignal.throwIfAborted()
             if (result.isError) {
               const msg = result.content.filter(block => block.type === "text" && typeof block.text === "string")
                 .map(block => block.text).join("\n")
@@ -141,7 +143,7 @@ export async function registerMcpTools(registry: ToolRegistry, namespace: string
             }
             return success(result)
           }
-        })
+        }))
       }
       cursor = page.nextCursor
       if (cursor !== undefined) {
@@ -150,7 +152,7 @@ export async function registerMcpTools(registry: ToolRegistry, namespace: string
       }
     } while (cursor !== undefined)
     discovery.throwIfAborted()
-    const added = registry.registerCatalog(entries, connectionSignal)
-    return added.ok ? success(entries.map(entry => entry.name)) : added
+    const added = registry.registerAll(tools, { source: { kind: "mcp", namespace }, ...(connectionSignal && { connection: connectionSignal }) })
+    return added.ok ? success(tools.map(tool => tool.name)) : added
   } catch (error) { return failure(describe(error)) }
 }

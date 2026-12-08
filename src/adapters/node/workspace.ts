@@ -3,13 +3,13 @@ import { constants, realpathSync, statSync, type BigIntStats } from "node:fs"
 import { access, link, lstat, open, opendir, realpath, rename, unlink, type FileHandle } from "node:fs/promises"
 import { join, relative, resolve } from "node:path"
 import { failure, success } from "../../kernel/result.js"
-import { MemoryOwnership } from "../../kernel/session/ownership.js"
+import { MemoryLock } from "../../kernel/session/lock.js"
 import { MAX_WORKSPACE_BYTES, validateWorkspaceText } from "../../workspace/files.js"
 import { validateNativeWorkspacePath, withWorkspaceCleanup } from "../../workspace/native-policy.js"
 import type { Result } from "../../interfaces/result.js"
 import type { WorkspaceEntry, WorkspaceFiles, WorkspaceText, WorkspaceWrite } from "../../interfaces/workspace.js"
 
-const localWriters = new MemoryOwnership()
+const localWriters = new MemoryLock()
 const lockName = ".smith-workspace.lock"
 const noFollow = constants.O_NOFOLLOW ?? 0
 const nonBlocking = constants.O_NONBLOCK ?? 0
@@ -162,7 +162,7 @@ export class NodeWorkspaceFiles implements WorkspaceFiles {
       const first = await this.target(path)
       if (!first.ok) return first
       const { parent } = first.data
-      return await localWriters.runExclusive(parent, async () => {
+      return await localWriters.run(parent, async () => {
         try {
           signal.throwIfAborted()
           const target = await this.target(path)

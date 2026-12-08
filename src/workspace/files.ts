@@ -1,5 +1,5 @@
 import { failure, success } from "../kernel/result.js"
-import { emitSafely } from "../kernel/events.js"
+import { emitHost } from "../kernel/events.js"
 import type { Result } from "../interfaces/result.js"
 import type { EventSink } from "../interfaces/events.js"
 import type { WorkspaceDirectoryListing, WorkspaceFiles } from "../interfaces/workspace.js"
@@ -14,7 +14,7 @@ export function withWorkspaceEvents(files: WorkspaceFiles, workspaceId: string, 
     readText: files.readText.bind(files),
     async writeText(path, text, expectedRevision, signal) {
       const result = await files.writeText(path, text, expectedRevision, signal)
-      if (result.ok) emitSafely(events, { type: "workspace_files_changed", workspaceId, detail: "工作区文件已更新" })
+      if (result.ok) emitHost(events, { type: "workspace_files_changed", workspaceId, detail: "工作区文件已更新" })
       return result
     }
   }

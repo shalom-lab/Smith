@@ -3,17 +3,18 @@ import test from "node:test"
 import { z } from "zod"
 import { EventBus, type AgentEvent, type AgentStandardEvent } from "../src/kernel/events.js"
 import { failure, success } from "../src/kernel/result.js"
-import { AgentRuntime } from "../src/kernel/runtime/agent.js"
+import { defineTool } from "../src/kernel/tools/definition.js"
 import { SessionNotes } from "../src/session/notes.js"
 import { MemorySessions } from "../src/session/store.js"
 import { MemoryStorage, type IStorage } from "../src/kernel/storage/storage.js"
-import { registerNoteTools } from "../src/session/tools/notes.js"
-import { STALE_APPROVAL, ToolRegistry, type Grant } from "../src/kernel/tools/registry.js"
-import { currentTestModel } from "./fixtures/binding.js"
+import { noteTools } from "../src/session/tools/notes.js"
+import { ToolRegistry } from "../src/kernel/tools/registry.js"
+import { UNKNOWN_OUTCOME } from "../src/interfaces/task.js"
+import { harness, call as reply, say, toolbox } from "./fixtures/runtime.js"
 
 const note = { title: "架构决定", body: "  采用可插拔的会话存储。\n" }
-const scope = { sessionId: "one", executionId: "task" }
-const signal = new AbortController().signal
+const scope = { sessionId: "one", taskId: "task" }
+const ask = { visibility: "resident", permission: "ask" } as const
 
 test("hosts share immutable session notes, list only summaries, and resume with an append-stable cursor", async () => {
   const storage = new MemoryStorage()
@@ -46,7 +47,8 @@ test("an interrupted publish stays hidden and its body is reclaimed even on a dr
       if (present.data === null) return failure("already absent")
       if (failRemove && key.endsWith(",1]")) { failRemove = false; return failure("interrupted cleanup") }
       return backing.remove(key)
-    }
+    },
+    applyBatch: changes => backing.applyBatch(changes)
   }
   const changes: AgentEvent[] = []
   const writer = new SessionNotes(storage, undefined, { emit(event) { changes.push(event) } })
@@ -72,7 +74,7 @@ test("a lost commit acknowledgment returns the persisted receipt", async () => {
   const backing = new MemoryStorage()
   let writes = 0, notifications = 0
   const store = new SessionNotes({
-    get: key => backing.get(key), remove: key => backing.remove(key),
+    get: key => backing.get(key), remove: key => backing.remove(key), applyBatch: changes => backing.applyBatch(changes),
     async set(key, value) {
       const committed = await backing.set(key, value)
       if (++writes === 3) throw Error("ack lost")
@@ -95,10 +97,8 @@ test("host and model consumers observe only committed changes through the standa
     events.emit(event)
     if (undeliverable) throw Error("observer failed")
   } })
-  const registry = new ToolRegistry()
-  assert.ok(registerNoteTools(registry, notes).ok)
-  const tools = registry.scope(new Map([["save_note", "resident"]]))
-  const save = () => tools.execute("save_note", note, [], signal, undefined, "op", scope)
+  const tools = toolbox(noteTools(notes), { tools: { save_note: "resident" } })
+  const save = () => tools.call("save_note", note, { operationId: "op", task: scope })
   assert.ok((await save()).ok)
   assert.ok((await save()).ok)
   assert.ok((await notes.save(scope.sessionId, note, { operationId: "op" })).ok)
@@ -109,69 +109,54 @@ test("host and model consumers observe only committed changes through the standa
     [["notes_changed", "status_change", "one", "saved"], ["notes_changed", "status_change", "one", "cleared"]])
 })
 
-test("note tools respect independent grants, bind approval to the payload and scope, and install atomically", async () => {
-  const notes = new SessionNotes(new MemoryStorage()), registry = new ToolRegistry()
-  assert.ok(registerNoteTools(registry, notes).ok)
-  const grants = new Map<string, Grant>([["save_note", { permission: "ask", visibility: "resident" }]])
-  const tools = registry.scope(grants)
-  assert.equal((await tools.execute("save_note", note, [], signal, undefined, "op", scope)).ok, false)
-  assert.equal((await tools.prepare("save_note", { ...note, sessionId: "two" }, [], signal, undefined, scope)).ok, false)
-  assert.equal((await tools.prepare("save_note", note, [], signal)).ok, false)
-  const preview = (await tools.prepare("save_note", note, [], signal, undefined, scope)).data!
-  assert.ok(preview.preview.includes(note.title))
-  const commit = (input = note, execution = scope) =>
-    tools.executeApproved("save_note", input, preview.preconditionToken, [], signal, undefined, "op", execution)
-  assert.equal((await commit({ ...note, title: "另一标题" })).code, STALE_APPROVAL)
-  assert.equal((await commit(note, { ...scope, sessionId: "two" })).code, STALE_APPROVAL)
-  assert.equal((await commit(note, { ...scope, executionId: "other-task" })).code, STALE_APPROVAL)
+test("note tools respect independent grants, bind approval to the payload and task, and install atomically", async () => {
+  const notes = new SessionNotes(new MemoryStorage())
+  const tools = toolbox(noteTools(notes), { tools: { save_note: ask } })
+  const asked = await tools.dispatch("save_note", note, { operationId: "op", task: scope })
+  assert.ok(asked.kind === "approval")
+  assert.ok(asked.preview.preview.includes(note.title))
+  assert.equal((await tools.call("save_note", { ...note, sessionId: "two" }, { task: scope })).code, 400)
+  const commit = (input = note, task = scope) =>
+    tools.dispatch("save_note", input, { operationId: "op", task, approvedToken: asked.preview.token })
+  for (const changed of [commit({ ...note, title: "另一标题" }), commit(note, { ...scope, sessionId: "two" }),
+    commit(note, { ...scope, taskId: "other-task" })]) assert.equal((await changed).kind, "approval")
+  assert.deepEqual(await notes.list(scope.sessionId), success({ items: [], nextCursor: null }))
   const saved = await commit()
-  assert.equal(saved.ok, true)
-  assert.deepEqual(await tools.checkOutcome("save_note", note, "op", signal, scope),
-    success({ status: "completed", result: saved }))
-  assert.deepEqual(await tools.checkOutcome("save_note", note, "op", signal, { ...scope, sessionId: "two" }),
-    success({ status: "unknown" }))
-  assert.equal((await tools.execute("read_note", { id: "op" }, [], signal, undefined, "read", scope)).ok, false)
-  grants.clear()
-  grants.set("read_note", "resident")
-  assert.equal((await tools.checkOutcome("save_note", note, "op", signal, scope)).ok, false)
-  assert.equal((await tools.execute("read_note", { id: "op" }, [], signal, undefined, "read", scope)).ok, true)
-  assert.equal((await tools.execute("read_note", { id: "op" }, [], signal, undefined, "read",
-    { ...scope, sessionId: "two" })).code, 404)
+  assert.ok(saved.kind === "done" && saved.result.ok)
+  const check = (task = scope) => tools.dispatcher.checkOutcome({ id: "c", name: "save_note", args: note },
+    { signal: new AbortController().signal, operationId: "op", task, expanded: [], approvalRules: [], progress() {}, expand() {} })
+  assert.deepEqual(await check(), success({ status: "completed", result: saved.result }))
+  assert.deepEqual(await check({ ...scope, sessionId: "two" }), success({ status: "unknown" }))
+  assert.equal((await tools.call("read_note", { id: "op" }, { task: scope })).code, 403)
+  const readable = toolbox(noteTools(notes), { tools: { read_note: "resident" } })
+  assert.equal((await readable.call("read_note", { id: "op" }, { task: scope })).ok, true)
+  assert.equal((await readable.call("read_note", { id: "op" }, { task: { ...scope, sessionId: "two" } })).code, 404)
   const conflict = new ToolRegistry()
-  assert.ok(conflict.register("read_note", "Existing tool", z.object({}), async () => success(null)).ok)
-  assert.equal(registerNoteTools(conflict, notes).ok, false)
-  assert.equal(conflict.describe("save_note"), undefined)
-  assert.equal(conflict.describe("list_notes"), undefined)
-  assert.equal(registry.describe("save_note")?.source.kind, "builtin")
+  assert.ok(conflict.register(defineTool({ name: "read_note", description: "Existing tool", readOnly: true, input: z.object({}), run: async () => success(null) })).ok)
+  assert.equal(conflict.registerAll(noteTools(notes)).ok, false)
+  assert.equal(conflict.get("save_note"), undefined)
+  assert.equal(conflict.get("list_notes"), undefined)
+  assert.equal(readable.registry.info("save_note")?.category, "note")
 })
 
-test("reopening with a new registry reissues the preview, then an interrupted write is reconciled without another append", async () => {
+test("a note approval survives reopening, and an interrupted save is verified without another append", async () => {
   const storage = new MemoryStorage(), sessions = new MemorySessions()
   const notes = new SessionNotes(storage)
-  const call = { id: "save", name: "save_note", args: note }
-  const grants = new Map<string, Grant>([["save_note", { visibility: "resident", permission: "ask" }]])
-  const open = () => {
-    const registry = new ToolRegistry()
-    assert.ok(registerNoteTools(registry, new SessionNotes(storage)).ok)
-    return new AgentRuntime({ sessions, sessionId: "s", systemPrompt: "", tools: registry.scope(grants),
-      maxModelRequests: 4,
-      ...currentTestModel({ async generate(request) {
-        return request.messages.at(-1)?.role === "user" ? success({ role: "assistant", content: "", calls: [call] }) :
-          success({ role: "assistant", content: "saved" })
-      } }, { budget: { window: 12000, reserve: 200, count: r => JSON.stringify(r).length } }) })
-  }
-  const first = (await open().run("save")).data
-  assert.ok(first?.status === "waiting_approval")
-  const resumed = open()
-  const replacement = (await resumed.approvals.approve(first.pending.approvalId)).data
-  assert.ok(replacement?.status === "waiting_approval")
-  assert.notEqual(replacement.pending.approvalId, first.pending.approvalId)
+  const open = (steps = [() => say("saved")]) => harness({ sessions, tools: noteTools(new SessionNotes(storage)),
+    grants: { tools: { save_note: ask } }, steps }).open({ sessionId: "s" })
+  const first = (await open([() => reply("save_note", note, "save")]).send("save")).data
+  assert.ok(first?.status === "suspended" && first.suspension.reason === "approval")
   assert.deepEqual(await notes.list("s"), success({ items: [], nextCursor: null }))
-  assert.equal((await resumed.approvals.approve(replacement.pending.approvalId)).data?.status, "done")
+  const resumed = open()
+  assert.equal((await resumed.command({ kind: "approve", callId: "save" })).data?.status, "done")
   const saved = (await notes.list("s")).data!.items[0]
-  await sessions.save("s", { prompt: "", active: true, taskId: "interrupted", rounds: 1,
-    pending: null, remaining: [], expanded: [], inFlight: call, operationId: saved.id,
-    history: [{ role: "assistant", content: "", calls: [call] }] })
-  assert.deepEqual(await open().operations.check(saved.id), success({ status: "completed", result: success(saved) }))
+  const record = (await sessions.read("s")).data!
+  const index = record.snapshot.conversation.offset + record.snapshot.conversation.messages.length
+  await sessions.commit("s", {
+    append: [{ id: "lost", role: "tool", callId: "save", result: failure("结果未知", UNKNOWN_OUTCOME) }],
+    unverified: [{ operationId: saved.id, taskId: "interrupted", call: { id: "save", name: "save_note", args: note }, historyIndex: index }]
+  })
+  assert.deepEqual(await open().checkOperation(saved.id), success({ status: "completed", result: success(saved) }))
   assert.equal((await notes.list("s")).data?.items.length, 1)
+  assert.equal((await sessions.read("s")).data?.snapshot.unverified.length, 0)
 })

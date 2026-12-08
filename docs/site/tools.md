@@ -1,51 +1,137 @@
 # 工具与权限
 
-> **通俗解释**：工具让模型能做实际工作。宿主决定模型能看见和使用哪些工具，敏感操作还可以先交给人确认。
+> **通俗解释**：工具让模型能做实际工作。宿主决定模型能看见和使用哪些工具，有副作用的操作还可以先交给人确认。
 
-工具作者负责描述参数和实现执行逻辑，宿主负责注册和授权，运行时只拿到当前会话的 `ScopedTools`。例如，同一个注册表可以给一个会话授予文件读取能力，给另一个会话授予需要审批的写入能力。
+工具作者写一份定义，宿主注册并授权，运行时只拿到这个会话的分发器。例如，同一个注册表可以给一个会话授予文件读取，给另一个会话授予需要审批的写入。
 
-## 注册、发现与执行
+## 一个工具就是一份定义
 
-> **通俗解释**：先把工具登记好、设好权限，模型才可以按名字请求使用。
+所有工具都用 `defineTool` 定义、用 `registry.registerAll` 注册，区别只在定义里填了哪些字段。
 
-| 接口 | 调用关系与约束 |
+| 字段 | 必需 | 含义 |
+| --- | --- | --- |
+| `name`、`description` | 是 | 工具名和给模型看的用途说明 |
+| `input` | 是 | 参数的 zod schema，本地工具和 MCP 工具走同一套校验 |
+| `inputSchema` | 否 | 给模型看的 JSON Schema，默认由 `input` 生成；MCP 工具用它原样转交远端声明 |
+| `category` | 否 | 功能分类，用于展示和按分类授权 |
+| `capabilities` | 否 | 能力声明（`network`、`delete`），宿主可以按能力整体禁止 |
+| `readOnly` | 否 | 不改变任何外部状态。只读调用可以并行，停止后不需要核实 |
+| `idempotent` | 否 | 重复执行和执行一次效果相同 |
+| `timeoutMs` | 否 | 超时时间，由分发器统一实施 |
+| `run` | 二选一 | 直接执行 |
+| `prepare` 加 `commit` | 二选一 | 先只读地生成预览和 token，提交时核对 token 再写入 |
+| `approvalId` | 否 | 跨重启有效的审批标识。不提供时审批绑定到本次注册，重启后旧审批失效 |
+| `checkOutcome` | 否 | 停止或崩溃后，按 `operationId` 核实某次调用是否已经生效 |
+| `receipt` | 否 | 旧轮放不进窗口时留下的短纸条。同步函数，只看这次参数和结果；不提供时只留工具名、成败和错误码 |
+
+两条硬规则，注册时检查：
+
+- `run` 和 `prepare` 加 `commit` 只能二选一，类型上也互斥。
+- 有副作用的工具（没有声明 `readOnly`）必须声明 `idempotent` 或实现 `checkOutcome`。
+
+```ts
+const stats = defineTool({
+  name: "text_stats", description: "统计文本的字符数", readOnly: true,
+  input: z.strictObject({ text: z.string() }),
+  run: async ({ text }) => success(Array.from(text).length)
+})
+registry.registerAll([stats, ...fileTools(files, "notes")])
+```
+
+领域模块导出返回定义数组的函数，例如 `fileTools`、`noteTools`、`historyTools`、`planTool`、`sessionFileTools`、`projectFileTools`、`promptPresetTools`、`modelCatalogTool`、`diagnosticsTool`，宿主拿到后自己注册。工具运行时拿到的 `ToolContext` 只有取消信号、`operationId`、所属任务 `task` 和进度回调 `progress`；工具不能调用别的工具，复用逻辑时直接调用共享函数。
+
+历史始终保存完整的参数和结果。当前任务里的调用和结果原样发给模型。已经结束的旧工具轮放不下时，内核向工具要 `receipt`：文件工具只留路径、版本和目录 ID，不留正文。纸条为空、抛错或超过 512 字时，改留工具名、成败和错误码。模型需要全文时用 `search_history` 或 `read_file` 回读。
+
+## 授权：三个概念
+
+| 概念 | 是什么 |
 | --- | --- |
-| `ToolRegistry.register` | 宿主注册名称、描述、参数 schema 和处理函数。注册表校验模型传入的参数 |
-| `ToolGrants.get(name, registrationId?)` | 宿主按名称或绑定的安装实例返回授权。可见性为 resident、discoverable 或 internal；执行权限为 allow、ask 或 deny |
-| `ToolRegistry.scope(grants, policy)` | 生成 `ScopedTools`，供运行时列举、发现和调用工具。网络、删除能力还受会话策略约束 |
-| `OperationContext` | 处理函数通过 `operationId` 识别副作用，通过 `execution` 获取会话和任务范围；`invoke` 用于授权范围内的嵌套调用 |
+| `ToolRegistry` | 目录：系统里装了哪些工具。宿主注册 |
+| `ToolAccess` | 某个会话或角色的授权数据：各工具的可见性和权限，以及联网和删除策略。纯数据，由 `registry.access(rules, policy)` 构建 |
+| `ToolDispatcher` | 由 `registry.dispatcher(access, local)` 创建，是运行时唯一接触的工具对象 |
 
-## 写入审批
+授权规则可以按分类或按工具名写，按名称的规则优先：
 
-> **通俗解释**：修改文件这类有副作用的操作，可以先展示预览。用户批准后，内核再检查目标没变并执行。
+```ts
+const tools = registry.access({
+  categories: { files: "discoverable" },
+  tools: { read_file: "resident", write_file: { visibility: "resident", permission: "ask" } }
+}, { allowNetwork: false, allowDelete: false })
+smith.open({ sessionId, systemPrompt, tools: tools.data })
+```
 
-想观察工具真正写入的时机，可以运行[审批示例](./approval-walkthrough)。它在两次确认之间修改目标版本，让旧预览失效。
+可见性有两档：**常驻**（每次请求都把定义发给模型）和**可发现**（默认不发，模型用 `search_tools` 搜到后再用 `expand_tool` 展开，之后这个任务的请求都带上它）。权限有三档：允许、询问、拒绝。`ToolAccess` 里每个工具都带着构建时的 `registrationId`，工具被撤销或重新注册后旧授权自动失效，宿主按原规则重建即可。
 
-1. 宿主用 `registerGuarded` 注册 `GuardedTool<A, R>`。它的 `prepare(args, signal, execution?)` 只读，返回 `{ preview, preconditionToken }`。
-2. 运行时保存审批 ID、调用和预览。宿主显示 `waiting_approval`，把用户决定交给同一 `approvalId`。
-3. `executeApproved(args, expectedToken, signal, reportProgress, context)` 在提交时原子核对预览对应的状态。状态过期应返回 409。若宿主声明跨重启可用的审批绑定，目标或审批语义变化时必须更改其修订标识。
-4. 中断后，用 `registerOutcomeCheck` 注册的核实逻辑区分 `completed`、`not_completed` 和 `unknown`。结果未知时应交由宿主判断，自动重发可能让副作用执行两次。
+编排器给子 Agent 收窄权限时用 `narrowAccess(parent, child)` 生成更窄的 `ToolAccess`，再创建新的分发器。分发器本身没有状态，已展开的工具、授权范围这类任务级状态随 `DispatchContext` 传入。
 
-[工具注册与契约](https://github.com/shalom-lab/Smith/blob/83b3636/src/tools/registry.ts) · [审批测试](https://github.com/shalom-lab/Smith/blob/83b3636/tests/approval.ts)
+## 审批：能不能由工具决定，要不要由授权决定
 
-## 随内核提供的工具
+| 工具提供的能力 | 授权为允许 | 授权为询问 | 授权为拒绝 |
+| --- | --- | --- | --- |
+| 只有 `run` | 直接执行 | 不允许这样授权，构建授权时报错 | 不开放 |
+| 有 `prepare` 加 `commit` | 先预览后提交，不停下等人 | 预览后挂起，等用户批准再提交 | 不开放 |
 
-> **通俗解释**：这些是 Smith 已经附带的工具能力，宿主可按需注册。
+审批凭据绑定工具名、注册（或 `approvalId`）、所属任务和授权范围。批准时运行时带着凭据再分发一次：凭据对不上，或工具的 `commit` 返回 409（目标在审批期间变了），分发器会重新预览并再次挂起，不会提交过期的审批。
 
-| 工具组 | 状态与用途 |
+批准时可以选"本会话内不再询问"（`remember: true`），会在会话上记一条规则：工具名加目标挂载点。规则只能把"询问"放宽为"允许"，不能越过"拒绝"；项目授权版本变化或会话移出项目时自动失效。完整走一遍见[给工具接入审批](./approval-walkthrough)。
+
+## 一次调用的流程
+
+运行时每次只调用分发器的 `dispatch(call, ctx)`，分发器按固定顺序处理：
+
+1. **查找**：按名字找到定义，确认本任务可见（常驻或已展开）。工具已被撤销时返回 410。
+2. **校验参数**：用定义里的 schema 校验。
+3. **决定**：由 `ToolAccess` 和会话规则给出拒绝、允许或询问。
+4. **执行**：只有 `run` 的直接执行；有 `prepare` 加 `commit` 的先预览，允许时立即提交，询问时返回 `{ kind: "approval", preview }`。
+5. **规范化结果**：检查格式，超过大小上限的结果截断。
+
+工具可以返回 `{ suspend: ask }` 请求等用户回答，分发器把它转为 `{ kind: "suspend" }`，运行时据此挂起任务。运行时不认识任何具体的工具名。
+
+## 错误码
+
+分发器自己产生的错误码固定在 `TOOL_ERRORS` 里，工具自己的失败原样透传：
+
+| 错误码 | 含义 |
 | --- | --- |
-| 计划 | `PlanStore` 按会话和执行 ID 保存带版本的步骤。步骤状态为 pending、in_progress、completed；更新已有计划时核对版本 |
-| 历史与笔记 | 历史工具查询已有消息，笔记工具显式存取当前会话的笔记 |
-| 文件 | 单工作区工具绑定一个文件接口；项目工具还要核对任务可访问的目录与权限 |
-| MCP | 宿主装配 MCP 连接，将远端工具目录接入注册表，再经同一套授权与作用域调用 |
+| 403 `notGranted` | 没有授权、被拒绝、能力被策略禁止，或不在当前可见范围 |
+| 400 `invalidArgs` | 参数没有通过 schema 校验 |
+| 409 `stalePreview` | 需重新预览：提交时状态和预览时不一致 |
+| 408 `timeout` | 超过 `timeoutMs` |
+| 499 `cancelled` | 任务被停止 |
+| 410 `revoked` | 授权后工具被撤销或重新注册，例如 MCP 断线 |
+| 500 `failed` | 工具抛出异常，或结果不是 JSON 数据 |
 
-[计划工具](https://github.com/shalom-lab/Smith/blob/83b3636/src/tools/plan.ts) · [历史](https://github.com/shalom-lab/Smith/blob/83b3636/src/tools/history.ts) · [笔记](https://github.com/shalom-lab/Smith/blob/83b3636/src/tools/notes.ts) · [MCP 接入](https://github.com/shalom-lab/Smith/blob/83b3636/src/tools/mcp-host.ts)
+## 同一步里的多个调用
 
-### 计划怎样更新
+- 开头连续的只读调用并行执行。
+- 有副作用的调用按模型给出的顺序逐个执行，执行前先记账。
+- 写进历史的结果顺序与模型给出的调用顺序一致，与完成先后无关。
 
-> **通俗解释**：计划像一张有版本号的待办单。修改前先读最新版本，避免两个执行者互相覆盖进度。
+## 内置工具
 
-宿主通过 `registerPlanTool(registry, plans)` 安装工具。`plan` 的作用域来自本次工具执行；模型只提交命令。先发送 `{"action":"read"}`，新任务得到 `{"version":0,"steps":[]}`。随后用读到的版本提交完整步骤列表。
+| 工具 | 谁提供 | 作用 |
+| --- | --- | --- |
+| `search_tools`、`expand_tool` | 分发器，有可发现工具时出现 | 搜索和展开可发现的工具 |
+| `ask_user` | 运行时，`allowAskUser` 不为 `false` 时出现 | 返回挂起结果，让任务等用户回答；有委派时也可以转给角色回答 |
+| `spawn_agent` | 运行时，有委派且有获准角色时出现 | 委派子任务。子会话 ID 由父调用的 `operationId` 推出，`checkOutcome` 据此核实子任务 |
+| `report_status` | 宿主注册 `reportStatusTool` | 向界面报告一句进度 |
+
+## MCP
+
+> **通俗解释**：Smith 可以借用外部工具，也可以把当前会话能力提供给外部程序。宿主仍决定开放哪些权限。
+
+| 需求 | 宿主如何接入 | 谁决定权限 |
+| --- | --- | --- |
+| 让 Smith 调用外部工具 | `registerMcpTools(registry, namespace, client, signal, options)` 读取远端目录，转成工具定义后整批注册，返回注册名列表 | 宿主指定分类（`categoryFor`）、能力（`client.capabilities`）、审批（`approvalFor`）和会话授权；远端只提供参数描述 |
+| 让外部客户端调用 Smith | `createMcpSessionTools({ open, capabilities })` 把已绑定的会话暴露为 `smith_send`、`smith_answer` 中获准的部分 | 宿主的 `open(signal)` 选择会话和授权，客户端不能借参数换成另一段会话 |
+
+- 远端工具默认标记为联网能力；声明 `readOnlyHint` 的按只读处理，声明 `idempotentHint` 的按幂等处理，其余工具停止后无法核实，`checkOutcome` 返回结果未知。
+- 远端参数 schema 只接受能完整校验的关键字，否则要求宿主提供 `compileSchema`。
+- 传入 `connectionSignal` 时，连接结束就整批撤下这批工具，已构建的授权随之失效。
+
+## 计划、历史与笔记
+
+`planTool(plans)` 按会话和任务保存带版本的步骤。先发送 `{"action":"read"}`，新任务得到 `{"version":0,"steps":[]}`，再用读到的版本提交完整步骤列表：
 
 ```json
 {
@@ -58,21 +144,21 @@
 }
 ```
 
-写入成功后版本变为 1。如果另一个执行者已更新同一计划，旧版本返回 409，需要重新读取再合并。计划步骤描述工作进度；外部文件是否真的写入，要核对文件工具的执行回执。
+另一个执行者已更新同一计划时，旧版本返回 409，需要重新读取再合并。
 
-### 什么时候读历史，什么时候存笔记
+要找"用户最早怎么描述这个需求"，先用 `search_history` 取匹配项，再把消息 ID 交给 `read_message`。要保留"这份报告统一使用哪个标题"这样明确的决定，用 `save_note` 追加带标题的笔记（先预览，按 `operationId` 写入，崩溃后可以核实）；之后用 `list_notes` 分页找笔记 ID，再用 `read_note` 读正文。
 
-> **通俗解释**：找以前说过什么就搜索历史；要长期记住一个确定的决定，就保存成笔记。
+## 源码位置
 
-要找「用户最早怎么描述这个需求」，先用 `search_history` 取匹配项，再将消息 ID 交给 `read_message`。要保留「这份报告统一使用哪个标题」这样的明确决定，可以通过 `save_note` 追加带标题的会话笔记。之后用 `list_notes` 分页找笔记 ID，再用 `read_note` 读取正文。在当前会话查不到该笔记会返回 404。
-
-### MCP 的两个方向
-
-> **通俗解释**：Smith 可以借用外部工具，也可以把当前会话能力提供给外部程序。宿主仍决定开放哪些权限。
-
-| 需求 | 宿主如何接入 | 谁决定权限 |
-| --- | --- | --- |
-| 让 Smith 调用外部工具 | `registerMcpTools(registry, namespace, client, signal)` 从客户端读取工具目录，成功后返回注册名列表 | 宿主指定工具类别、能力和会话授权；远端服务提供参数描述 |
-| 让外部客户端调用 Smith | `createMcpSessionTools({ open, capabilities })` 将已绑定的会话暴露为 `smith_run`、`smith_resume` 中获准的部分 | 宿主的 `open(signal)` 选择会话和授权。客户端不能借请求参数改成另一段会话 |
-
-例如，只开放 `resume` 的宿主可以接收外部的提问答案。若执行随后进入等待审批，客户端收到等待结果，批准写入仍由绑定该会话的宿主处理。[导入外部工具](https://github.com/shalom-lab/Smith/blob/83b3636/src/tools/mcp.ts) · [导出会话能力测试](https://github.com/shalom-lab/Smith/blob/83b3636/tests/mcp-host.ts)
+| 文件 | 职责 |
+| --- | --- |
+| `src/kernel/tools/definition.ts` | `defineTool` 与定义检查 |
+| `src/kernel/tools/registry.ts` | 目录：注册、注销、断线撤销、注册 ID |
+| `src/kernel/tools/access.ts` | 授权构建、`narrowAccess` 与规则判断 |
+| `src/kernel/tools/dispatch.ts` | 一次调用的完整流程 |
+| `src/kernel/tools/approval.ts` | 审批凭据的签发与校验、"不再询问"规则 |
+| `src/kernel/tools/discovery.ts` | `search_tools` 与 `expand_tool` |
+| `src/kernel/tools/results.ts` | 结果、预览、核实结果的格式检查 |
+| `src/kernel/tools/builtins/` | `ask_user`、`spawn_agent`、`report_status` |
+| `src/workspace/tools.ts`、`src/session/tools/`、`src/project/tools.ts`、`src/host/*/tools.ts` | 领域工具 |
+| `src/adapters/mcp/` | MCP 两个方向的适配器 |

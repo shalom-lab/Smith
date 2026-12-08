@@ -3,6 +3,7 @@ import { z } from "zod"
 import { failure, success } from "../../kernel/result.js"
 import { OpenAITransport, ModelResponseError, isEventStream, readJson, readSseData } from "./transport.js"
 import type { Result } from "../../interfaces/result.js"
+import type { JsonValue } from "../../interfaces/storage.js"
 import type { LLMAdapter, Message, ModelConfig, ModelRequest, Reply, ToolCall } from "../../interfaces/model.js"
 export type { OpenAICompatibleOptions } from "./transport.js"
 
@@ -77,7 +78,7 @@ class Completion {
       for (let index = 0; index < this.calls.size; index++) {
         const call = this.calls.get(index)
         if (!call?.id.trim() || !call.name.trim() || ids.has(call.id)) return failure("模型工具调用标识无效")
-        let args: unknown
+        let args: JsonValue
         try { args = JSON.parse(call.args) } catch { return failure("模型工具参数不是合法 JSON") }
         if (!args || typeof args !== "object" || Array.isArray(args)) return failure("模型工具参数必须为对象")
         ids.add(call.id)

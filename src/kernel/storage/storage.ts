@@ -1,7 +1,7 @@
 import { describe, failure, success } from "../result.js"
 import { resourceId } from "./coordination.js"
 import type { Result } from "../../interfaces/result.js"
-import type { IStorage, JsonValue } from "../../interfaces/storage.js"
+import type { IStorage, JsonValue, StorageChange } from "../../interfaces/storage.js"
 export type { IStorage, JsonValue, StorageChange } from "../../interfaces/storage.js"
 
 /** Convert a business DTO to detached JSON data before it crosses the storage boundary. */
@@ -40,26 +40,21 @@ function copyProperty(object: object, key: string, parents: Set<object>): JsonVa
 export class MemoryStorage implements IStorage {
   readonly coordinationId = resourceId(this)
   private readonly values = new Map<string, JsonValue>()
-  readonly applyBatch?: IStorage["applyBatch"]
-  constructor() {
-    // A driver overriding individual writes may have its own failure or persistence semantics.
-    if (this.set !== MemoryStorage.prototype.set || this.remove !== MemoryStorage.prototype.remove) return
-    this.applyBatch = async changes => {
-      const next = new Map<string, { value: JsonValue } | null>()
-      for (const change of changes) {
-        if ("remove" in change) next.set(change.key, null)
-        else {
-          const value = toJsonValue(change.value)
-          if (!value.ok) return value
-          next.set(change.key, { value: value.data })
-        }
+  async applyBatch(changes: readonly StorageChange[]): Promise<Result<void>> {
+    const next = new Map<string, { value: JsonValue } | null>()
+    for (const change of changes) {
+      if ("remove" in change) next.set(change.key, null)
+      else {
+        const value = toJsonValue(change.value)
+        if (!value.ok) return value
+        next.set(change.key, { value: value.data })
       }
-      for (const [key, item] of next) {
-        if (item) this.values.set(key, item.value)
-        else this.values.delete(key)
-      }
-      return success(undefined)
     }
+    for (const [key, item] of next) {
+      if (item) this.values.set(key, item.value)
+      else this.values.delete(key)
+    }
+    return success(undefined)
   }
   async keys(prefix: string) {
     return success([...this.values.keys()].filter(key => key.startsWith(prefix)).sort())

@@ -6,7 +6,7 @@ function value<T>(result: Result<T>): T { assert.ok(result.ok, result.msg); retu
 
 test("failed final session cleanup stays visible and resumes without retaining a phantom reference", async () => {
   const storage = new MemoryStorage(), sessions = new MemorySessions()
-  const directory = new StoredSessionDirectory(storage, sessions.ownership)
+  const directory = new StoredSessionDirectory(storage, sessions.lock)
   const chats = new SessionManager(directory, sessions)
   const chat = value(await chats.create({ workspaces: [{ workspaceId: "notes", label: "Notes", mode: "read-write" }] }))
   const set = storage.set.bind(storage)
@@ -14,7 +14,7 @@ test("failed final session cleanup stays visible and resumes without retaining a
   storage.set = (key, data) => key === "smith:session-directory" && Array.isArray(data) && data.length === 0 && fail
     ? Promise.resolve(failure("directory unavailable")) : set(key, data)
   assert.equal((await chats.delete(chat.id)).ok, false)
-  assert.equal(value(await sessions.load(chat.id)), null)
+  assert.equal(value(await sessions.read(chat.id)), null)
   assert.equal(value(await chats.list())[0].deleting, true)
   fail = false
   assert.deepEqual(value(await chats.list()), [])
@@ -23,9 +23,9 @@ test("failed final session cleanup stays visible and resumes without retaining a
 
 test("projects can be empty, read-only, restored and deleted after their sessions are moved", async () => {
   const storage = new MemoryStorage(), sessions = new MemorySessions()
-  const directory = new StoredSessionDirectory(storage, sessions.ownership)
-  const projects = new ProjectManager(storage, sessions.ownership, undefined, directory)
-  const chats = new SessionManager(directory, sessions, undefined, [], undefined, projects)
+  const directory = new StoredSessionDirectory(storage, sessions.lock)
+  const projects = new ProjectManager(storage, { lock: sessions.lock, sessions: directory })
+  const chats = new SessionManager(directory, sessions, { projects })
   const project = value(await projects.create("Chat only"))
   assert.deepEqual(project.workspaces, [])
   assert.equal(project.defaultMountId, null)
@@ -65,8 +65,8 @@ test("changing defaults cannot redirect running tasks and removing a default lea
 })
 
 test("direct permission edits revoke old tasks, including upgrades, and archived sessions can release direct links", async () => {
-  const storage = new MemoryStorage(), sessions = new MemorySessions(), projects = new ProjectManager(storage, sessions.ownership)
-  const chats = new SessionManager(storage, sessions, undefined, [], undefined, projects)
+  const storage = new MemoryStorage(), sessions = new MemorySessions(), projects = new ProjectManager(storage, { lock: sessions.lock })
+  const chats = new SessionManager(storage, sessions, { projects })
   const project = value(await projects.create("Group"))
   const chat = value(await chats.create({ projectId: project.id, workspaces: [{ workspaceId: "notes", label: "Notes", mode: "read-only" }] }))
   const mount = chat.workspaces[0], old = value(await chats.workspaces.snapshot(chat.id))

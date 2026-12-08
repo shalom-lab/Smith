@@ -1,9 +1,9 @@
 import { failure, success } from "../../kernel/result.js"
-import { BrowserOwnership } from "./ownership.js"
+import { BrowserLock } from "./lock.js"
 import { MAX_WORKSPACE_BYTES, validateWorkspaceText } from "../../workspace/files.js"
 import { validateNativeWorkspacePath } from "../../workspace/native-policy.js"
 import type { Result } from "../../interfaces/result.js"
-import type { SessionOwnership } from "../../interfaces/session.js"
+import type { SessionLock } from "../../interfaces/persistence.js"
 import type { WorkspaceEntry, WorkspaceFiles, WorkspaceText, WorkspaceWrite } from "../../interfaces/workspace.js"
 
 const encoder = new TextEncoder()
@@ -37,10 +37,10 @@ function ioError(error: unknown, signal: AbortSignal) {
 
 /** The host chooses and remembers the root. This adapter never opens a picker or requests permission. */
 export class BrowserDirectoryWorkspaceFiles implements WorkspaceFiles {
-  private readonly owner: SessionOwnership
-  constructor(private readonly root: FileSystemDirectoryHandle, private readonly workspaceId: string, owner?: SessionOwnership) {
+  private readonly owner: SessionLock
+  constructor(private readonly root: FileSystemDirectoryHandle, private readonly workspaceId: string, owner?: SessionLock) {
     if (!workspaceId?.trim() || root.kind !== "directory") throw new Error("工作区需要稳定标识和目录句柄")
-    this.owner = owner ?? new BrowserOwnership("smith:browser-directory")
+    this.owner = owner ?? new BrowserLock("smith:browser-directory")
   }
 
   private async permitted(mode: "read" | "readwrite", signal: AbortSignal) {
@@ -148,7 +148,7 @@ export class BrowserDirectoryWorkspaceFiles implements WorkspaceFiles {
     if (expectedRevision !== null && (typeof expectedRevision !== "string" || !expectedRevision))
       return failure("工作区文件版本无效", 400)
     // One lock per mounted root also covers case-insensitive aliases of a path on native disks.
-    return this.owner.runExclusive(JSON.stringify(["directory", this.workspaceId]), async () => {
+    return this.owner.run(JSON.stringify(["directory", this.workspaceId]), async () => {
       try {
         if (!await this.permitted("readwrite", signal)) return blocked()
         const parts = path.split("/")

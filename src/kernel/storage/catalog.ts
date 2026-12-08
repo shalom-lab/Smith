@@ -1,18 +1,18 @@
 import type { ZodType } from "zod"
 import { describe, failure, success } from "../result.js"
 import { toJsonValue } from "./storage.js"
-import { storageOwner } from "./coordination.js"
+import { storageLock } from "./coordination.js"
 import type { Result } from "../../interfaces/result.js"
 import type { IStorage } from "../../interfaces/storage.js"
-import type { SessionOwnership } from "../../interfaces/session.js"
+import type { SessionLock } from "../../interfaces/persistence.js"
 
 /** Data and default selection are committed as one validated storage value. */
 export class Catalog<T> {
-  private readonly owner: SessionOwnership
+  private readonly owner: SessionLock
   constructor(private readonly storage: IStorage, private readonly key: string,
-    private readonly schema: ZodType<T>, private readonly empty: () => T, owner?: SessionOwnership,
+    private readonly schema: ZodType<T>, private readonly empty: () => T, owner?: SessionLock,
     private readonly committed?: () => void) {
-    this.owner = owner ?? storageOwner(storage)
+    this.owner = owner ?? storageLock(storage)
   }
 
   async read(): Promise<Result<T>> {
@@ -26,7 +26,7 @@ export class Catalog<T> {
   }
 
   async edit<U>(change: (state: T) => Result<U>, committed = this.committed): Promise<Result<U>> {
-    const result = await this.owner.runExclusive(this.key, async () => {
+    const result = await this.owner.run(this.key, async () => {
       const state = await this.read()
       if (!state.ok) return state
       const next = change(state.data)

@@ -2,7 +2,7 @@ import { z } from "zod"
 import { failure, success } from "../kernel/result.js"
 import { removeIfPresent } from "../kernel/storage/remove.js"
 import type { Result } from "../interfaces/result.js"
-import type { SessionOwnership } from "../interfaces/session.js"
+import type { SessionLock } from "../interfaces/persistence.js"
 import type { IStorage } from "../interfaces/storage.js"
 import { planStepsSchema, type PlanSnapshot, planSchema } from "../interfaces/session.js"
 
@@ -11,12 +11,12 @@ export type { PlanSnapshot } from "../interfaces/session.js"
 export const planCommandSchema = z.strictObject({
   action: z.enum(["read", "replace"]), expectedVersion: z.number().int().nonnegative().optional(), steps: planStepsSchema.optional()
 })
-const planKey = (sessionId: string, executionId: string) => JSON.stringify(["smith:plan", sessionId, executionId])
+const planKey = (sessionId: string, taskId: string) => JSON.stringify(["smith:plan", sessionId, taskId])
 const indexKey = (sessionId: string) => JSON.stringify(["smith:plan-index", sessionId])
 
 /** Owns per-execution plans and cleanup, including the original per-execution storage keys. */
 export class PlanStore {
-  constructor(private readonly storage: IStorage, private readonly ownership: SessionOwnership) {}
+  constructor(private readonly storage: IStorage, private readonly lock: SessionLock) {}
 
   private async index(sessionId: string) {
     const value = await this.storage.get(indexKey(sessionId))
@@ -25,12 +25,12 @@ export class PlanStore {
     return index.success ? success(index.data) : failure("计划目录格式无效")
   }
 
-  async execute(sessionId: string, executionId: string, input: z.infer<typeof planCommandSchema>, signal: AbortSignal) {
+  async execute(sessionId: string, taskId: string, input: z.infer<typeof planCommandSchema>, signal: AbortSignal) {
     const checked = planCommandSchema.safeParse(input)
     if (!checked.success) return failure("计划命令格式无效", 400)
     const command = checked.data
-    const key = planKey(sessionId, executionId)
-    return this.ownership.runExclusive<PlanSnapshot>(indexKey(sessionId), async () => {
+    const key = planKey(sessionId, taskId)
+    return this.lock.run<PlanSnapshot>(indexKey(sessionId), async () => {
       signal.throwIfAborted()
       const loaded = await this.storage.get(key)
       if (!loaded.ok) return loaded
@@ -43,8 +43,8 @@ export class PlanStore {
       if (!this.storage.keys) {
         const ids = await this.index(sessionId)
         if (!ids.ok) return ids
-        if (!ids.data.includes(executionId)) {
-          const indexed = await this.storage.set(indexKey(sessionId), [...ids.data, executionId])
+        if (!ids.data.includes(taskId)) {
+          const indexed = await this.storage.set(indexKey(sessionId), [...ids.data, taskId])
           if (!indexed.ok) return indexed
         }
       }
@@ -56,7 +56,7 @@ export class PlanStore {
   }
 
   removeSession(sessionId: string, lastExecution?: string): Promise<Result<void>> {
-    return this.ownership.runExclusive(indexKey(sessionId), async () => {
+    return this.lock.run(indexKey(sessionId), async () => {
       const ids = await this.index(sessionId)
       if (!ids.ok) return ids
       const keys = new Set(ids.data.map(id => planKey(sessionId, id)))

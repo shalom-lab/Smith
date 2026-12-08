@@ -1,15 +1,13 @@
 import { z } from "zod"
-import { emitSafely } from "../kernel/events.js"
+import { emitHost } from "../kernel/events.js"
 import { describe, failure, success } from "../kernel/result.js"
-import { storageOwner } from "../kernel/storage/coordination.js"
+import { storageLock } from "../kernel/storage/coordination.js"
 import { removeIfPresent } from "../kernel/storage/remove.js"
 import type { EventSink } from "../interfaces/events.js"
 import type { Result } from "../interfaces/result.js"
 import type { IStorage } from "../interfaces/storage.js"
-import {
-  noteIdSchema, noteSummarySchema, noteInputSchema, type SessionNoteInput, type SessionNoteSummary,
-  type SessionNote, type SessionNotePage, type SessionOwnership
-} from "../interfaces/session.js"
+import { noteIdSchema, noteSummarySchema, noteInputSchema, type SessionNoteInput, type SessionNoteSummary, type SessionNote, type SessionNotePage } from "../interfaces/session.js"
+import type { SessionLock } from "../interfaces/persistence.js"
 
 export {
   noteInputSchema, type SessionNoteInput, type SessionNoteSummary, type SessionNote,
@@ -28,12 +26,12 @@ const key = (sessionId: string, ...path: (string | number)[]) => JSON.stringify(
 
 /** Immutable notes in append order. Pass a cross-context owner for shared persistent drivers. */
 export class SessionNotes {
-  constructor(private readonly storage: IStorage, private readonly owner: SessionOwnership = storageOwner(storage),
+  constructor(private readonly storage: IStorage, private readonly owner: SessionLock = storageLock(storage),
     private readonly events?: EventSink) {}
 
   private withSession<T>(sessionId: string, work: () => Promise<Result<T>>): Promise<Result<T>> {
     if (typeof sessionId !== "string" || !sessionId.trim()) return Promise.resolve(failure("笔记需要有效的会话标识"))
-    return this.owner.runExclusive(key(sessionId), work)
+    return this.owner.run(key(sessionId), work)
   }
 
   private async get<T>(name: string, schema: z.ZodType<T>): Promise<Result<T | null>> {
@@ -105,7 +103,7 @@ export class SessionNotes {
         const confirmed = await this.count(sessionId)
         if (!confirmed.ok || confirmed.data !== sequence) return published
       }
-      emitSafely(this.events, { type: "notes_changed", sessionId, detail: "saved" })
+      emitHost(this.events, { type: "notes_changed", sessionId, detail: "saved" })
       return success(summary)
     })
   }
@@ -164,7 +162,7 @@ export class SessionNotes {
         if (!unlisted.ok) return unlisted
       }
       const removed = await removeIfPresent(this.storage, headerKey)
-      if (removed.ok && count > 0) emitSafely(this.events, { type: "notes_changed", sessionId, detail: "cleared" })
+      if (removed.ok && count > 0) emitHost(this.events, { type: "notes_changed", sessionId, detail: "cleared" })
       return removed
     })
   }

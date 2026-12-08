@@ -1,4 +1,4 @@
-import { emitSafely } from "../../kernel/events.js"
+import { emitHost } from "../../kernel/events.js"
 import type { EventSink } from "../../interfaces/events.js"
 
 const details = {
@@ -8,5 +8,5 @@ const details = {
 
 /** Publish invalidations only. Names, values, prompts and credential references stay private. */
 export function settingsChanged(events: EventSink | undefined, type: keyof typeof details) {
-  emitSafely(events, { type, detail: details[type] })
+  emitHost(events, { type, detail: details[type] })
 }
