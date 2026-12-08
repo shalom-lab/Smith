@@ -142,6 +142,7 @@ export class AgentRuntime implements TaskControl {
         if (!next) return success(outcome ?? outcomeOf(record))
         const started = await startTask(this.env, next, this.signal)
         if (!started.ok) return started
+        if (started.data) return success(started.data)
       } else if (task.suspension) {
         const change = resolveWithMessages(this.env, record)
         if (!change.ok) return success(outcomeOf(record))
@@ -183,12 +184,12 @@ export class AgentRuntime implements TaskControl {
   private async stop(): Promise<Result<TaskOutcome>> {
     const read = await this.sessions.read(this.sessionId)
     if (!read.ok) return read
-    if (!read.data?.snapshot.task) return failure("没有可以停止的任务", INVALID_COMMAND)
     const running = liveTask(this.env)
     if (running) {
       running.abort()
       return running.settled
     }
+    if (!read.data?.snapshot.task) return failure("没有可以停止的任务", INVALID_COMMAND)
     const closed = await this.sessions.lock.tryRun(this.sessionId, () => closeStopped(this.env))
     if (closed) return closed
     const marked = await this.sessions.commit(this.sessionId, current => {

@@ -25,6 +25,14 @@ export function liveTask(env: RuntimeEnv): LiveTask | undefined {
   return live.get(env.options.sessions.lock)?.get(env.sessionId)
 }
 
+/** 登记本进程正在执行的任务，返回注销函数。 */
+function track(env: RuntimeEnv, entry: LiveTask): () => void {
+  let tasks = live.get(env.options.sessions.lock)
+  if (!tasks) live.set(env.options.sessions.lock, tasks = new Map())
+  tasks.set(env.sessionId, entry)
+  return () => { if (tasks.get(env.sessionId) === entry) tasks.delete(env.sessionId) }
+}
+
 const STEERS_PENDING = 425
 
 /** 有插话还没取走时不结束任务；否则在同一次提交里清空任务，会话回到空闲。 */
@@ -81,9 +89,7 @@ export async function runTask(env: RuntimeEnv, approved?: Approved): Promise<Res
     interruptModel: () => interrupt?.abort(),
     settled: new Promise(resolve => { settle = resolve })
   }
-  let tasks = live.get(env.options.sessions.lock)
-  if (!tasks) live.set(env.options.sessions.lock, tasks = new Map())
-  tasks.set(env.sessionId, entry)
+  const release = track(env, entry)
   const run = async (): Promise<Result<TaskOutcome>> => {
     for (;;) {
       const read = await env.options.sessions.read(env.sessionId)
@@ -133,22 +139,44 @@ export async function runTask(env: RuntimeEnv, approved?: Approved): Promise<Res
     if (!result.ok) emit(env, "error", result.msg)
     settle(result)
     return result
-  } finally {
-    if (tasks.get(env.sessionId) === entry) tasks.delete(env.sessionId)
-  }
+  } finally { release() }
 }
 
 /**
  * 用队列里的一条新消息开始任务：先核实遗留的结果未知操作，再在一次提交里出队、
  * 追加用户消息、建立任务检查点并清掉过期的审批规则。调用方须持有会话锁。
+ * 解析模型和授权范围可能要等宿主（例如读取凭据），这期间也可以停止：
+ * 返回 null 表示任务已经开始，返回结果表示还没执行就停下了。
  */
-export async function startTask(env: RuntimeEnv, message: QueuedMessage, signal: AbortSignal): Promise<Result<void>> {
+export async function startTask(env: RuntimeEnv, message: QueuedMessage, host: AbortSignal): Promise<Result<TaskOutcome | null>> {
+  const controller = new AbortController()
+  const signal = AbortSignal.any([controller.signal, host])
+  let settle!: (result: Result<TaskOutcome>) => void
+  const release = track(env, { abort: () => controller.abort(), interruptModel() {},
+    settled: new Promise(resolve => { settle = resolve }) })
+  try {
+    const started = await prepareTask(env, message, signal).catch((error: unknown) => failure(describe(error)))
+    if (!signal.aborted) {
+      settle(started.ok ? success({ status: "stopped", drafts: [] }) : started)
+      return started.ok ? success(null) : started
+    }
+    const stopped: Result<TaskOutcome> = started.ok ? await closeStopped(env)
+      : await env.options.sessions.commit(env.sessionId, { dequeue: [message.id] })
+        .then(saved => saved.ok ? success({ status: "stopped" as const, drafts: [message.text] }) : saved)
+    settle(stopped)
+    return stopped
+  } finally { release() }
+}
+
+async function prepareTask(env: RuntimeEnv, message: QueuedMessage, signal: AbortSignal): Promise<Result<void>> {
   const { options } = env
   const read = await options.sessions.read(env.sessionId)
   if (!read.ok) return read
   if (read.data?.snapshot.unverified.length) await verifyAll(env, read.data.snapshot.unverified, signal)
   const binding = await selectModel(options, signal, message.route)
+  signal.throwIfAborted()
   const scope = binding.ok && options.captureToolScope ? await options.captureToolScope(signal) : undefined
+  signal.throwIfAborted()
   const problem = !binding.ok ? binding : scope && !scope.ok ? scope : undefined
   if (problem) {
     await options.sessions.commit(env.sessionId, { dequeue: [message.id] })
