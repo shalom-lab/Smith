@@ -81,7 +81,6 @@ export function resolveCommand(env: RuntimeEnv, record: SessionRecord, command: 
       return success({ change: {
         append: [userMessage("重试之前结果未知的操作：" + op.call.name),
           { id: crypto.randomUUID(), role: "assistant", content: "", calls: [call] }],
-        prompt: env.options.systemPrompt,
         task: { ...next, pending: [{ call, operationId: op.operationId }] },
         unverified: record.snapshot.unverified.filter(item => item.operationId !== op.operationId)
       } })

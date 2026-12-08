@@ -187,7 +187,7 @@ async function prepareTask(env: RuntimeEnv, message: QueuedMessage, signal: Abor
   const saved = await options.sessions.commit(env.sessionId, current => {
     if (current.snapshot.task) return failure("会话已有任务", 409)
     if (!current.queue.some(item => item.id === message.id)) return failure("消息已被撤回", 409)
-    return success({ dequeue: [message.id], append: [userMessage(message.text)], prompt: options.systemPrompt, task,
+    return success({ dequeue: [message.id], append: [userMessage(message.text)], task,
       approvalRules: liveRules(current.snapshot.approvalRules, toolScope) })
   })
   if (!saved.ok) return saved

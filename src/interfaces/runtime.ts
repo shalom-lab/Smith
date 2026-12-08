@@ -16,6 +16,7 @@ export interface AgentContext {
 /** 一次打开会话时由宿主决定的身份、提示词和协作设置，与依赖注入无关。 */
 export interface RuntimeSessionOptions {
   sessionId: string
+  /** 新建会话时写入的系统提示。已有会话沿用自己保存的提示，由会话目录修改。 */
   systemPrompt: string
   agentId?: string
   traceId?: string
