@@ -1,19 +1,13 @@
 import { smithToolCategories } from "../../kernel/tools/categories.js"
-import { failure } from "../../kernel/result.js"
-import { PlanStore, planCommandSchema } from "../plan.js"
-import type { ToolRegistry } from "../../kernel/tools/registry.js"
-import type { Result } from "../../interfaces/result.js"
-import type { SessionLock } from "../../interfaces/persistence.js"
-import type { IStorage } from "../../interfaces/storage.js"
+import { defineTool } from "../../kernel/tools/definition.js"
+import { planCommandSchema, type PlanStore } from "../plan.js"
+import type { ToolDefinition } from "../../interfaces/tools.js"
 
-export function registerPlanTool(registry: ToolRegistry, plans: PlanStore): Result<void>
-export function registerPlanTool(registry: ToolRegistry, storage: IStorage, lock: SessionLock): Result<void>
-export function registerPlanTool(registry: ToolRegistry, source: PlanStore | IStorage, lock?: SessionLock): Result<void> {
-  if (!(source instanceof PlanStore) && !lock) return failure("计划存储需要共享锁")
-  const plans = source instanceof PlanStore ? source : new PlanStore(source, lock!)
-  return registry.registerBuiltinGroup(smithToolCategories.plan, group => group.register("plan", "阅读或更新当前任务计划。Read the execution plan or replace its steps using the last read version.",
-    planCommandSchema, async (command, signal, _progress, { execution }) => {
-      if (!execution?.sessionId || !execution.executionId) return failure("计划工具需要绑定到会话中的本次执行")
-      return plans.execute(execution.sessionId, execution.executionId, command, signal)
-    }))
+/** plan 按版本号替换步骤，重复提交同一版本的替换会被拒绝，效果与提交一次相同。 */
+export function planTool(plans: PlanStore): ToolDefinition {
+  return defineTool({
+    name: "plan", category: smithToolCategories.plan, idempotent: true, input: planCommandSchema,
+    description: "阅读或更新当前任务计划。Read the execution plan or replace its steps using the last read version.",
+    run: (command, { task, signal }) => plans.execute(task.sessionId, task.taskId, command, signal)
+  })
 }

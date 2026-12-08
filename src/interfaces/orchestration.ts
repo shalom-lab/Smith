@@ -38,7 +38,7 @@ export interface Delegation {
   spawn?(request: SpawnRequest, context: DelegationContext): Promise<Result<AgentReport>>
   answer?(role: string, ask: Ask, context: DelegationContext): Promise<Result<Answer[]>>
   /** 父任务停止或崩溃后，按子会话 ID 核实子任务是否已经完成。 */
-  outcome?(childSessionId: string, signal: AbortSignal): Promise<Result<OperationOutcome>>
+  outcome?(request: SpawnRequest, childSessionId: string, signal: AbortSignal): Promise<Result<OperationOutcome>>
 }
 
 /** 一个角色的工作范围，由系统提示、工具授权、步数预算和可委派角色等共同决定。 */

@@ -6,9 +6,9 @@ import { attachLogger } from "./kernel/logging/attach.js"
 import { failure, success } from "./kernel/result.js"
 import type { RuntimeSessionOptions, SessionModels } from "./interfaces/runtime.js"
 import type { Logger } from "./interfaces/logging.js"
-import type { ToolGrants } from "./interfaces/tools.js"
+import type { ToolAccess } from "./interfaces/tools.js"
 import type { ModelBinding } from "./interfaces/model.js"
-import type { SessionStore } from "./interfaces/session.js"
+import type { SessionStore } from "./interfaces/persistence.js"
 
 export type { SessionModels } from "./interfaces/runtime.js"
 
@@ -23,14 +23,18 @@ export interface SmithOptions {
   onLogFailure?: (message: string) => void
 }
 
-/** 打开某个会话时使用的配置。sessionId 指向对话，本次的系统提示、权限和模型选择在这里给出。 */
+/**
+ * 打开某个会话时使用的配置。sessionId 指向对话，本次的系统提示、权限和模型选择在这里给出。
+ * tools 由 registry.access(rules, policy) 构建，省略时不开放任何业务工具。
+ */
 export interface SmithSessionOptions extends RuntimeSessionOptions {
-  grants?: ToolGrants
-  allowNetwork?: boolean
-  allowDelete?: boolean
-  maxModelRequests?: number
+  tools?: ToolAccess
+  /** 每个任务默认允许的步数，默认 16。 */
+  maxSteps?: number
   currentModel?: () => ModelBinding
 }
+
+const noTools: ToolAccess = { tools: {}, allowNetwork: false, allowDelete: false }
 
 /** One composition root per host. Each open call creates an independent execution controller. */
 export class Smith {
@@ -46,11 +50,11 @@ export class Smith {
     if (options.logger) this.detachLogger = attachLogger(this.events, options.logger, options.onLogFailure)
   }
 
-  open({ grants = new Map(), currentModel, maxModelRequests = 16, allowNetwork, allowDelete, ...session }: SmithSessionOptions) {
+  open({ tools = noTools, currentModel, maxSteps = 16, ...session }: SmithSessionOptions) {
     const models = this.options.sessionModels
-    const runtime = { ...session, requireExisting: session.requireExisting ?? models?.directory.requireExisting,
-      maxModelRequests, sessions: this.sessions, events: this.events,
-      tools: this.registry.scope(grants, { allowNetwork, allowDelete }) }
+    const requireExisting = session.requireExisting ?? models?.directory.requireExisting
+    const runtime = { ...session, ...(requireExisting !== undefined && { requireExisting }),
+      maxSteps, sessions: this.sessions, events: this.events, catalog: this.registry, tools }
     if (!models || currentModel) return new AgentRuntime({ ...runtime, currentModel: currentModel ?? this.options.currentModel })
     return new AgentRuntime({ ...runtime, resolveModel: async signal => {
       const selected = await models.directory.getModel(session.sessionId)

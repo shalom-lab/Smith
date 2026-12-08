@@ -8,7 +8,7 @@ import type { Result } from "../../../interfaces/result.js"
 export interface SpawnDelegate {
   readonly roles: readonly string[]
   spawn(request: SpawnRequest, childSessionId: string, ctx: ToolContext): Promise<Result<AgentReport>>
-  outcome?(childSessionId: string, signal: AbortSignal): Promise<Result<OperationOutcome>>
+  outcome?(request: SpawnRequest, childSessionId: string, signal: AbortSignal): Promise<Result<OperationOutcome>>
 }
 
 /** 子会话 ID 由父调用的 operationId 推出：重试同一调用时找回同一个子会话，核实时也据此定位。 */
@@ -41,8 +41,9 @@ export function spawnAgentTool(delegate: SpawnDelegate): ToolDefinition {
       const parsed = requests(args)
       if (!parsed.ok) return parsed
       if (!delegate.outcome) return success({ status: "unknown" })
-      if (!Array.isArray(parsed.data)) return delegate.outcome(childSessionId(ctx.operationId), ctx.signal)
-      const checks = await Promise.all(parsed.data.map((_, index) => delegate.outcome!(childSessionId(ctx.operationId, index), ctx.signal)))
+      if (!Array.isArray(parsed.data)) return delegate.outcome(parsed.data, childSessionId(ctx.operationId), ctx.signal)
+      const checks = await Promise.all(parsed.data.map((request, index) =>
+        delegate.outcome!(request, childSessionId(ctx.operationId, index), ctx.signal)))
       const outcomes: OperationOutcome[] = []
       for (const check of checks) { if (!check.ok) return check; outcomes.push(check.data) }
       if (outcomes.every(outcome => outcome.status === "completed"))

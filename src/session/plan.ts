@@ -11,7 +11,7 @@ export type { PlanSnapshot } from "../interfaces/session.js"
 export const planCommandSchema = z.strictObject({
   action: z.enum(["read", "replace"]), expectedVersion: z.number().int().nonnegative().optional(), steps: planStepsSchema.optional()
 })
-const planKey = (sessionId: string, executionId: string) => JSON.stringify(["smith:plan", sessionId, executionId])
+const planKey = (sessionId: string, taskId: string) => JSON.stringify(["smith:plan", sessionId, taskId])
 const indexKey = (sessionId: string) => JSON.stringify(["smith:plan-index", sessionId])
 
 /** Owns per-execution plans and cleanup, including the original per-execution storage keys. */
@@ -25,11 +25,11 @@ export class PlanStore {
     return index.success ? success(index.data) : failure("计划目录格式无效")
   }
 
-  async execute(sessionId: string, executionId: string, input: z.infer<typeof planCommandSchema>, signal: AbortSignal) {
+  async execute(sessionId: string, taskId: string, input: z.infer<typeof planCommandSchema>, signal: AbortSignal) {
     const checked = planCommandSchema.safeParse(input)
     if (!checked.success) return failure("计划命令格式无效", 400)
     const command = checked.data
-    const key = planKey(sessionId, executionId)
+    const key = planKey(sessionId, taskId)
     return this.lock.run<PlanSnapshot>(indexKey(sessionId), async () => {
       signal.throwIfAborted()
       const loaded = await this.storage.get(key)
@@ -43,8 +43,8 @@ export class PlanStore {
       if (!this.storage.keys) {
         const ids = await this.index(sessionId)
         if (!ids.ok) return ids
-        if (!ids.data.includes(executionId)) {
-          const indexed = await this.storage.set(indexKey(sessionId), [...ids.data, executionId])
+        if (!ids.data.includes(taskId)) {
+          const indexed = await this.storage.set(indexKey(sessionId), [...ids.data, taskId])
           if (!indexed.ok) return indexed
         }
       }

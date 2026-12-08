@@ -1,7 +1,7 @@
 import { z } from "zod"
 import type { Result } from "./result.js"
 import type { Message } from "./model.js"
-import { askSchema, toolCallSchema, toolScopeSchema, type Answer, type ApprovalRule, type OperationOutcome } from "./tools.js"
+import { answerSchema, askSchema, toolCallSchema, toolScopeSchema, type ApprovalRule, type OperationOutcome } from "./tools.js"
 import type { ContextUsageSnapshot } from "./session.js"
 
 /*
@@ -102,32 +102,37 @@ export interface SessionSnapshot {
 }
 
 /** 宿主看到的任务状态。stalled 由"存储里是运行中、但会话锁没有持有者"推导，不写入存储。 */
-export type TaskState =
-  | { readonly status: "idle" }
-  | { readonly status: "running"; readonly taskId: string }
-  | { readonly status: "suspended"; readonly taskId: string; readonly suspension: Suspension }
-  | { readonly status: "stalled"; readonly taskId: string }
+export const taskStateSchema = z.discriminatedUnion("status", [
+  z.strictObject({ status: z.literal("idle") }),
+  z.strictObject({ status: z.literal("running"), taskId: id }),
+  z.strictObject({ status: z.literal("suspended"), taskId: id, suspension: suspensionSchema }),
+  z.strictObject({ status: z.literal("stalled"), taskId: id })
+])
+export type TaskState = z.infer<typeof taskStateSchema>
 
 /**
  * 按钮类操作。它们不是用户说的话，不进输入队列，直接作用于当前任务，在会话锁下按状态校验。
  * 用户说的话只通过 TaskControl.send 进入输入队列。
  */
-export type TaskCommand =
-  | { readonly kind: "stop" }
-  | { readonly kind: "answer"; readonly callId: string; readonly answers: readonly Answer[] }
-  | { readonly kind: "approve"; readonly callId: string; readonly remember?: boolean }
-  | { readonly kind: "deny"; readonly callId: string; readonly reason?: string }
-  | { readonly kind: "continue"; readonly extraSteps?: number }
-  | { readonly kind: "retry" }
-  | { readonly kind: "resume" }
-  | { readonly kind: "retryOperation"; readonly operationId: string }
+export const taskCommandSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("stop") }),
+  z.strictObject({ kind: z.literal("answer"), callId: id, answers: z.array(answerSchema.strict()) }),
+  z.strictObject({ kind: z.literal("approve"), callId: id, remember: z.boolean().optional() }),
+  z.strictObject({ kind: z.literal("deny"), callId: id, reason: z.string().optional() }),
+  z.strictObject({ kind: z.literal("continue"), extraSteps: z.int().positive().optional() }),
+  z.strictObject({ kind: z.literal("retry") }),
+  z.strictObject({ kind: z.literal("resume") }),
+  z.strictObject({ kind: z.literal("retryOperation"), operationId: id })
+])
+export type TaskCommand = z.infer<typeof taskCommandSchema>
 
-/** 一次操作之后，任务停下来时的样子。 */
-export type TaskOutcome =
-  | { readonly status: "done"; readonly text: string; readonly truncated?: true }
-  | { readonly status: "suspended"; readonly suspension: Suspension }
-  /** drafts 是停止时还没被取出的用户消息，退回给宿主作为草稿。 */
-  | { readonly status: "stopped"; readonly drafts: readonly string[] }
+/** 一次操作之后，任务停下来时的样子。stopped 的 drafts 是停止时还没被取出的用户消息，退回给宿主作为草稿。 */
+export const taskOutcomeSchema = z.discriminatedUnion("status", [
+  z.strictObject({ status: z.literal("done"), text: z.string(), truncated: z.literal(true).optional() }),
+  z.strictObject({ status: z.literal("suspended"), suspension: suspensionSchema }),
+  z.strictObject({ status: z.literal("stopped"), drafts: z.array(z.string()) })
+])
+export type TaskOutcome = z.infer<typeof taskOutcomeSchema>
 
 /** 停止时还没开始的调用，结果记为这个错误码。 */
 export const STOPPED_CALL = 499

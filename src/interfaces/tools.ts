@@ -59,7 +59,7 @@ export const toolCallSchema = z.strictObject({ id, name: id, args: z.json() as u
 export type ToolCapability = "network" | "delete"
 /** 标明工具来自内置实现、本地注册还是远端 MCP 服务。 */
 export type ToolSource = { readonly kind: "builtin" } | { readonly kind: "local" }
-  | { readonly kind: "mcp"; readonly namespace: string; readonly remoteName: string }
+  | { readonly kind: "mcp"; readonly namespace: string }
 
 /** 核实一次操作是否已经生效。completed 带回原结果，not_completed 表示尚未完成，unknown 表示仍无法确认。 */
 export type OperationOutcome =

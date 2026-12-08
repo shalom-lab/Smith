@@ -2,9 +2,9 @@ import { z } from "zod"
 import { waitWithSignal } from "../../kernel/abort.js"
 import { failure, success } from "../../kernel/result.js"
 import { smithToolCategories } from "../../kernel/tools/categories.js"
-import type { ToolRegistry } from "../../kernel/tools/registry.js"
+import { defineTool } from "../../kernel/tools/definition.js"
+import type { ToolDefinition } from "../../interfaces/tools.js"
 import type { AgentEvent } from "../../interfaces/events.js"
-import type { Result } from "../../interfaces/result.js"
 import type { LogEntry, LogStore } from "../../interfaces/logging.js"
 
 const page = {
@@ -27,13 +27,13 @@ function diagnosticEntry({ timestamp, level, data }: LogEntry) {
     ...(phase === "tool_result" && typeof code === "number" && Number.isSafeInteger(code) && { code }) }
 }
 
-export function registerDiagnosticsTool(registry: ToolRegistry, logs: Required<Pick<LogStore, "listPage">>): Result<void> {
-  return registry.registerBuiltinGroup(smithToolCategories.diagnostics, group => group.register("read_diagnostics",
-    "查看当前会话的诊断摘要，按记录顺序分页。默认查询 error 级别。用 nextCursor 继续读取。",
-    z.strictObject({ ...page, level: z.enum(["debug", "info", "warn", "error"]).optional() }),
-    async ({ cursor = 0, limit = 10, level = "error" }, signal, _report, context) => {
-      const sessionId = context.execution?.sessionId
-      if (!sessionId) return failure("缺少当前会话")
+export function diagnosticsTool(logs: Required<Pick<LogStore, "listPage">>): ToolDefinition {
+  return defineTool({
+    name: "read_diagnostics", category: smithToolCategories.diagnostics, readOnly: true,
+    description: "查看当前会话的诊断摘要，按记录顺序分页。默认查询 error 级别。用 nextCursor 继续读取。",
+    input: z.strictObject({ ...page, level: z.enum(["debug", "info", "warn", "error"]).optional() }),
+    async run({ cursor = 0, limit = 10, level = "error" }, { signal, task }) {
+      const { sessionId } = task
       try {
         const result = await waitWithSignal(signal, () => logs.listPage({ sessionId, level }, cursor, limit))
         if (!result.ok) return failure("读取诊断日志失败")
@@ -45,5 +45,6 @@ export function registerDiagnosticsTool(registry: ToolRegistry, logs: Required<P
           Number.isSafeInteger(entry.timestamp) && entry.timestamp >= 0).slice(0, limit).map(diagnosticEntry)
         return success({ items, nextCursor })
       } catch { return failure(signal.aborted ? "读取诊断日志已取消" : "读取诊断日志失败") }
-    }))
+    }
+  })
 }
