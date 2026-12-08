@@ -54,7 +54,7 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 - `ProviderInput.protocol` 可省略，此时按根地址确定协议。`ProviderInput.textOnlyModels` 指定按纯文本运行的模型，宿主据此构造 `ModelBinding.supportsTools`。[提供方配置](../src/host/config/providers.ts)
 - `LLMAdapter.generate(request, signal, onTextDelta?)` 返回 `Promise<Result<Reply>>`。运行时校验返回的 Result 和助手回复再写入历史。截断的回复不能发起工具调用。[回复校验](../src/kernel/model/reply.ts)
 - `ModelSource` 二选一：`currentModel()` 直接提供绑定，或 `resolveModel(signal, route?)` 异步解析。任务开始时不带 `route` 解析一次，把结果的连接记为任务的 `route`；之后每一步都带上它，解析方据此返回同一个模型。配置 `SmithOptions.sessionModels` 后，Smith 按会话目录里的选择解析；`open({ currentModel })` 可以为角色固定绑定。[模型选择用法](创建与运行Agent.md#在同一段聊天里切模型)
-- 默认上下文构建是 `buildPagedContext`：按 `budget.count(request)` 从近期窗口向前分页选取。宿主注入 `buildContext` 时拿到完整历史；`createSummarizingContextBuilder(summarize)` 可以总结裁去的旧轮次。两种策略都不修改正式历史。上下文工程尚未定稿，这部分契约之后可能调整。[上下文](../src/kernel/model/context.ts) · [摘要策略](../src/kernel/model/summary.ts)
+- 默认上下文构建是 `buildPagedContext`：按 `budget.count(request)` 从近期窗口向前分页选取。宿主注入 `buildContext` 时拿到完整历史；`createSummarizingContextBuilder(summarize)` 可以总结裁去的旧轮次。两种策略都不修改正式历史。旧工具轮放不下时，运行时把分发器的 `receipt` 交给默认构建器；工具未提供时只留工具名、成败和错误码。[上下文](../src/kernel/model/context.ts) · [摘要策略](../src/kernel/model/summary.ts)
 - `Budget.unit` 可为 `tokens`、`bytes` 或 `units`。`ContextUsage` 给出 `used/window/usedPercent/reserved/remaining/breakdown`。`runtime.context.getUsage()` 读取随回复保存的用量，`previewUsage(draft?)` 预估草稿，运行中订阅 `context_ready` 接收实时值。宿主可以用 `contextSections` 提供可信指导或带来源分类的参考材料。[用量接口](创建与运行Agent.md#查看发给模型的上下文占用)
 
 ## 会话与消息

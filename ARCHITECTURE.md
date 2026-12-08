@@ -114,7 +114,7 @@ NO_PROXY=localhost,127.0.0.1,::1
 
 ### 上下文构建与用量
 
-上下文工程还没有定稿，当前沿用 `buildPagedContext`：每次请求按模型预算从最近的历史页向前选取，系统提示、宿主的 `contextSections` 和当前任务必须配对的调用及结果始终保留；已完成的旧工具轮放不下时，压缩为小型回执（例如写入文件的路径与版本），完整参数和正文仍留在会话与工作区里，模型可以用 `search_history`、`read_file` 回读。[上下文构建](src/kernel/model/context.ts) · [长文件追问回归](tests/artifact-followup.ts)
+每次请求按模型预算从最近的历史页向前选取。系统提示、宿主的 `contextSections` 和当前任务必须配对的调用及结果始终保留。已经结束的旧工具轮放不下时，用工具自己的 `receipt` 留一张短纸条（文件工具留下路径和版本），完整参数和正文仍留在会话与工作区里，模型可以用 `search_history`、`read_file` 回读。发给模型的内容是投影，不另存一份。[上下文构建](src/kernel/model/context.ts) · [长文件追问回归](tests/artifact-followup.ts)
 
 | 输入 | 默认选择与预算 |
 | --- | --- |

@@ -22,6 +22,7 @@
 | `prepare` 加 `commit` | 二选一 | 先只读地生成预览和 token，提交时核对 token 再写入 |
 | `approvalId` | 否 | 跨重启有效的审批标识。不提供时审批绑定到本次注册，重启后旧审批失效 |
 | `checkOutcome` | 否 | 停止或崩溃后，按 `operationId` 核实某次调用是否已经生效 |
+| `receipt` | 否 | 旧轮放不进窗口时留下的短纸条。同步函数，只看这次参数和结果；不提供时只留工具名、成败和错误码 |
 
 两条硬规则，注册时检查：
 
@@ -39,7 +40,7 @@ registry.registerAll([stats, ...fileTools(files, "notes")])
 
 领域模块导出返回定义数组的函数，例如 `fileTools`、`noteTools`、`historyTools`、`planTool`、`sessionFileTools`、`projectFileTools`、`promptPresetTools`、`modelCatalogTool`、`diagnosticsTool`，宿主拿到后自己注册。工具运行时拿到的 `ToolContext` 只有取消信号、`operationId`、所属任务 `task` 和进度回调 `progress`；工具不能调用别的工具，复用逻辑时直接调用共享函数。
 
-> 旧对话压缩时给工具结果留下的简短回执（`receipt`）暂不提供，等上下文工程讨论后再定。
+历史始终保存完整的参数和结果。当前任务里的调用和结果原样发给模型。已经结束的旧工具轮放不下时，内核向工具要 `receipt`：文件工具只留路径、版本和目录 ID，不留正文。纸条为空、抛错或超过 512 字时，改留工具名、成败和错误码。模型需要全文时用 `search_history` 或 `read_file` 回读。
 
 ## 授权：三个概念
 
