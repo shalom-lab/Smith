@@ -86,6 +86,7 @@ import { openHostStorage } from "smith-agent-harness/adapters/storage"
 import { NodeWorkspaceFiles } from "smith-agent-harness/workspace/node"
 ```
 
+- **选择应用能力**　查看装配全景图，对照聊天、编程、知识库和多 Agent 的组合方式。[宿主装配指南](docs/宿主装配指南.md)
 - **接入应用**　运行第一个 Agent，了解模型、存储和工具权限分别在哪里配置。[创建与运行 Agent](docs/创建与运行Agent.md) · [宿主装配示例](ARCHITECTURE.md#宿主如何组装-smith)
 - **扩展内核**　查阅模型适配器、存储驱动和工具的接口签名。[TypeScript 接口约定](docs/单Agent-TypeScript接口约定.md)
 - **理解运行流程**　了解工具按需加载、用户追问和审批恢复的设计依据。[单 Agent 开发设计](docs/单Agent开发设计.md)

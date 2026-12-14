@@ -1,5 +1,7 @@
 # Smith Agent 全局对象树
 
+想先判断哪些对象必选、哪些能省略，或对照不同产品的组合方式，见[宿主装配指南](宿主装配指南.md)。
+
 从网页端发一条消息，最短的阅读路线是 `openWebHost → Smith.open → AgentRuntime → TaskExecution`。往下有两条主要调用链：问模型时走 `LLMAdapter`，执行注册工具时走 `ScopedTools`。能跨调用保留的进度在 `Session` 里。
 
 图中【Web 侧】表示定义在 smith-web 仓库，【内核侧】表示定义在 Smith 仓库。子节点沿用最近的侧别标记。Web 宿主可以装配内核对象，标记按源码归属。
@@ -9,7 +11,11 @@
 ## 1. 全局装配：哪些对象共享，哪些每次创建
 
 ```text
-【Web 侧】网页宿主 openWebHost()
+【Web 侧】网页宿主 openWebHost(options)
+├─ AgentSettings                         网页入口显式选用两项可选能力
+│  ├─ 【内核侧】ToolPermissions           本地工具权限
+│  ├─ 【内核侧】McpConnections            mcp 为 true 时创建
+│  └─ 【内核侧】AgentTeam                 multiAgent 为 true 时创建
 ├─ 会话共享的服务
 │  ├─ 【内核侧】EventBus + DiagnosticLogger       发布事件并记录诊断信息
 │  ├─ 【内核侧】BrowserOwnership                 协调浏览器里的持久会话写入
