@@ -1,3 +1,4 @@
+import { withWorkspaceLinks } from "./ownership.js"
 import { z } from "zod"
 import { workspaceMountInputSchema } from "../interfaces/workspace.js"
 import { StoredProjects } from "./project-store.js"
@@ -23,7 +24,11 @@ function visibleMount(mount: StoredProject["workspaces"][number], at: number): P
   }
 }
 function projectView(project: StoredProject): Project {
-  return { ...project, defaultMountId: project.defaultMountId === undefined ? project.workspaces[0]?.id ?? null : project.defaultMountId, workspaces: project.workspaces.map(mount => visibleMount(mount, project.version)) }
+  const workspaces = project.workspaces.map(mount => visibleMount(mount, project.version))
+  const selected = project.defaultMountId === undefined ? workspaces[0]?.id : project.defaultMountId
+  const defaultMountId = workspaces.find(m => m.id === selected && m.builtIn !== "disabled")?.id
+    ?? workspaces.find(m => m.builtIn === "enabled")?.id ?? null
+  return { ...project, defaultMountId, workspaces }
 }
 const missing = () => failure("项目不存在", 404)
 const archived = () => failure("项目已归档", 403)
@@ -34,6 +39,7 @@ export type ProjectDeletion = {
   name: string
   version: number
   sessionIds: string[]
+  sessionRoots: Record<string, string | null>
   workspaceIds: string[]
   retained: number
 }
@@ -77,7 +83,7 @@ export class ProjectManager implements Manager {
   }
 
   create(title: string, primary?: z.input<typeof primaryWorkspaceInputSchema>): Promise<Result<Project>> {
-    return this.edit(items => {
+    return withWorkspaceLinks(this.store.ownership, this.sessions, this, primary ? [primary] : [], () => this.edit(items => {
       const name = projectNameSchema.safeParse(title)
       if (!name.success) return failure("项目名称不能为空", 400)
       const workspaces: StoredProject["workspaces"] = []
@@ -91,7 +97,7 @@ export class ProjectManager implements Manager {
         workspaces, defaultMountId: workspaces[0]?.id ?? null, version: 1, archived: false }
       items.push(project)
       return success(projectView(project))
-    })
+    }))
   }
 
   private change(id: string, edit: (project: StoredProject) => Result<void>, allowArchived = false): Promise<Result<Project>> {
@@ -114,7 +120,7 @@ export class ProjectManager implements Manager {
   }
 
   attach(id: string, mount: z.input<typeof workspaceMountInputSchema>) {
-    return this.change(id, project => {
+    return withWorkspaceLinks(this.store.ownership, this.sessions, this, [mount], () => this.change(id, project => {
       const input = workspaceMountInputSchema.safeParse(mount)
       if (!input.success) return failure("附加目录配置无效", 400)
       if (input.data.builtIn && project.workspaces.some(m => m.builtIn)) return failure("项目已有自带工作区", 409)
@@ -123,7 +129,7 @@ export class ProjectManager implements Manager {
       project.workspaces.push({ ...input.data, id: crypto.randomUUID(), attachedAt: project.version,
         writeGrantedAt: input.data.mode === "read-write" ? project.version : null })
       return success(undefined)
-    })
+    }))
   }
 
   updateMount(id: string, mountId: string, patch: z.input<typeof mountPatchSchema>) {
@@ -133,6 +139,12 @@ export class ProjectManager implements Manager {
       const mount = project.workspaces.find(r => r.id === mountId)
       if (!mount) return failure("项目目录不存在", 404)
       const { enabled } = input.data
+      if (input.data.makeIndependent) {
+        if (mount.builtIn !== "enabled" || enabled !== undefined) return failure("请先启用自带工作区", 409)
+        if (projectView(project).defaultMountId === mountId) project.defaultMountId = mountId
+        delete mount.builtIn
+        project.version++
+      }
       if (enabled !== undefined && !mount.builtIn) return failure("仅自带工作区支持启停", 400)
       if (enabled !== undefined && enabled !== (mount.builtIn === "enabled")) {
         mount.builtIn = enabled ? "enabled" : "disabled"
@@ -154,6 +166,7 @@ export class ProjectManager implements Manager {
     return this.change(id, project => {
       const index = project.workspaces.findIndex(r => r.id === mountId)
       if (index === -1) return failure("项目目录不存在", 404)
+      if (project.workspaces[index].builtIn) return failure("请先转为独立工作区", 409)
       if (projectView(project).defaultMountId === mountId) project.defaultMountId = null
       project.workspaces.splice(index, 1)
       project.version++
@@ -180,7 +193,7 @@ export class ProjectManager implements Manager {
   setDefaultMount(id: string, mountId: string | null) {
     return this.change(id, project => {
       if (mountId !== null && !project.workspaces.some(m => m.id === mountId && m.builtIn !== "disabled")) return failure("项目目录不存在", 404)
-      if (projectView(project).defaultMountId !== mountId) { project.defaultMountId = mountId; project.version++ }
+      if (project.defaultMountId !== mountId) { project.defaultMountId = mountId; project.version++ }
       return success(undefined)
     })
   }
@@ -195,23 +208,27 @@ export class ProjectManager implements Manager {
     const entries = await this.sessions.read()
     if (!entries.ok) return entries
     const shared = new Set<string>()
-    const sessionIds: string[] = []
+    const members = new Map<string, string | null>()
     for (const row of entries.data) {
-      if (row.projectId === id) sessionIds.push(row.id)
+      if (row.projectId === id) members.set(row.id, row.workspaces.find(m => m.builtIn)?.workspaceId ?? null)
       else for (const mount of row.workspaces) shared.add(mount.workspaceId)
     }
     for (const other of projects.data) if (other.id !== id)
       for (const mount of other.workspaces) shared.add(mount.workspaceId)
-    const workspaceIds = project.workspaces.filter(m => m.builtIn && !shared.has(m.workspaceId)).map(m => m.workspaceId)
-    return success({ id, name: project.name, version: project.version, sessionIds: sessionIds.sort(),
-      workspaceIds, retained: project.workspaces.length - workspaceIds.length })
+    const sessionIds = [...members.keys()].sort()
+    const sessionRoots = Object.fromEntries(sessionIds.map(key => [key, members.get(key)!]))
+    const owned = new Set(project.workspaces.filter(m => m.builtIn).map(m => m.workspaceId))
+    for (const root of members.values()) if (root) owned.add(root)
+    const workspaceIds = [...owned].filter(root => !shared.has(root)).sort()
+    return success({ id, name: project.name, version: project.version, sessionIds, sessionRoots,
+      workspaceIds, retained: project.workspaces.filter(m => !owned.has(m.workspaceId) || shared.has(m.workspaceId)).length })
   }
 
   /** Accept only the confirmed set. Never hold a project lock while acquiring member or file locks. */
   async deleteWithContents(preview: ProjectDeletion, chats: Pick<SessionManager, "checkDeletion" | "delete">,
     removeWorkspace: (id: string) => Promise<Result<void>>): Promise<Result<void>> {
-    const signature = ({ id, version, name, sessionIds, workspaceIds, retained }: ProjectDeletion) =>
-      JSON.stringify([id, version, name, sessionIds, workspaceIds, retained])
+    const signature = ({ id, version, name, sessionIds, sessionRoots, workspaceIds, retained }: ProjectDeletion) =>
+      JSON.stringify([id, version, name, sessionIds.map(key => [key, sessionRoots[key]]), workspaceIds, retained])
     const expected = signature(preview)
     const current = await this.previewDeletion(preview.id)
     if (!current.ok) return current
@@ -225,7 +242,7 @@ export class ProjectManager implements Manager {
     if (!verified.ok) return verified
     if (signature(verified.data) !== expected) return failure("项目内容已变化，请重新确认删除范围", 409)
     for (const member of sessionIds) {
-      const deleted = await chats.delete(member, id)
+      const deleted = await chats.delete(member, id, current.data.sessionRoots[member])
       if (!deleted.ok) return deleted
     }
     const removed = await this.delete(id, version)

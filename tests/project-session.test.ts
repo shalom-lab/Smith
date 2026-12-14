@@ -123,7 +123,7 @@ test("session file approvals cannot follow a detached and reattached link", asyn
   const store = new MemoryStorage(), sessions = new MemorySessions()
   const chats = new SessionManager(store, sessions)
   const link = { workspaceId: "notes", mode: "read-write" as const, label: "Notes" }
-  const chat = value(await chats.create({ workspaces: [link] }))
+  const chat = value(await chats.create({ defaultWorkspaceId: link.workspaceId, workspaces: [link] }))
   const registry = new ToolRegistry()
   const files = new StorageWorkspaceFiles(store, "notes")
   value(registerSessionFileTools(registry, chats.workspaces, chat.id, () => files))

@@ -36,6 +36,7 @@ export interface SessionDirectoryStore {
 
 export const newSessionSchema = sessionMetaSchema.pick({ title: true, providerId: true, modelName: true,
   projectId: true }).partial().extend({
+  defaultWorkspaceId: z.string().min(1).optional(),
   workspaces: z.array(workspaceMountInputSchema).optional(),
   systemPrompt: z.string().optional(), promptTemplateId: z.string().optional()
 }).strict()
@@ -50,7 +51,7 @@ export type SessionWorkspace = WorkspaceMount & { source: "project" | "session" 
 export interface SessionWorkspaces {
   attach(sessionId: string, input: z.input<typeof workspaceMountInputSchema>): Promise<Result<WorkspaceMount>>
   setDefaultMount(sessionId: string, mountId: string | null): Promise<Result<void>>
-  update(sessionId: string, mountId: string, patch: { enabled?: boolean; label?: string; mode?: WorkspaceMount["mode"] }): Promise<Result<WorkspaceMount>>
+  update(sessionId: string, mountId: string, patch: { makeIndependent?: true; enabled?: boolean; label?: string; mode?: WorkspaceMount["mode"] }): Promise<Result<WorkspaceMount>>
   detach(sessionId: string, mountId: string): Promise<Result<void>>
   /** 界面取得当前全部可用目录。 */
   list(sessionId: string): Promise<Result<SessionWorkspace[]>>

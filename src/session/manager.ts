@@ -1,3 +1,4 @@
+import { withWorkspaceLinks } from "../workspace/ownership.js"
 import { z } from "zod"
 import { StoredSessionDirectory } from "./store.js"
 import { ManagedSessionWorkspaces, sessionWorkspaceLock } from "./workspaces.js"
@@ -52,7 +53,7 @@ export class SessionManager implements Manager {
   constructor(metadata: SessionDirectoryStore | IStorage, private readonly sessions: ManagedSessionStore,
     private readonly prompts?: Pick<PromptManager, "get" | "getDefault"> & Partial<Pick<PromptManager, "kind">>,
     private readonly resources: readonly SessionResource[] = [], private readonly events?: EventSink,
-    private readonly projects?: Pick<ProjectManager, "withActive" | "withProject" | "listMounts">) {
+    private readonly projects?: Pick<ProjectManager, "withActive" | "withProject" | "listMounts" | "list">) {
     this.directory = "edit" in metadata ? metadata : new StoredSessionDirectory(metadata, sessions.ownership)
     this.workspaces = new ManagedSessionWorkspaces(this.directory, sessions.ownership, projects, events)
   }
@@ -77,6 +78,12 @@ export class SessionManager implements Manager {
     if ((spec.workspaces?.filter(m => m.builtIn).length ?? 0) > 1) return failure("会话只能有一个自带工作区", 409)
     const direct = new Set(spec.workspaces?.map(mount => mount.workspaceId))
     if (direct.size !== (spec.workspaces?.length ?? 0)) return failure("会话工作区重复", 409)
+    if (spec.defaultWorkspaceId && !spec.workspaces?.some(m => m.workspaceId === spec.defaultWorkspaceId && m.builtIn !== "disabled"))
+      return failure("默认目录不可用", 400)
+    return withWorkspaceLinks(this.sessions.ownership, this.directory, this.projects, spec.workspaces ?? [], () => this.createLinked(spec, direct))
+  }
+
+  private async createLinked(spec: NewSession, direct: Set<string>): Promise<Result<SessionMeta>> {
     if (spec.projectId !== undefined) {
       if (!this.projects) return failure("创建项目会话需要项目目录", 400)
       return this.projects.withActive(spec.projectId, async project => project.workspaces.some(mount => direct.has(mount.workspaceId))
@@ -93,6 +100,7 @@ export class SessionManager implements Manager {
     const now = Date.now()
     const meta: SessionMeta = { id, title: spec.title?.trim() || "新会话", createdAt: now, updatedAt: now,
       workspaces: (spec.workspaces ?? []).map(mount => ({ ...mount, id: crypto.randomUUID() })) }
+    if (spec.defaultWorkspaceId) meta.defaultMountId = meta.workspaces.find(m => m.workspaceId === spec.defaultWorkspaceId)!.id
     if (spec.providerId !== undefined) meta.providerId = spec.providerId
     if (spec.modelName !== undefined) meta.modelName = spec.modelName
     if (spec.projectId !== undefined) meta.projectId = spec.projectId
@@ -321,13 +329,30 @@ export class SessionManager implements Manager {
     })
   }
 
-  async delete(id: string, expectedProjectId?: string): Promise<Result<void>> {
+  /** Remove only the built-in directory shown at confirmation. Keep old shared links intact. */
+  async deleteWithContents(session: SessionMeta, removeWorkspace: (id: string) => Promise<Result<void>>): Promise<Result<void>> {
+    const owned = session.workspaces.find(m => m.builtIn)?.workspaceId
+    const deleted = await this.delete(session.id, undefined, owned ?? null)
+    if (!deleted.ok || !owned) return deleted
+    const rows = await this.directory.read()
+    if (!rows.ok) return rows
+    const catalog = await this.projects?.list(true)
+    if (catalog && !catalog.ok) return catalog
+    if ([...rows.data, ...(catalog?.data ?? [])].some(row => row.workspaces.some(m => m.workspaceId === owned))) return deleted
+    const cleaned = await removeWorkspace(owned)
+    return cleaned.ok || cleaned.code === 404 ? deleted
+      : failure("对话已删除，工作区未清理，请在工作区页面检查：" + cleaned.msg, cleaned.code)
+  }
+
+  async delete(id: string, expectedProjectId?: string, expectedBuiltIn?: string | null): Promise<Result<void>> {
     const removed = await this.withIdle(id, "recent", async state => {
       const marked = await this.sessions.ownership!.runExclusive(sessionWorkspaceLock(id), () =>
         this.directory.edit(items => {
           const entry = items.find(item => item.id === id)
           if (expectedProjectId !== undefined && entry?.projectId !== expectedProjectId)
             return failure("对话所属项目已变化，请重新确认", 409)
+          if (expectedBuiltIn !== undefined && (entry?.workspaces.find(m => m.builtIn)?.workspaceId ?? null) !== expectedBuiltIn)
+            return failure("对话工作区已变化，请重新确认", 409)
           if (entry) entry.deleting = true
           return success(undefined)
         }))
