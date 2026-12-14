@@ -102,9 +102,16 @@ export class Orchestrator {
     return this.pool.run(lineage.length > 0, signal, async () => {
       const profile = this.options.roles.get(request.role)
       if (!profile || !allowed(request.role)) return failure("该角色不在本次委派范围内")
+      const selected = !profile.currentModel && this.options.resolveModel
+        ? await this.options.resolveModel(signal) : undefined
+      if (selected && !selected.ok) return selected
+      if (this.options.roles.get(request.role) !== profile || !allowed(request.role)) return failure("角色配置已变更")
       const grants = narrow(parent, profile.grants, request.tools, caller)
       const sessionId = crypto.randomUUID(), subTraceId = crypto.randomUUID()
-      const child = this.smith.open({
+      const childHost = this.options.ephemeral
+        ? new Smith({ registry: this.smith.registry, events: this.smith.events, currentModel: () => this.smith.model() })
+        : this.smith
+      const child = childHost.open({
         sessionId, requireExisting: false, agentId: request.role, subTraceId, traceId: origin.traceId, grants, abortSignal: signal,
         ...(inherited && { captureToolScope: async () => success(inherited) }),
         systemPrompt: [profile.systemPrompt, request.systemPrompt].filter(Boolean).join("\n\n"),
@@ -112,7 +119,7 @@ export class Orchestrator {
         allowAskUser: profile.allowAskUser ?? false,
         allowNetwork: profile.allowNetwork, allowDelete: profile.allowDelete,
         currentModel: () => {
-          const binding = profile.currentModel?.() ?? this.smith.model()
+          const binding = profile.currentModel?.() ?? selected?.data ?? this.smith.model()
           return request.temperature === undefined ? binding : { ...binding, model: { ...binding.model, temperature: request.temperature } }
         },
         delegation: profile.delegates?.length && lineage.length + 1 < this.maxDepth

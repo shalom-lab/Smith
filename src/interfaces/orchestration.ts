@@ -44,6 +44,10 @@ export interface AgentRole {
 /** 配置多 Agent 的调度方式，包括可用角色、同时执行的任务数、排队上限及等待时的处理方式。 */
 export interface OrchestratorOptions {
   roles: ReadonlyMap<string, AgentRole>
+  /** Resolve the parent's selected model for roles without an explicit binding. */
+  resolveModel?: (signal: AbortSignal) => Promise<Result<ModelBinding>>
+  /** Use a short-lived session store for each child; only the report returns to its parent. */
+  ephemeral?: boolean
   concurrency: number
   /** 顶层委派等待空位的数量上限。池已满时拒绝嵌套任务继续排队等待。 */
   maxQueued?: number

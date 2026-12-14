@@ -80,14 +80,24 @@ async function modelToolName(namespace: string, name: string) {
 }
 
 /** The discovery signal bounds this call. Use connectionSignal to retire the catalog on disconnect. */
+type RemoteEntry = Parameters<ToolRegistry["registerCatalog"]>[0][number]
+
 export async function registerMcpTools(registry: ToolRegistry, namespace: string, client: McpToolClient,
   signal: AbortSignal, options: McpSchemaCompiler | McpCatalogOptions = {}): Promise<Result<string[]>> {
+  const catalog = await discoverMcpTools(namespace, client, signal, options)
+  if (!catalog.ok) return catalog
+  const added = registry.registerCatalog(catalog.data, typeof options === "function" ? undefined : options.connectionSignal)
+  return added.ok ? success(catalog.data.map(entry => entry.name)) : added
+}
+
+export async function discoverMcpTools(namespace: string, client: McpToolClient,
+  signal: AbortSignal, options: McpSchemaCompiler | McpCatalogOptions = {}): Promise<Result<RemoteEntry[]>> {
   try {
     if (!namespace.trim()) return failure("缺少 MCP 服务名称")
     const { compileSchema = compileWithZod, guardFor, categoryFor, connectionSignal, maxPages = 64, maxTools = 1024 } =
       typeof options === "function" ? { compileSchema: options } : options
     if (![maxPages, maxTools].every(n => Number.isSafeInteger(n) && n > 0)) return failure("MCP 目录上限须为正整数")
-    const entries: Parameters<ToolRegistry["registerCatalog"]>[0][number][] = []
+    const entries: RemoteEntry[] = []
     const discovery = connectionSignal ? AbortSignal.any([signal, connectionSignal]) : signal
     const callRemote = client.callTool.bind(client)
     const cursors = new Set<string>()
@@ -131,8 +141,9 @@ export async function registerMcpTools(registry: ToolRegistry, namespace: string
             const args = parseArgs(input)
             if (!args.ok) return args
             signal.throwIfAborted()
-            const result = resultSchema.parse(await callRemote({ name: tool.name, arguments: args.data },
-              { signal, operationId: context.operationId }))
+            const active = connectionSignal ? AbortSignal.any([connectionSignal, signal]) : signal
+            const result = resultSchema.parse(await waitWithSignal(active, () =>
+              callRemote({ name: tool.name, arguments: args.data }, { signal: active, operationId: context.operationId })))
             signal.throwIfAborted()
             if (result.isError) {
               const msg = result.content.filter(block => block.type === "text" && typeof block.text === "string")
@@ -150,7 +161,6 @@ export async function registerMcpTools(registry: ToolRegistry, namespace: string
       }
     } while (cursor !== undefined)
     discovery.throwIfAborted()
-    const added = registry.registerCatalog(entries, connectionSignal)
-    return added.ok ? success(entries.map(entry => entry.name)) : added
+    return success(entries)
   } catch (error) { return failure(describe(error)) }
 }

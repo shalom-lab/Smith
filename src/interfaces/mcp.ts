@@ -4,6 +4,8 @@ import type { Answer, ToolCategory, GuardedTool, ToolCapability } from "./tools.
 
 /** 接入远端工具时，Smith 通过这个客户端列出和调用工具。宿主负责连接、握手、凭据和断开连接。 */
 export interface McpToolClient {
+  /** 连接管理器断开或接入失败时释放宿主传输资源。 */
+  close?(): void | Promise<void>
   /** 宿主为远端工具标记可信的能力分类。HTTP 传输默认按联网处理。 */
   capabilities?(name: string): readonly ToolCapability[]
   /** 按页取得服务端工具目录。适配层会检查收到的原始数据。 */
