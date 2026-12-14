@@ -299,7 +299,7 @@ function installFiles(registry: ToolRegistry, source: { files: WorkspaceFiles } 
       if (!registered.ok) return registered
       const check = group.registerOutcomeCheck(name, async (raw, operationId, signal, execution) => {
         const unknown = success<OperationOutcome>({ status: "unknown" })
-        if (!execution) return unknown
+        if (!execution || (scoped && !execution.toolScope)) return unknown
         const parsed = schema.safeParse(raw)
         if (!parsed.success) return failure(parsed.error.message)
         const input: FileChange & SelectedMount = parsed.data
