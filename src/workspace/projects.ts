@@ -83,16 +83,16 @@ export class ProjectManager implements Manager {
   }
 
   create(title: string, primary?: z.input<typeof primaryWorkspaceInputSchema>): Promise<Result<Project>> {
-    return withWorkspaceLinks(this.store.ownership, this.sessions, this, primary ? [primary] : [], () => this.edit(items => {
-      const name = projectNameSchema.safeParse(title)
-      if (!name.success) return failure("项目名称不能为空", 400)
-      const workspaces: StoredProject["workspaces"] = []
-      if (primary !== undefined) {
-        const input = workspaceMountInputSchema.safeParse({ mode: "read-write", ...primary })
-        if (!input.success) return failure("目录配置无效", 400)
-        workspaces.push({ ...input.data, id: crypto.randomUUID(), attachedAt: 1,
-          writeGrantedAt: input.data.mode === "read-write" ? 1 : null })
-      }
+    const name = projectNameSchema.safeParse(title)
+    if (!name.success) return Promise.resolve(failure("项目名称不能为空", 400))
+    const workspaces: StoredProject["workspaces"] = []
+    if (primary !== undefined) {
+      const input = primaryWorkspaceInputSchema.safeParse(primary)
+      if (!input.success) return Promise.resolve(failure("目录配置无效", 400))
+      workspaces.push({ ...input.data, id: crypto.randomUUID(), attachedAt: 1,
+        writeGrantedAt: input.data.mode === "read-write" ? 1 : null })
+    }
+    return withWorkspaceLinks(this.store.ownership, this.sessions, this, workspaces, () => this.edit(items => {
       const project: StoredProject = { id: crypto.randomUUID(), name: name.data,
         workspaces, defaultMountId: workspaces[0]?.id ?? null, version: 1, archived: false }
       items.push(project)
@@ -120,9 +120,9 @@ export class ProjectManager implements Manager {
   }
 
   attach(id: string, mount: z.input<typeof workspaceMountInputSchema>) {
-    return withWorkspaceLinks(this.store.ownership, this.sessions, this, [mount], () => this.change(id, project => {
-      const input = workspaceMountInputSchema.safeParse(mount)
-      if (!input.success) return failure("附加目录配置无效", 400)
+    const input = workspaceMountInputSchema.safeParse(mount)
+    if (!input.success) return Promise.resolve(failure("附加目录配置无效", 400))
+    return withWorkspaceLinks(this.store.ownership, this.sessions, this, [input.data], () => this.change(id, project => {
       if (input.data.builtIn && project.workspaces.some(m => m.builtIn)) return failure("项目已有自带工作区", 409)
       if (project.workspaces.some(r => r.workspaceId === input.data.workspaceId)) return failure("目录已加入这个项目", 409)
       project.version++
@@ -247,12 +247,13 @@ export class ProjectManager implements Manager {
     }
     const removed = await this.delete(id, version)
     if (!removed.ok) return removed
+    const errors: string[] = []
     for (const workspaceId of workspaceIds) {
       const cleaned = await removeWorkspace(workspaceId)
-      if (!cleaned.ok && cleaned.code !== 404)
-        return failure("项目已删除，工作区未清理，请在工作区页面检查：" + cleaned.msg, cleaned.code)
+      if (!cleaned.ok && cleaned.code !== 404) errors.push(cleaned.msg)
     }
-    return success(undefined)
+    return errors.length ? failure("项目已删除，仍有 " + errors.length + " 个工作区未清理，请在工作区页面检查：" + errors[0])
+      : success(undefined)
   }
 
   delete(id: string, expectedVersion?: number): Promise<Result<void>> {

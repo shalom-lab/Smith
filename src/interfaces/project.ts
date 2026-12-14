@@ -12,7 +12,7 @@ export const primaryWorkspaceInputSchema = workspaceMountInputSchema.extend({ mo
 
 export const projectSchema = z.object({
   id: identity, name: projectNameSchema, version, archived: z.boolean(),
-  /** 未指定时沿用已有记录的第一项；null 表示不设默认目录。 */
+  /** 旧记录未指定时沿用原首项。未指定可用目录时回退到已启用的自带目录，否则返回 null。 */
   defaultMountId: identity.nullable().optional(),
   workspaces: z.array(workspaceMountSchema)
 })

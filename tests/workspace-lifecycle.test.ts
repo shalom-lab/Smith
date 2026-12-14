@@ -226,3 +226,54 @@ test("default resolution never redirects a write to the last linked folder and c
   value(await projects.deleteWithContents(preview, chats, async id => { removed.push(id); return success(undefined) }))
   assert.deepEqual(removed, ["own", "team"])
 })
+
+test("a rejected chat deletion leaves no marker and cannot remove a moved chat", async () => {
+  const storage = new MemoryStorage(), sessions = new MemorySessions()
+  const directory = new StoredSessionDirectory(storage, sessions.ownership)
+  const projects = new ProjectManager(storage, sessions.ownership, undefined, directory)
+  const chats = new SessionManager(directory, sessions, undefined, [], undefined, projects)
+  const chat = value(await chats.create())
+  const remove = () => chats.deleteWithContents(chat, async () => assert.fail("no directory should be deleted"))
+  value(await sessions.inputQueue.append(chat.id, "work", null))
+  assert.equal((await remove()).ok, false)
+  assert.equal(value(await directory.read())[0].deleting, undefined)
+  assert.equal(value(await chats.list())[0].unreadable, undefined)
+  const queued = value(await sessions.inputQueue.read(chat.id))
+  value(await sessions.inputQueue.acknowledge(chat.id, queued.map(item => item.id)))
+  value(await chats.setProject(chat.id, value(await projects.create("Team")).id))
+  assert.equal((await remove()).code, 409)
+  assert.ok(value(await chats.get(chat.id)))
+})
+
+test("project cleanup continues when one private directory is unavailable", async () => {
+  const storage = new MemoryStorage(), sessions = new MemorySessions()
+  const directory = new StoredSessionDirectory(storage, sessions.ownership)
+  const projects = new ProjectManager(storage, sessions.ownership, undefined, directory)
+  const chats = new SessionManager(directory, sessions, undefined, [], undefined, projects)
+  const project = value(await projects.create("Team", { workspaceId: "a", label: "Team", builtIn: "enabled" }))
+  value(await chats.create({ projectId: project.id, workspaces: [
+    { workspaceId: "b", label: "Notes", mode: "read-write", builtIn: "disabled" }
+  ] }))
+  const attempted: string[] = []
+  const result = await projects.deleteWithContents(value(await projects.previewDeletion(project.id)), chats, async id => {
+    attempted.push(id)
+    return id === "a" ? failure("offline") : success(undefined)
+  })
+  assert.equal(result.ok, false)
+  assert.match(result.msg, /offline/)
+  assert.deepEqual(attempted, ["a", "b"])
+})
+
+test("competing project and session claims cannot make a private directory shared", async () => {
+  const storage = new MemoryStorage(), sessions = new MemorySessions()
+  const directory = new StoredSessionDirectory(storage, sessions.ownership)
+  const projects = new ProjectManager(storage, sessions.ownership, undefined, directory)
+  const chats = new SessionManager(directory, sessions, undefined, [], undefined, projects)
+  const link = { workspaceId: "race", label: "Concurrent", mode: "read-only" as const }
+  const results = await Promise.all([
+    projects.create("Team", { ...link, builtIn: "enabled" }),
+    chats.create({ workspaces: [link] })
+  ])
+  assert.equal(results.filter(result => result.ok).length, 1)
+  assert.equal(results.find(result => !result.ok)?.code, 409)
+})

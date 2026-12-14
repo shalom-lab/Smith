@@ -332,7 +332,7 @@ export class SessionManager implements Manager {
   /** Remove only the built-in directory shown at confirmation. Keep old shared links intact. */
   async deleteWithContents(session: SessionMeta, removeWorkspace: (id: string) => Promise<Result<void>>): Promise<Result<void>> {
     const owned = session.workspaces.find(m => m.builtIn)?.workspaceId
-    const deleted = await this.delete(session.id, undefined, owned ?? null)
+    const deleted = await this.delete(session.id, session.projectId ?? null, owned ?? null)
     if (!deleted.ok || !owned) return deleted
     const rows = await this.directory.read()
     if (!rows.ok) return rows
@@ -344,20 +344,22 @@ export class SessionManager implements Manager {
       : failure("对话已删除，工作区未清理，请在工作区页面检查：" + cleaned.msg, cleaned.code)
   }
 
-  async delete(id: string, expectedProjectId?: string, expectedBuiltIn?: string | null): Promise<Result<void>> {
+  async delete(id: string, expectedProjectId?: string | null, expectedBuiltIn?: string | null): Promise<Result<void>> {
     const removed = await this.withIdle(id, "recent", async state => {
-      const marked = await this.sessions.ownership!.runExclusive(sessionWorkspaceLock(id), () =>
-        this.directory.edit(items => {
-          const entry = items.find(item => item.id === id)
-          if (expectedProjectId !== undefined && entry?.projectId !== expectedProjectId)
-            return failure("对话所属项目已变化，请重新确认", 409)
-          if (expectedBuiltIn !== undefined && (entry?.workspaces.find(m => m.builtIn)?.workspaceId ?? null) !== expectedBuiltIn)
-            return failure("对话工作区已变化，请重新确认", 409)
-          if (entry) entry.deleting = true
-          return success(undefined)
-        }))
-      if (!marked.ok) return marked
+      if (state?.pendingOperations?.length) return failure("请先核实未完成的工具操作", 409)
+      // Only mark deletion after the queue accepts removal under its lock.
       const remove = async () => {
+        const marked = await this.sessions.ownership!.runExclusive(sessionWorkspaceLock(id), () =>
+          this.directory.edit(items => {
+            const entry = items.find(item => item.id === id)
+            if (expectedProjectId !== undefined && (!entry || (entry.projectId ?? null) !== expectedProjectId))
+              return failure("对话所属项目已变化，请重新确认", 409)
+            if (expectedBuiltIn !== undefined && (entry?.workspaces.find(m => m.builtIn)?.workspaceId ?? null) !== expectedBuiltIn)
+              return failure("对话工作区已变化，请重新确认", 409)
+            if (entry) entry.deleting = true
+            return success(undefined)
+          }))
+        if (!marked.ok) return marked
         for (const resource of this.resources) {
           const cleaned = await resource.removeSession(id, state?.taskId)
           if (!cleaned.ok) return cleaned
