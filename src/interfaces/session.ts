@@ -16,6 +16,8 @@ export const sessionMetaSchema = z.object({
   projectId: z.string().min(1).max(256).regex(/\S/).optional(),
   /** 删除已开始。失败后保留记录，供重试和清理关联。 */
   deleting: z.literal(true).optional(),
+  archived: z.boolean().optional(),
+  defaultMountId: z.string().min(1).optional(),
   membershipVersion: toolScopeSchema.shape.membershipVersion,
   /** 只保存会话直接关联的目录。项目目录按 projectId 读取。 */
   workspaces: z.array(workspaceMountSchema).refine(mounts =>
@@ -47,7 +49,8 @@ export type SessionWorkspace = WorkspaceMount & { source: "project" | "session" 
 /** 管理会话自己的关联，并为文件工具合并项目权限。解除关联保留底层文件。 */
 export interface SessionWorkspaces {
   attach(sessionId: string, input: z.input<typeof workspaceMountInputSchema>): Promise<Result<WorkspaceMount>>
-  update(sessionId: string, mountId: string, patch: { label?: string; mode?: WorkspaceMount["mode"] }): Promise<Result<WorkspaceMount>>
+  setDefaultMount(sessionId: string, mountId: string | null): Promise<Result<void>>
+  update(sessionId: string, mountId: string, patch: { enabled?: boolean; label?: string; mode?: WorkspaceMount["mode"] }): Promise<Result<WorkspaceMount>>
   detach(sessionId: string, mountId: string): Promise<Result<void>>
   /** 界面取得当前全部可用目录。 */
   list(sessionId: string): Promise<Result<SessionWorkspace[]>>
@@ -64,6 +67,8 @@ export interface SessionManager {
   create(input?: NewSession): Promise<Result<SessionMeta>>
   list(): Promise<Result<SessionMeta[]>>
   get(id: string): Promise<Result<SessionMeta | null>>
+  archive(id: string): Promise<Result<void>>
+  restore(id: string): Promise<Result<void>>
   rename(id: string, title: string): Promise<Result<void>>
   /** 传目标项目 ID 可加入或切换项目，传 null 可移出。保留历史和会话直接关联的工作区。 */
   setProject(id: string, projectId: string | null): Promise<Result<void>>

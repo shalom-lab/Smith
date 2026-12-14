@@ -14,9 +14,10 @@ import type { z } from "zod"
 export const sessionWorkspaceLock = (id: string) => JSON.stringify(["smith:session-workspaces", id])
 
 function directMounts(session: SessionMeta, project?: Project) {
-  if (!project) return session.workspaces
+  const enabled = session.workspaces.filter(m => m.builtIn !== "disabled")
+  if (!project) return enabled
   const inherited = new Set(project.workspaces.map(mount => mount.workspaceId))
-  return session.workspaces.filter(mount => !inherited.has(mount.workspaceId))
+  return enabled.filter(mount => !inherited.has(mount.workspaceId))
 }
 
 export class ManagedSessionWorkspaces implements SessionWorkspaces {
@@ -30,6 +31,7 @@ export class ManagedSessionWorkspaces implements SessionWorkspaces {
       if (!rows.ok) return rows
       const session = rows.data.find(item => item.id === id)
       if (!session || session.deleting) return failure("会话不存在或正在删除", 404)
+      if (active && session.archived) return failure("对话已归档，请先恢复", 403)
       if (!session.projectId) return work(session)
       if (!this.projects) return failure("项目会话需要项目管理器")
       return (active ? this.projects.withActive.bind(this.projects) : this.projects.withProject.bind(this.projects))(session.projectId, project => work(session, project))
@@ -47,6 +49,7 @@ export class ManagedSessionWorkspaces implements SessionWorkspaces {
     const parsed = workspaceMountInputSchema.safeParse(input)
     if (!parsed.success) return failure("会话工作区配置无效", 400)
     return this.access(id, async (session, project) => {
+      if (parsed.data.builtIn && session.workspaces.some(m => m.builtIn)) return failure("会话已有自带工作区", 409)
       const matches = (mount: { workspaceId: string }) => mount.workspaceId === parsed.data.workspaceId
       if (session.workspaces.some(matches) || project?.workspaces.some(matches)) return failure("会话已有这个工作区", 409)
       const mount = { ...parsed.data, id: crypto.randomUUID() }
@@ -61,38 +64,62 @@ export class ManagedSessionWorkspaces implements SessionWorkspaces {
     return this.access(id, () => this.edit(id, entry => {
       const index = entry.workspaces.findIndex(mount => mount.id === mountId)
       if (index < 0) return failure("会话没有直接关联这个目录", 404)
+      if (entry.defaultMountId === mountId) delete entry.defaultMountId
       entry.workspaces.splice(index, 1)
       return success(undefined)
     }), false)
   }
 
-  update(id: string, mountId: string, patch: { label?: string; mode?: WorkspaceMount["mode"] }) {
+  setDefaultMount(id: string, mountId: string | null) {
+    return this.access(id, (session, project) => {
+      if (mountId && !directMounts(session, project).some(m => m.id === mountId) &&
+        !project?.workspaces.some(m => m.id === mountId && m.builtIn !== "disabled"))
+        return Promise.resolve(failure("目录不可用", 404))
+      return this.edit(id, entry => {
+        if (mountId) entry.defaultMountId = mountId
+        else delete entry.defaultMountId
+        return success(undefined)
+      })
+    })
+  }
+
+  update(id: string, mountId: string, patch: { enabled?: boolean; label?: string; mode?: WorkspaceMount["mode"] }) {
     const parsed = mountPatchSchema.safeParse(patch)
     if (!parsed.success) return Promise.resolve(failure("目录设置无效", 400))
     return this.access(id, () => this.edit(id, entry => {
       const mount = entry.workspaces.find(m => m.id === mountId)
       if (!mount) return failure("会话没有直接关联这个目录", 404)
       if (parsed.data.label !== undefined) mount.label = parsed.data.label
-      if (parsed.data.mode && parsed.data.mode !== mount.mode) {
-        mount.mode = parsed.data.mode
+      const { enabled, mode } = parsed.data
+      if (enabled !== undefined && !mount.builtIn) return failure("仅自带工作区支持启停", 400)
+      if (mode && mode !== mount.mode || enabled !== undefined && enabled !== (mount.builtIn === "enabled")) {
+        if (mode) mount.mode = mode
+        if (enabled !== undefined) mount.builtIn = enabled ? "enabled" : "disabled"
         mount.id = crypto.randomUUID()
+        if (entry.defaultMountId === mountId) entry.defaultMountId = mount.id
       }
       return success({ ...mount })
     }), false)
   }
 
   snapshot(id: string) {
-    return this.access(id, async (session, project) => success({ id, version: project?.version ?? 0,
-      ...(session.membershipVersion && { membershipVersion: session.membershipVersion }),
-      sessionMounts: directMounts(session, project).map(mount => mount.id),
-      defaultMountId: project ? project.defaultMountId ?? null : session.workspaces[0]?.id ?? null }))
+    return this.access(id, async (session, project) => {
+      const direct = directMounts(session, project)
+      const available = [...(project?.workspaces ?? []).filter(m => m.builtIn !== "disabled"), ...direct]
+      const selected = session.defaultMountId ?? project?.defaultMountId
+      const defaultMountId = selected ? available.find(m => m.id === selected)?.id ?? null
+        : available.length === 1 ? available[0].id : null
+      return success({ id, version: project?.version ?? 0,
+        ...(session.membershipVersion && { membershipVersion: session.membershipVersion }),
+        sessionMounts: direct.map(mount => mount.id), defaultMountId })
+    })
   }
 
   private resolve<T>(id: string, scope: ToolScope | undefined, work: (mounts: SessionWorkspace[]) => Promise<Result<T>>) {
     return this.access(id, async (session, project) => {
       if (scope && scope.membershipVersion !== session.membershipVersion) return failure("会话所属项目已变更，请在新任务中访问目录", 403)
       if (scope && (!scope.sessionMounts || (!project && scope.version !== 0))) return failure("任务的会话目录授权无效", 403)
-      let inherited = project?.workspaces ?? []
+      let inherited = project?.workspaces.filter(m => m.builtIn !== "disabled") ?? []
       if (scope && project && scope.version !== project.version) {
         const visible = await this.projects!.listMounts({ id: project.id, version: scope.version })
         if (!visible.ok) return visible

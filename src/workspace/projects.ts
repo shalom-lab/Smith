@@ -16,6 +16,7 @@ export type { ProjectWorkspaceMode, ProjectWorkspace, Project, ProjectAccessSnap
 
 function visibleMount(mount: StoredProject["workspaces"][number], at: number): ProjectWorkspace {
   return {
+    ...(mount.builtIn && { builtIn: mount.builtIn }),
     id: mount.id, workspaceId: mount.workspaceId, label: mount.label,
     mode: mount.writeGrantedAt !== null && mount.writeGrantedAt <= at ? "read-write" : "read-only"
   }
@@ -106,6 +107,7 @@ export class ProjectManager implements Manager {
     return this.change(id, project => {
       const input = workspaceMountInputSchema.safeParse(mount)
       if (!input.success) return failure("附加目录配置无效", 400)
+      if (input.data.builtIn && project.workspaces.some(m => m.builtIn)) return failure("项目已有自带工作区", 409)
       if (project.workspaces.some(r => r.workspaceId === input.data.workspaceId)) return failure("目录已加入这个项目", 409)
       project.version++
       project.workspaces.push({ ...input.data, id: crypto.randomUUID(), attachedAt: project.version,
@@ -120,6 +122,13 @@ export class ProjectManager implements Manager {
       if (!input.success) return failure("目录设置无效", 400)
       const mount = project.workspaces.find(r => r.id === mountId)
       if (!mount) return failure("项目目录不存在", 404)
+      const { enabled } = input.data
+      if (enabled !== undefined && !mount.builtIn) return failure("仅自带工作区支持启停", 400)
+      if (enabled !== undefined && enabled !== (mount.builtIn === "enabled")) {
+        mount.builtIn = enabled ? "enabled" : "disabled"
+        mount.attachedAt = ++project.version
+        mount.writeGrantedAt = mount.mode === "read-write" ? project.version : null
+      }
       const nextMode = input.data.mode
       if (input.data.label !== undefined) mount.label = input.data.label
       if (nextMode && nextMode !== mount.mode) {
@@ -160,7 +169,7 @@ export class ProjectManager implements Manager {
 
   setDefaultMount(id: string, mountId: string | null) {
     return this.change(id, project => {
-      if (mountId !== null && !project.workspaces.some(m => m.id === mountId)) return failure("项目目录不存在", 404)
+      if (mountId !== null && !project.workspaces.some(m => m.id === mountId && m.builtIn !== "disabled")) return failure("项目目录不存在", 404)
       if (projectView(project).defaultMountId !== mountId) { project.defaultMountId = mountId; project.version++ }
       return success(undefined)
     })
@@ -211,7 +220,7 @@ export class ProjectManager implements Manager {
   /** The primary mount is first. Revocations apply immediately, including to running or restored tasks. */
   async listMounts({ id, version }: ProjectAccessSnapshot): Promise<Result<ProjectWorkspace[]>> {
     const project = await this.authorizedProject(id, version)
-    return project.ok ? success(project.data.workspaces.filter(mount => mount.attachedAt <= version).map(mount => visibleMount(mount, version))) : project
+    return project.ok ? success(project.data.workspaces.filter(mount => mount.builtIn !== "disabled" && mount.attachedAt <= version).map(mount => visibleMount(mount, version))) : project
   }
 
   /** Serializes a bounded file operation with policy changes to this project, including across tabs with a shared owner. */
@@ -224,7 +233,7 @@ export class ProjectManager implements Manager {
       const selected = mountId ?? (defaultMountId === undefined
         ? version === project.data.version ? projectView(project.data).defaultMountId : null : defaultMountId)
       const stored = workspaces.find(mount => mount.id === selected)
-      if (!stored || stored.attachedAt > version) return failure("当前任务未获授权访问这个目录", 403)
+      if (!stored || stored.builtIn === "disabled" || stored.attachedAt > version) return failure("当前任务未获授权访问这个目录", 403)
       const mount = visibleMount(stored, version)
       if (access === "write" && mount.mode !== "read-write") return failure("当前任务对这个目录只有只读权限", 403)
       return operation(mount)

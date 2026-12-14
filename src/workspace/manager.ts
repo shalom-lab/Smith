@@ -1,4 +1,4 @@
-import { failure, success } from "../core/result.js"
+import { describe, failure, success } from "../core/result.js"
 import type { Result } from "../interfaces/result.js"
 import type { WorkspaceManager as Manager, WorkspaceRecord, WorkspaceStore } from "../interfaces/workspace.js"
 
@@ -14,6 +14,18 @@ export class WorkspaceManager<Binding> implements Manager<Binding> {
   update(id: string, { name }: { name: string }): Promise<Result<void>> {
     if (!name?.trim()) return Promise.resolve(failure("工作区名称不能为空", 400))
     return this.store.update(id, { name: name.trim() })
+  }
+
+  /** Only pass freshly allocated resources. The store must guard deletion of referenced workspaces. */
+  async createLinked<W extends { id: string }, T>(create: () => Promise<Result<W>>,
+    link: (workspace: W) => Promise<Result<T>>): Promise<Result<T>> {
+    const created = await create().catch(error => failure(describe(error)))
+    if (!created.ok) return created
+    const id = created.data.id
+    const linked = await Promise.resolve().then(() => link(created.data)).catch(error => failure(describe(error)))
+    if (linked.ok) return linked
+    const cleanup = await this.delete(id).catch(error => failure(describe(error)))
+    return cleanup.ok ? linked : failure(linked.msg + "。待清理工作区 " + id + "：" + cleanup.msg, linked.code)
   }
 
   delete(id: string) { return this.store.delete(id) }

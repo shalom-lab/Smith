@@ -46,7 +46,7 @@ export interface ProjectStore {
   read(): Promise<Result<StoredProject[]>>
   edit<T>(change: (projects: StoredProject[]) => Result<T>): Promise<Result<T>>
 }
-export const mountPatchSchema = z.strictObject({ label: projectNameSchema.optional(), mode: workspaceMountInputSchema.shape.mode.optional() })
+export const mountPatchSchema = z.strictObject({ enabled: z.boolean().optional(), label: projectNameSchema.optional(), mode: workspaceMountInputSchema.shape.mode.optional() })
 /** 管理项目成员、授权和生命周期，由文件工具在访问时核对。 */
 export interface ProjectManager {
   create(title: string, primary?: z.input<typeof primaryWorkspaceInputSchema>): Promise<Result<Project>>

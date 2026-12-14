@@ -2,6 +2,8 @@ import { z } from "zod"
 import type { Result } from "./result.js"
 
 export const workspaceMountInputSchema = z.strictObject({
+  /** 仅自带目录设置此字段。停用保留关联，撤销文件访问。 */
+  builtIn: z.enum(["enabled", "disabled"]).optional(),
   workspaceId: z.string().min(1).regex(/\S/), label: z.string().trim().min(1), mode: z.enum(["read-only", "read-write"])
 })
 export const workspaceMountSchema = workspaceMountInputSchema.extend({ id: z.string().min(1) })

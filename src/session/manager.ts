@@ -74,6 +74,7 @@ export class SessionManager implements Manager {
     const parsed = newSessionSchema.safeParse(input)
     if (!parsed.success) return failure("新会话参数格式无效")
     const spec = parsed.data
+    if ((spec.workspaces?.filter(m => m.builtIn).length ?? 0) > 1) return failure("会话只能有一个自带工作区", 409)
     const direct = new Set(spec.workspaces?.map(mount => mount.workspaceId))
     if (direct.size !== (spec.workspaces?.length ?? 0)) return failure("会话工作区重复", 409)
     if (spec.projectId !== undefined) {
@@ -181,6 +182,7 @@ export class SessionManager implements Manager {
     const entries = await this.directory.read()
     if (!entries.ok) return entries
     const item = entries.data.find(entry => entry.id === id)
+    if (item?.archived) return failure("对话已归档，请先恢复", 403)
     const providerId = item?.providerId?.trim()
     const modelName = item?.modelName?.trim()
     return success(providerId && modelName ? { providerId, modelName } : null)
@@ -237,6 +239,7 @@ export class SessionManager implements Manager {
         const item = items.find(entry => entry.id === id)
         if (!item || item.deleting) return failure("会话不存在或正在删除", 404)
         if ((item.projectId ?? null) === projectId) return success(undefined)
+        if (!item.workspaces.some(m => m.id === item.defaultMountId)) delete item.defaultMountId
         if (projectId === null) delete item.projectId
         else item.projectId = projectId
         item.membershipVersion = (item.membershipVersion ?? 0) + 1
@@ -249,6 +252,30 @@ export class SessionManager implements Manager {
       if (projectId === null) return commit()
       if (!this.projects) return failure("设置会话所属项目需要项目管理器", 400)
       return this.projects.withActive(projectId, commit)
+    })
+  }
+
+  archive(id: string) { return this.setArchived(id, true) }
+  restore(id: string) { return this.setArchived(id, false) }
+
+  private setArchived(id: string, archived: boolean) {
+    return this.withIdle(id, "recent", async state => {
+      if (!state) return failure("会话不存在", 404)
+      if (archived && this.sessions.inputQueue) {
+        const queue = await this.sessions.inputQueue.read(id)
+        if (!queue.ok) return queue
+        if (queue.data.some(input => !state.consumedInputIds?.includes(input.id))) return failure("请先处理待发送消息", 409)
+      }
+      return this.sessions.ownership!.runExclusive(sessionWorkspaceLock(id), () => this.directory.edit(items => {
+        const item = items.find(entry => entry.id === id)
+        if (!item || item.deleting) return failure("会话不存在或正在删除", 404)
+        if (!!item.archived !== archived) {
+          item.archived = archived
+          item.membershipVersion = (item.membershipVersion ?? 0) + 1
+        }
+        return success(undefined)
+      }, () => emitSafely(this.events, { type: "session_archive_changed", sessionId: id,
+        detail: archived ? "对话已归档" : "对话已恢复" })))
     })
   }
 

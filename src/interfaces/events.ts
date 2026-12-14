@@ -10,7 +10,7 @@ export type AgentEvent =
   | { sessionId: string; type: "model_end"; detail: string; usage?: TokenUsage }
   | { sessionId: string; type: "waiting_user_reply" | "waiting_approval" | "done" | "output_truncated" | "model_capabilities" | "model_start" | "model_delta" | "error" | "stopped"; detail: string }
   | { sessionId: string; type: "session_loaded" | "session_saved" | "session_error" | "session_model_changed" | "input_queue_changed"
-      | "session_project_changed" | "session_workspaces_changed" | "session_created" | "session_renamed" | "session_cleared" | "session_deleted"; detail: string }
+      | "session_project_changed" | "session_workspaces_changed" | "session_created" | "session_archive_changed" | "session_renamed" | "session_cleared" | "session_deleted"; detail: string }
   | { sessionId: string; type: "notes_changed"; detail: "saved" | "cleared" }
   | { sessionId: string; type: "tool_call" | "tool_progress"; callId: string; detail: string }
   | { sessionId: string; type: "tool_result"; callId: string; detail: string; code: number }
