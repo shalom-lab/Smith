@@ -1,7 +1,7 @@
 import { saveSession } from "./session-io.js"
 import { failure, success } from "../core/result.js"
 import { emitSafely } from "../core/events.js"
-import { checkCheckpoint } from "../session/checkpoint.js"
+import { checkCheckpoint, setCheckpoint } from "../session/checkpoint.js"
 import { executionScope, persistInterruptionWithServices, type RuntimeServices } from "./services.js"
 import type { Result } from "../interfaces/result.js"
 import type { ToolCall } from "../interfaces/model.js"
@@ -13,8 +13,7 @@ export async function markOperation(
   state: Session,
   call: ToolCall
 ): Promise<Result<void>> {
-  state.inFlight = call
-  state.operationId = crypto.randomUUID()
+  setCheckpoint(state, { kind: "dispatch", call, operationId: crypto.randomUUID() })
   const original = state.pendingOperations?.find(op => op.retryCallId === call.id)
   if (original) original.retryOperationId = state.operationId
   return saveSession(services, state)
@@ -90,7 +89,7 @@ export async function prepareOperationRetry(
   state.rounds = 0
   state.denied = []
   state.taskId = crypto.randomUUID()
-  state.active = true
+  setCheckpoint(state, { kind: "running" })
   state.origin = services.origin
   return saveSession(services, state)
 }

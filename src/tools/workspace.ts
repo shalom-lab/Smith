@@ -223,7 +223,7 @@ function installFiles(registry: ToolRegistry, source: { files: WorkspaceFiles } 
           if (execution) {
             // A lost receipt must not turn a committed write into a retryable failure.
             try {
-              await receipts.save(execution.sessionId, { operationId, executionId: execution.executionId,
+              await receipts.save(execution.sessionId, { operationId, executionId: execution.taskId,
                 name, ...(binding && { approvalScope: binding.approvalScope }), target: token, previousRevision: revision, revision: version })
             } catch { /* A later check will report unknown. */ }
           }
@@ -309,7 +309,7 @@ function installFiles(registry: ToolRegistry, source: { files: WorkspaceFiles } 
           signal.throwIfAborted()
           const receipt = saved.data
           if (!receipt || receipt.name !== name || receipt.operationId !== operationId ||
-            receipt.executionId !== execution.executionId || receipt.approvalScope !== binding?.approvalScope ||
+            receipt.executionId !== execution.taskId || receipt.approvalScope !== binding?.approvalScope ||
             receipt.target !== await targetToken(input, receipt.previousRevision, target))
             return unknown
           return success({ status: "completed", result: success({ ...(target && { mountId: target.mount.id }),

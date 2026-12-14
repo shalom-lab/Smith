@@ -200,7 +200,7 @@ test("catalog reports the authority that installed each tool and paginates autho
 test("MCP publishes the remote identity and uses a host-owned preview and conditional commit", async () => {
   const registry = new ToolRegistry()
   let value = 1
-  const execution = { sessionId: "remote-notes", executionId: "edit" }
+  const execution = { sessionId: "remote-notes", taskId: "edit", executionId: "edit" }
   const spec = { name: "note.edit", inputSchema: { type: "object", properties: { amount: { type: "integer" } },
     required: ["amount"] } }
   const client: McpToolClient = {
@@ -389,5 +389,29 @@ test("a plain handler's business conflict does not renew approval", async () => 
   assert.ok(waiting.ok && waiting.data.status === "waiting_approval")
   const completed = await runtime.approvals.approve(waiting.data.pending.approvalId)
   assert.equal(completed.data?.status, "done")
+  assert.equal(calls, 1)
+})
+
+test("taskId and the legacy executionId share an approval identity and conflicting IDs fail closed", async () => {
+  const registry = new ToolRegistry()
+  let calls = 0
+  registry.register("write", "save", z.object({}), async (_, _signal, _progress, { execution }) => {
+    calls++
+    return success([execution?.taskId, execution?.executionId])
+  })
+  const tools = registry.scope(new Map([["write", ask]]))
+  const legacy = { sessionId: "chat", executionId: "task" }
+  const current = { sessionId: "chat", taskId: "task" }
+  const conflict = { ...legacy, taskId: "other" }
+  const preview = await tools.prepare("write", {}, [], signal, undefined, legacy)
+  assert.ok(preview.ok)
+  const token = preview.data.preconditionToken
+  assert.deepEqual(JSON.parse(token).execution, legacy)
+  const commit = (scope: typeof current) => tools.executeApproved("write", {}, token, [], signal, undefined, undefined, scope)
+  assert.equal((await commit(conflict)).code, 400)
+  assert.equal((await tools.prepare("write", {}, [], signal, undefined, conflict)).code, 400)
+  assert.equal((await commit({ ...current, taskId: "other" })).code, STALE_APPROVAL)
+  assert.equal(calls, 0)
+  assert.deepEqual(await commit(current), success(["task", "task"]))
   assert.equal(calls, 1)
 })

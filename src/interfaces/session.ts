@@ -254,7 +254,7 @@ export interface SessionStore {
   archivedCallIds?(state: Session): readonly string[]
 }
 
-/** 实现全部四个分页方法后，运行时可以只读写近期历史。缺少其中任何一个时会使用完整快照。 */
+/** 实现全部四个分页方法后，运行时可以只读写近期历史。只需完整快照时请省略这四个方法。部分实现会导致任务读写返回 400。 */
 export interface PagedSessionStore extends SessionStore {
   loadRecent(id: string, origin?: EventOrigin): Promise<Result<Session | null>>
   saveRecent(id: string, state: Session): Promise<Result<void>>

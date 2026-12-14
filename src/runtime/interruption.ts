@@ -1,3 +1,4 @@
+import { setCheckpoint } from "../session/checkpoint.js"
 import { failure } from "../core/result.js"
 import type { Result } from "../interfaces/result.js"
 import type { Session, SessionStore } from "../interfaces/session.js"
@@ -23,17 +24,11 @@ export function closeInterrupted(state: Session): void {
       callId: state.inFlight.id,
       result: failure("操作可能已执行，结果未知，请核实")
     })
-    delete state.operationId
   }
   for (const call of state.remaining) {
     state.history.push({ role: "tool", callId: call.id, result: skipped })
   }
-  state.inFlight = null
-  state.approval = null
-  state.pending = null
-  state.remaining = []
-  state.expanded = []
-  state.active = false
+  setCheckpoint(state, { kind: "idle" })
 }
 
 export type PersistInterruptionDeps = {

@@ -1,3 +1,4 @@
+import { failure, success } from "../core/result.js"
 import { emitSafely } from "../core/events.js"
 import { z } from "zod"
 import { Catalog } from "../config/catalog.js"
@@ -14,9 +15,18 @@ export type {
   Pending, PendingApproval, Session, SessionPending, HistoryPage, SessionStore, PagedSessionStore
 } from "../interfaces/session.js"
 
+const pagingMethods = ["loadRecent", "saveRecent", "prependHistory", "archivedCallIds"] as const
+
 export function isPagedSessionStore(store: SessionStore): store is PagedSessionStore {
-  return typeof store.loadRecent === "function" && typeof store.saveRecent === "function" &&
-    typeof store.prependHistory === "function" && typeof store.archivedCallIds === "function"
+  return pagingMethods.every(key => typeof store[key] === "function")
+}
+
+/** Read-only status views can still accept a standalone loadRecent. Task execution needs the complete group. */
+export function sessionPaging(store: SessionStore): Result<PagedSessionStore | null> {
+  if (isPagedSessionStore(store)) return success(store)
+  if (!pagingMethods.some(key => store[key] !== undefined)) return success(null)
+  const missing = pagingMethods.filter(key => typeof store[key] !== "function")
+  return failure("会话仓库分页接口不完整，缺少 " + missing.join("、"), 400)
 }
 const localAccess = new MemoryOwnership()
 export class StoredSessionDirectory extends Catalog<SessionMeta[]> implements SessionDirectoryStore {

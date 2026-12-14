@@ -33,9 +33,9 @@ export function persistInterruptionWithServices(services: RuntimeServices, state
   })
 }
 
-/** executionId is Session.taskId for the active task (same value, tool-layer name). */
+/** Keep the legacy alias for hosts implementing ScopedTools directly. */
 export function executionScope(services: RuntimeServices, taskId: string, toolScope?: ToolScope): ExecutionScope {
-  return { sessionId: services.sessionId, executionId: taskId, ...(toolScope && { toolScope }) }
+  return { sessionId: services.sessionId, taskId, executionId: taskId, ...(toolScope && { toolScope }) }
 }
 
 export type RuntimeEventSource = Pick<RuntimeServices, "sessionId" | "events" | "origin">

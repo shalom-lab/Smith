@@ -3,6 +3,9 @@
   "type": "module", "exports": {
     ".": "./dist/src/index.js",
     "./core": "./dist/src/core.js",
+    "./mcp": "./dist/src/mcp.js",
+    "./orchestration": "./dist/src/orchestration.js",
+    "./host": "./dist/src/host.js",
     "./interfaces": "./dist/src/interfaces/index.js",
     "./adapters/openai": "./dist/src/adapters/openai.js",
     "./adapters/storage": "./dist/src/adapters/storage.js",

@@ -2,22 +2,22 @@ import { smithToolCategories } from "./categories.js"
 import { failure, success } from "../core/result.js"
 import { boundGuardRevision, STALE_APPROVAL, type ToolRegistry } from "./registry.js"
 import type { Result } from "../interfaces/result.js"
-import type { ApprovalBinding, ExecutionScope, GuardedTool, OperationOutcome } from "../interfaces/tools.js"
+import type { ApprovalBinding, BoundExecutionScope, GuardedTool, OperationOutcome } from "../interfaces/tools.js"
 import { type SessionNoteInput, type SessionNoteSummary, noteInputSchema } from "../interfaces/session.js"
 import { noteLookupSchema, notePageSchema, type SessionNotes } from "../session/notes.js"
 
 const missingScope = () => failure("笔记工具需要当前会话和执行标识")
-const bound = (scope?: ExecutionScope): scope is ExecutionScope => Boolean(scope?.sessionId && scope.executionId)
+const bound = (scope?: BoundExecutionScope): scope is BoundExecutionScope => Boolean(scope?.sessionId && scope.taskId)
 
 // The operation only appends. Its target is the conversation and the exact approved payload.
-async function target(scope: ExecutionScope, note: SessionNoteInput): Promise<string> {
-  const data = JSON.stringify([scope.sessionId, scope.executionId, note.title, note.body])
+async function target(scope: BoundExecutionScope, note: SessionNoteInput): Promise<string> {
+  const data = JSON.stringify([scope.sessionId, scope.taskId, note.title, note.body])
   const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(data))
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("")
 }
 
 interface NoteGuard extends GuardedTool<SessionNoteInput, SessionNoteSummary> {
-  checkOutcome(input: unknown, operationId: string, signal: AbortSignal, execution?: ExecutionScope): Promise<Result<OperationOutcome>>
+  checkOutcome(input: unknown, operationId: string, signal: AbortSignal, execution?: BoundExecutionScope): Promise<Result<OperationOutcome>>
 }
 
 /** Also used by host aliases applying their own input and output mapping. */

@@ -1,3 +1,4 @@
+import { setCheckpoint } from "../session/checkpoint.js"
 import { saveSession } from "./session-io.js"
 import { failure, success } from "../core/result.js"
 import { markOperation } from "./operations.js"
@@ -47,16 +48,16 @@ export async function handleAskUser(
       const matched = validateAnswers(parsed.data, reply.data)
       if (!matched.ok) result = matched
     }
-    state.inFlight = null
-    delete state.operationId
+    setCheckpoint(state, { kind: "running" })
     return success({ status: "continued", result })
   }
-  state.pending = { callId: call.id, questions: parsed.data.questions }
+  const pending = { callId: call.id, questions: parsed.data.questions }
+  setCheckpoint(state, { kind: "question", pending })
   const saved = await saveSession(services, state)
   if (!saved.ok) return saved
   emitRuntime(services, "waiting_user_reply", call.id)
   return success({
     status: "waiting",
-    outcome: { status: "waiting_user_reply", pending: state.pending }
+    outcome: { status: "waiting_user_reply", pending }
   })
 }

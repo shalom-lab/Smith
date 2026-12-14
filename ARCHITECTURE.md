@@ -53,7 +53,11 @@ export function createSmith(
 | --- | --- | --- |
 | Core | `smith-agent-harness/core` 中的 `Smith` / `AgentRuntime` / `Result` / `EventBus` / `SessionStore` / `ToolRegistry` / `LLMAdapter` | 稳定内核契约 |
 | Adapters | `smith-agent-harness/adapters/openai`、`.../adapters/storage`、`.../workspace/node` | 模型与平台驱动 |
-| Host helpers | 根导出中的 `slash` / `worker` / `config` / 编排 | 可选产品接线 |
+| MCP | `smith-agent-harness/mcp` | 客户端契约、目录注册、连接管理和 HTTP 适配器 |
+| 多 Agent | `smith-agent-harness/orchestration` | 角色、委派协议、编排器 |
+| 宿主辅助 | `smith-agent-harness/host` | Worker 通信、斜杠命令 |
+
+配置、诊断日志、预置工具仍可从根入口取用。内核和可选模块使用具名导出，新增实现不会自动成为公共 API。
 
 ### 错误与事件约定
 
@@ -139,7 +143,7 @@ NO_PROXY=localhost,127.0.0.1,::1
 
 ## 存储、会话与日志
 
-`IStorage` 提供异步的 `get`、`set`、`remove`，存储值限于可无损表示的 JSON。驱动可实现 `keys(prefix)`，按字面前缀枚举数据。`StoredSessions`（实现 `PagedSessionStore`）保存提示词快照、消息、剩余工具调用和待办。`Session` 快照直接描述持久化字段，待办互斥约束由 `SessionPending` 表达。追问、待审批和已派发但未提交结果的调用三者互斥。快照解码、运行时读写及状态查询遇到冲突会返回 409，保留原记录供宿主检查。宿主可以给设置、会话、日志分别传入驱动，也可用 `openHostStorage()` 选择配置和记录后端。[存储契约](src/storage/storage.ts) · [宿主选择逻辑](src/storage/host.ts)
+`IStorage` 提供异步的 `get`、`set`、`remove`，存储值限于可无损表示的 JSON。驱动可实现 `keys(prefix)`，按字面前缀枚举数据。`StoredSessions`（实现 `PagedSessionStore`）保存提示词快照、消息、剩余工具调用和待办。`Session` 快照直接描述持久化字段，待办互斥约束由 `SessionPending` 表达。[会话检查点](src/session/checkpoint.ts)统一处理状态切换。追问、待审批和已派发但未提交结果的调用三者互斥。空闲状态不得遗留待执行调用，当前操作 ID 只能随已派发调用保存。旧记录中缺少操作 ID 的已派发调用仍可停止并转入核实。快照解码、运行时读写及状态查询遇到冲突会返回 409，保留原记录供宿主检查。宿主可以给设置、会话、日志分别传入驱动，也可用 `openHostStorage()` 选择配置和记录后端。[存储契约](src/storage/storage.ts) · [宿主选择逻辑](src/storage/host.ts)
 
 会话历史按每页 32 条消息存放。运行时追加消息时，先写满页，再用一次写入同时提交页索引、尾页和运行状态。重启后从已提交的位置恢复。旧版单键会话可直接读取，下次保存时转为分页格式。`load()` 和 `getHistory()` 可读取完整历史。核实旧工具结果时也会读取完整历史，按原消息位置回填。[分页存储](src/session/history-pages.ts) · [恢复测试](tests/runtime-history.ts)
 
@@ -198,7 +202,7 @@ CLI 默认装配了会话、笔记、进度、用户快捷提示词和计划。�
 | `projectId` | 多个对话共享的一组根目录与访问规则 | 项目会话关联同一份项目配置，仍各自保存历史和笔记 |
 | `mountId` / `workspaceId` | 一个目录在项目中的挂载标识 / 宿主给底层文件空间分配的标识 | 文件工具接受前者，宿主用后者找到 IndexedDB 空间、目录句柄或桌面文件驱动 |
 | `agentId` | 事件来源的 Agent，单 Agent 默认取 `sessionId`，子 Agent 取角色名 | 识别发言或执行的角色，同一角色可以有多个实例 |
-| `taskId` / `executionId` | 会话内的一次任务，进入工具上下文后以 `executionId` 传递同一个值 | 补充输入、问答恢复、关联 Plan 步骤 |
+| `taskId` | 会话与工具共享的任务标识，旧工具仍可读取同值的 `executionId` | 补充输入、问答恢复、关联 Plan 步骤 |
 | `InputRoute` / `routeKey` | `{ providerId, modelName, routeKey? }`，标识会话绑定的模型路由 | 排队输入、切模型核对；`routeKey` 区分同模型不同端点 |
 | `traceId` / `subTraceId` | 根链路 / 子 Agent 链路 | 把一次执行的事件和日志串起来，区分并行子实例 |
 | `messageIds` / `StoredMessage.id` | 正式历史中每条消息的稳定 ID | 查询消息、编辑历史 |

@@ -92,18 +92,22 @@ export type Grant = Visibility | { visibility: Visibility; permission: Permissio
 export interface ToolGrants { get(name: string, registrationId?: string): Grant | undefined }
 
 /** 工具本次执行所属的会话、任务和授权范围，便于恢复时找到同一次操作。 */
-export interface ExecutionScope {
+export type ExecutionScope = {
   readonly sessionId: string
-  /** 工具侧对本次执行的称呼，对应当前会话的 taskId。 */
-  readonly executionId: string
   readonly toolScope?: ToolScope
-}
+} & (
+  | { readonly taskId: string; readonly executionId?: string }
+  | { readonly taskId?: undefined; readonly executionId: string }
+)
+
+/** 注册表交给工具的任务范围，旧工具仍可读取同值的 executionId。 */
+export type BoundExecutionScope = ExecutionScope & { readonly taskId: string; readonly executionId: string }
 
 /** 工具执行时收到的上下文。operationId 用于核实操作结果，invoke 可调用获准的其他工具。 */
 export interface OperationContext {
   /** 同一次操作在中断和恢复时使用的标识，供工具核实它是否已经执行。 */
   operationId: string
-  readonly execution?: ExecutionScope
+  readonly execution?: BoundExecutionScope
   invoke(name: string, args: unknown): Promise<Result<unknown>>
 }
 
@@ -129,7 +133,7 @@ export interface GuardedTool<A, R> {
   /** 宿主指定的实现版本。审批含义或写入目标变化时应更换版本。 */
   readonly revision?: string
   /** 只读取目标并生成预览。返回的凭据标记生成这份预览时看到的目标状态。 */
-  prepare(args: A, signal: AbortSignal, execution?: ExecutionScope): Promise<Result<ToolPreview>>
+  prepare(args: A, signal: AbortSignal, execution?: BoundExecutionScope): Promise<Result<ToolPreview>>
   /** 提交时要把核对凭据和写入作为一个原子操作。凭据过期时返回 STALE_APPROVAL，并保留目标原状。 */
   executeApproved(args: A, expectedToken: string, signal: AbortSignal,
     reportProgress: (text: string) => void, context: OperationContext): Promise<Result<R>>

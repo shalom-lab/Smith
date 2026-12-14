@@ -1,3 +1,4 @@
+import { setCheckpoint } from "../session/checkpoint.js"
 import { saveSession } from "./session-io.js"
 import { failure, success } from "../core/result.js"
 import { callKey, recordResult, waitForApproval } from "./approval.js"
@@ -42,8 +43,7 @@ export async function runToolBatch(
       const marked = await markOperation(services, state, call)
       if (!marked.ok) return marked
       result = await executeBuiltinOrHost(services, call, state, signal)
-      state.inFlight = null
-      delete state.operationId
+      setCheckpoint(state, { kind: "running" })
     }
     recordResult(services, state, call, result)
     signal.throwIfAborted()

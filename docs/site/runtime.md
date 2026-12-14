@@ -32,7 +32,7 @@
 | 标识或计数 | 含义 |
 | --- | --- |
 | `sessionId` | 持续对话的身份，多次用户输入可以复用 |
-| `Session.taskId` | 当前任务；工具读到的 `ExecutionScope.executionId` 与之相同 |
+| `Session.taskId` | 工具与会话共享的任务标识。旧工具仍可读取同值的 `executionId` |
 | `traceId`、`subTraceId` | 关联执行事件以及子 Agent 的链路 |
 | `rounds` | 当前任务的模型轮次计数；一次模型回复可以提出多个工具调用 |
 | `callId`、`approvalId`、`operationId` | 分别配对工具调用与结果、某次审批、需要核实的副作用 |

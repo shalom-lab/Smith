@@ -1,3 +1,4 @@
+import { setCheckpoint } from "../session/checkpoint.js"
 import { saveSession } from "./session-io.js"
 import { failure, success } from "../core/result.js"
 import { emitSafely } from "../core/events.js"
@@ -50,9 +51,7 @@ export async function waitForApproval(
   preview: ToolPreview
 ): Promise<Result<PendingApproval>> {
   const pending = { approvalId: crypto.randomUUID(), call, ...preview }
-  state.inFlight = null
-  delete state.operationId
-  state.approval = pending
+  setCheckpoint(state, { kind: "approval", approval: pending })
   const saved = await saveSession(services, state)
   if (!saved.ok) return saved
   emitRuntime(services, "waiting_approval", pending.approvalId)
@@ -83,7 +82,6 @@ export async function decide(
         const renewed = await waitForApproval(services, state, call, preview.data)
         return renewed.ok ? success(undefined) : renewed
       }
-      state.approval = null
       const claimed = await markOperation(services, state, call)
       if (!claimed.ok) return claimed
       signal.throwIfAborted()
@@ -109,9 +107,7 @@ export async function decide(
       }
     }
   }
-  state.approval = null
-  state.inFlight = null
-  delete state.operationId
+  setCheckpoint(state, { kind: "running" })
   recordResult(services, state, call, result)
   return saveSession(services, state)
 }

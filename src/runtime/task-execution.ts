@@ -1,3 +1,4 @@
+import { setCheckpoint } from "../session/checkpoint.js"
 import { waitWithSignal } from "../core/abort.js"
 import { describe, failure, success } from "../core/result.js"
 import { sameInputRoute } from "../session/input-queue.js"
@@ -116,8 +117,7 @@ export class TaskExecution {
         if (!outcome.ok) return outcome
         if (outcome.data.status !== "completed") return failure("工具尚无已完成回执，请核实后再恢复或停止任务", 409)
         recordResult(services, state, call, outcome.data.result)
-        state.inFlight = null
-        delete state.operationId
+        setCheckpoint(state, { kind: "running" })
         const saved = await saveSession(services, state)
         if (!saved.ok) return saved
       }
@@ -136,7 +136,7 @@ export class TaskExecution {
       this.services.origin = state.origin ?? this.services.origin
       state.origin = this.services.origin
       state.history.push({ role: "tool", callId: action.callId, result })
-      state.pending = null
+      setCheckpoint(state, { kind: "running" })
       const answered = await saveSession(this.services, state)
       if (!answered.ok) return answered
       emitRuntimeEvent(this.services, {
@@ -158,7 +158,7 @@ export class TaskExecution {
       state.expectedModel = { providerId, modelName, ...(routeKey !== undefined && { routeKey }) }
     } else if (action.kind === "retry") delete state.expectedModel
     state.origin = this.services.origin
-    state.active = true
+    setCheckpoint(state, { kind: "running" })
     state.taskId ??= crypto.randomUUID()
     if (action.kind === "input" && action.receipt) {
       const receipt = action.receipt
@@ -209,8 +209,7 @@ export class TaskExecution {
       if (!round.ok) return round
       if (!round.data) continue
       const finish = async () => {
-        state.active = false
-        state.expanded = []
+        setCheckpoint(state, { kind: "idle" })
         return saveSession(this.services, state)
       }
       const inputQueue = this.options.sessions.inputQueue

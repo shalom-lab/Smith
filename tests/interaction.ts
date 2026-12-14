@@ -152,7 +152,7 @@ assert.ok(retryState.taskId && retryState.taskId !== "original-execution")
 assert.equal(retryState.pendingOperations?.[0].executionId, "original-execution")
 guardedRecovery.registry.registerOutcomeCheck("write_note", async (_args, id, _signal, execution) => {
   assert.equal(id, "receipt-1")
-  assert.deepEqual(execution, { sessionId: options.sessionId, executionId: "original-execution" })
+  assert.deepEqual(execution, { sessionId: options.sessionId, taskId: "original-execution", executionId: "original-execution" })
   return success({ status: "completed", result: success("original write confirmed") })
 })
 assert.equal((await guarded.operations.check("receipt-1")).data?.status, "completed")

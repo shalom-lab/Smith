@@ -29,7 +29,7 @@ export type {
 } from "./storage.js"
 export type {
   Visibility, Permission, ToolCapability, ToolSource, ToolInfo, ToolSearchPage, ToolPolicy, Grant,
-  ToolGrants, ExecutionScope, OperationContext, OperationOutcome, ToolPreview, ApprovalBinding,
+  ToolGrants, ExecutionScope, BoundExecutionScope, OperationContext, OperationOutcome, ToolPreview, ApprovalBinding,
   GuardedTool, ToolRegistrationOptions, ScopedTools, ToolGrantRules, ToolCategory, Ask, Answer,
   ToolScope, PlanSnapshot
 } from "./tools.js"

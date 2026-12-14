@@ -10,7 +10,7 @@ import type { ToolSpec } from "../interfaces/model.js"
 import {
   type ToolCategory, toolScopeSchema, toolCategorySchema, type Permission, type ToolCapability,
   type ToolSource, type ToolInfo, type ToolSearchPage, type ToolPolicy, type ToolGrants,
-  type ExecutionScope, type OperationContext, type OperationOutcome, type ToolPreview,
+  type ExecutionScope, type BoundExecutionScope, type OperationContext, type OperationOutcome, type ToolPreview,
   type ApprovalBinding, type GuardedTool, type ToolRegistrationOptions, type ScopedTools
 } from "../interfaces/tools.js"
 import { builtinToolCategory, smithToolCategories } from "./categories.js"
@@ -18,17 +18,21 @@ import { builtinToolCategory, smithToolCategories } from "./categories.js"
 export {
   toolScopeSchema, type ToolScope, type Visibility, type Permission, type ToolCapability,
   type ToolSource, type ToolInfo, type ToolSearchPage, type ToolPolicy, type Grant, type ToolGrants,
-  type ExecutionScope, type OperationContext, type OperationOutcome, type ToolPreview,
+  type ExecutionScope, type BoundExecutionScope, type OperationContext, type OperationOutcome, type ToolPreview,
   type ApprovalBinding, type GuardedTool, type ToolRegistrationOptions, type ScopedTools
 } from "../interfaces/tools.js"
 
 export const STALE_APPROVAL = 409
-function snapshotExecution(execution?: ExecutionScope): ExecutionScope | undefined {
-  return execution && Object.freeze({ sessionId: execution.sessionId, executionId: execution.executionId,
-    ...(execution.toolScope && { toolScope: Object.freeze({ ...execution.toolScope }) }) })
+function snapshotExecution(execution?: ExecutionScope): Result<BoundExecutionScope | undefined> {
+  if (!execution) return success(undefined)
+  const { sessionId, taskId = execution.executionId, executionId, toolScope } = execution
+  if (typeof taskId !== "string" || !taskId.trim() || (executionId !== undefined && executionId !== taskId))
+    return failure("工具任务标识缺失或不一致", 400)
+  return success(Object.freeze({ sessionId, taskId, executionId: taskId,
+    ...(toolScope && { toolScope: Object.freeze({ ...toolScope }) }) }))
 }
 type OutcomeCheck = (args: unknown, operationId: string, signal: AbortSignal,
-  execution?: ExecutionScope) => Promise<Result<OperationOutcome>>
+  execution?: BoundExecutionScope) => Promise<Result<OperationOutcome>>
 type Progress = (text: string) => void
 type Handler<A, R> = (args: A, signal: AbortSignal, reportProgress: Progress, context: OperationContext) => Promise<Result<R>>
 
@@ -102,16 +106,18 @@ function invocationPreview(name: string, args: unknown): Result<ToolPreview> {
 }
 
 // Target tokens belong to the resource. Registration identity belongs to the host.
-function approvalToken(tool: InstalledTool, registryId: string, targetToken: string, execution?: ExecutionScope) {
+function approvalToken(tool: InstalledTool, registryId: string, targetToken: string, execution?: BoundExecutionScope) {
   return JSON.stringify({ format: "smith-approval/1", tool: toolIdentity(tool), revision: tool.revision ?? null,
-    registry: registryId, registration: tool.registrationId, target: targetToken, execution })
+    registry: registryId, registration: tool.registrationId, target: targetToken,
+    // Keep the version 1 wire format for outstanding approvals.
+    execution: execution && { sessionId: execution.sessionId, executionId: execution.taskId, toolScope: execution.toolScope } })
 }
-function targetToken(tool: InstalledTool, registryId: string, token: string, execution?: ExecutionScope): string | undefined {
+function targetToken(tool: InstalledTool, registryId: string, token: string, execution?: BoundExecutionScope): string | undefined {
   try {
     const parsed = boundToken.safeParse(JSON.parse(token))
     if (!parsed.success) return undefined
     const saved = parsed.data
-    if (saved.execution?.sessionId !== execution?.sessionId || saved.execution?.executionId !== execution?.executionId)
+    if (saved.execution?.sessionId !== execution?.sessionId || saved.execution?.executionId !== execution?.taskId)
       return undefined
     if (saved.execution?.toolScope?.defaultMountId !== execution?.toolScope?.defaultMountId ||
         saved.execution?.toolScope?.id !== execution?.toolScope?.id ||
@@ -292,7 +298,7 @@ export class ToolRegistry {
       ({ name, description, inputSchema: structuredClone(inputSchema) })
     async function dispatch(name: string, args: unknown, expanded: readonly string[], signal: AbortSignal,
       progress: Progress, operationId: string, path: readonly string[], parentAllowed: () => boolean,
-      approvedToken?: string, execution?: ExecutionScope): Promise<Result<unknown>> {
+      approvedToken?: string, execution?: BoundExecutionScope): Promise<Result<unknown>> {
       const entry = registry.get(name)
       const allowed = () => parentAllowed() && registry.get(name) === entry && permission(name) !== "deny" &&
         (isVisible(name, expanded) || (path.length > 0 && visibility(name) === "internal"))
@@ -356,7 +362,9 @@ export class ToolRegistry {
         try {
           signal.throwIfAborted()
           if (!entry.checkOutcome) return success({ status: "unknown" })
-          const checked = await entry.checkOutcome(args, operationId, signal, snapshotExecution(execution))
+          const scope = snapshotExecution(execution)
+          if (!scope.ok) return scope
+          const checked = await entry.checkOutcome(args, operationId, signal, scope.data)
           signal.throwIfAborted()
           if (registry.get(name) !== entry || permission(name) === "deny") return failure("工具核实权限已撤销")
           return parseOutcomeResult(checked, name + ".checkOutcome")
@@ -367,7 +375,9 @@ export class ToolRegistry {
         if (!isVisible(name, expanded)) return failure("工具未开放")
         const tool = registry.get(name)
         if (!tool) return failure("工具未开放")
-        const scope = snapshotExecution(execution)
+        const snapshot = snapshotExecution(execution)
+        if (!snapshot.ok) return snapshot
+        const scope = snapshot.data
         try {
           signal.throwIfAborted()
           const result = tool.guard
@@ -385,11 +395,15 @@ export class ToolRegistry {
       async executeApproved(name: string, args: unknown, expectedToken: string, expanded: readonly string[],
         signal: AbortSignal, reportProgress: Progress = () => {}, operationId: string = crypto.randomUUID(),
         execution?: ExecutionScope): Promise<Result<unknown>> {
-        return dispatch(name, args, expanded, signal, reportProgress, operationId, [], () => true, expectedToken, snapshotExecution(execution))
+        const scope = snapshotExecution(execution)
+        if (!scope.ok) return scope
+        return dispatch(name, args, expanded, signal, reportProgress, operationId, [], () => true, expectedToken, scope.data)
       },
       async execute(name: string, args: unknown, expanded: readonly string[], signal: AbortSignal,
         reportProgress: Progress = () => {}, operationId: string = crypto.randomUUID(), execution?: ExecutionScope) {
-        return dispatch(name, args, expanded, signal, reportProgress, operationId, [], () => true, undefined, snapshotExecution(execution))
+        const scope = snapshotExecution(execution)
+        if (!scope.ok) return scope
+        return dispatch(name, args, expanded, signal, reportProgress, operationId, [], () => true, undefined, scope.data)
       }
     } satisfies ScopedTools
   }

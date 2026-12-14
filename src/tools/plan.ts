@@ -13,7 +13,7 @@ export type { PlanSnapshot } from "../interfaces/tools.js"
 const commandSchema = z.strictObject({
   action: z.enum(["read", "replace"]), expectedVersion: z.number().int().nonnegative().optional(), steps: planStepsSchema.optional()
 })
-const planKey = (sessionId: string, executionId: string) => JSON.stringify(["smith:plan", sessionId, executionId])
+const planKey = (sessionId: string, taskId: string) => JSON.stringify(["smith:plan", sessionId, taskId])
 const indexKey = (sessionId: string) => JSON.stringify(["smith:plan-index", sessionId])
 
 /** Owns per-execution plans and cleanup, including the original per-execution storage keys. */
@@ -27,11 +27,11 @@ export class PlanStore {
     return index.success ? success(index.data) : failure("计划目录格式无效")
   }
 
-  async execute(sessionId: string, executionId: string, input: z.infer<typeof commandSchema>, signal: AbortSignal) {
+  async execute(sessionId: string, taskId: string, input: z.infer<typeof commandSchema>, signal: AbortSignal) {
     const checked = commandSchema.safeParse(input)
     if (!checked.success) return failure("计划命令格式无效", 400)
     const command = checked.data
-    const key = planKey(sessionId, executionId)
+    const key = planKey(sessionId, taskId)
     return this.ownership.runExclusive<PlanSnapshot>(indexKey(sessionId), async () => {
       signal.throwIfAborted()
       const loaded = await this.storage.get(key)
@@ -45,8 +45,8 @@ export class PlanStore {
       if (!this.storage.keys) {
         const ids = await this.index(sessionId)
         if (!ids.ok) return ids
-        if (!ids.data.includes(executionId)) {
-          const indexed = await this.storage.set(indexKey(sessionId), [...ids.data, executionId])
+        if (!ids.data.includes(taskId)) {
+          const indexed = await this.storage.set(indexKey(sessionId), [...ids.data, taskId])
           if (!indexed.ok) return indexed
         }
       }
@@ -86,7 +86,7 @@ export function registerPlanTool(registry: ToolRegistry, source: PlanStore | ISt
   const plans = source instanceof PlanStore ? source : new PlanStore(source, ownership!)
   return registry.registerBuiltinGroup(smithToolCategories.plan, group => group.register("plan", "阅读或更新当前任务计划。Read the execution plan or replace its steps using the last read version.",
     commandSchema, async (command, signal, _progress, { execution }) => {
-      if (!execution?.sessionId || !execution.executionId) return failure("计划工具需要绑定到会话中的本次执行")
-      return plans.execute(execution.sessionId, execution.executionId, command, signal)
+      if (!execution?.sessionId || !execution.taskId) return failure("计划工具需要绑定到会话中的本次执行")
+      return plans.execute(execution.sessionId, execution.taskId, command, signal)
     }))
 }

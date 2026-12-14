@@ -127,9 +127,9 @@ test("idle snapshots reject outstanding questions, approvals and in-flight calls
   const runtime = new AgentRuntime({ sessions, sessionId: "legacy", systemPrompt: "",
     ...currentTestModel({ async generate() { throw Error("unexpected model request") } }),
     tools: new ToolRegistry().scope(new Map()), maxModelRequests: 1 })
-  for (const fields of [{ pending, approval: null, inFlight: null }, { pending: null, approval, inFlight: null },
+  for (const fields of [{ remaining: [call] }, { operationId: "orphan" }, { pending, approval: null, inFlight: null }, { pending: null, approval, inFlight: null },
     { pending: null, approval: null, inFlight: call }]) {
-    const invalid = { ...idle, ...fields }
+    const invalid = JSON.parse(JSON.stringify({ ...idle, ...fields }))
     assert.equal((await sessions.save("s", invalid)).code, 409)
     assert.deepEqual(await storage.get("smith:session:s"), original)
     assert.ok((await storage.set("smith:session:legacy", invalid)).ok)

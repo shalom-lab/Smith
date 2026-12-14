@@ -61,7 +61,7 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 
 `Budget.unit` 可为 `tokens`、`bytes` 或 `units`。现有未声明单位的计数器显示为宿主计量单位。`ContextUsage` 给出 `used/window/usedPercent/reserved/remaining/breakdown`，`estimated` 标记本地估算。运行中订阅 `context_ready` 即可接收快照，重开实例后用 `context.getUsage()` 查询同一会话。宿主可用 `contextSections` 提供可信任务指导或带来源分类的参考材料。[用量接口与草稿预估](创建与运行Agent.md#查看发给模型的上下文占用)
 
-`SessionStore.load/save` 是完整会话的读写接口。宿主可以另外实现一组分页方法。`loadRecent` 读取带 `historyOffset` 的消息后缀，`prependHistory` 在同一对象上补入上一页，`saveRecent` 提交运行状态和追加消息，`archivedCallIds` 提供跨页去重所需的工具调用标识。Runtime 在这四个方法都可用时启用增量路径。历史检索还可使用 `readPreviousHistoryPage(id, snapshot, beforeOffset)` 逐页读取同一快照，释放已经扫描的正文。修改旧消息使用完整读写接口。[会话契约](../src/session/store.ts)
+`SessionStore.load/save` 是完整会话的读写接口。宿主可以另外实现一组分页方法。`loadRecent` 读取带 `historyOffset` 的消息后缀，`prependHistory` 在同一对象上补入上一页，`saveRecent` 提交运行状态和追加消息，`archivedCallIds` 提供跨页去重所需的工具调用标识。运行时要求四个方法全部实现或全部省略。只实现部分方法时，任务读写返回 400 并列出缺失方法。宿主可以在装配时调用 `sessionPaging(store)`，成功结果中的 `data` 为分页仓库或 `null`（完整快照）。单独查询会话状态仍可只提供 `loadRecent`。历史检索还可使用 `readPreviousHistoryPage(id, snapshot, beforeOffset)` 逐页读取同一快照，释放已经扫描的正文。修改旧消息使用完整读写接口。[会话契约](../src/session/store.ts)
 
 当预算计数器保证插入消息后计数单调不减时，宿主可声明 `Budget.monotonic: true`。默认上下文构建器据此在确定窗口后结束读取。未声明该性质的计数器保留全量选取语义；宿主注入的 `ContextBuilder`（包括摘要器）获得完整历史的独立副本。[预算与分页选取](../src/model/context.ts)
 
@@ -87,7 +87,7 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 | 组合工具 | handler 的 `OperationContext.invoke(name, args)`，继承当前执行绑定、授权和取消信号 |
 | 计划扩展 | `registerPlanTool(registry, plans)` 接受 `new PlanStore(storage, ownership)`，也可使用原有的三个参数。宿主按需授予 `plan` |
 
-运行时把 `ExecutionScope { sessionId, executionId }` 传给 `prepare(args, signal, execution?)`、工具执行上下文以及 `checkOutcome(args, operationId, signal, execution?)`。审批绑定预览时的会话和执行，跨任务核实回执使用原操作保存的执行 ID。旧回执未记录该 ID 时，检查器收到 `undefined`；依赖作用域的检查器应保留待核实状态。
+宿主使用 `{ sessionId, taskId }` 标识工具所属任务。注册表兼容旧参数 `executionId`，两个标识冲突时返回 400。注册表将同时包含两个同值字段的 `BoundExecutionScope` 传给 `prepare(args, signal, execution?)`、工具执行上下文以及 `checkOutcome(args, operationId, signal, execution?)`。审批绑定预览时的会话和执行，跨任务核实回执使用原操作保存的任务 ID。旧版审批令牌、文件回执和待核实记录沿用 `executionId` 存储字段。旧回执未记录该 ID 时，检查器收到 `undefined`；依赖作用域的检查器应保留待核实状态。
 
 模型适配器将工具参数 JSON 解析成值。对于 `register` 注册的工具，执行器用该工具的 Zod Schema 校验值，通过后把解析好的参数交给可选的 `preHook`。只有前置条件通过才执行 `handler`。这些检查随调用自动运行。
 
