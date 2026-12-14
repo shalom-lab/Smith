@@ -4,6 +4,7 @@ import { StoredProjects } from "./project-store.js"
 import { emitSafely } from "../core/events.js"
 import { failure, success } from "../core/result.js"
 import type { EventSink } from "../interfaces/events.js"
+import type { SessionManager } from "../session/manager.js"
 import type { Result } from "../interfaces/result.js"
 import type { SessionDirectoryStore, SessionOwnership } from "../interfaces/session.js"
 import type { IStorage } from "../interfaces/storage.js"
@@ -27,6 +28,15 @@ function projectView(project: StoredProject): Project {
 const missing = () => failure("项目不存在", 404)
 const archived = () => failure("项目已归档", 403)
 const policyLock = (id: string) => JSON.stringify(["smith:project-roots", id])
+
+export type ProjectDeletion = {
+  id: string
+  name: string
+  version: number
+  sessionIds: string[]
+  workspaceIds: string[]
+  retained: number
+}
 
 /** Stores only project membership and access policy. The host owns the underlying files and handles. */
 export class ProjectManager implements Manager {
@@ -175,7 +185,60 @@ export class ProjectManager implements Manager {
     })
   }
 
-  delete(id: string): Promise<Result<void>> {
+  /** Include archived members. Only exclusive project-owned workspaces are removal candidates. */
+  async previewDeletion(id: string): Promise<Result<ProjectDeletion>> {
+    if (!this.sessions) return failure("删除项目需要会话目录", 400)
+    const projects = await this.list(true)
+    if (!projects.ok) return projects
+    const project = projects.data.find(item => item.id === id)
+    if (!project) return missing()
+    const entries = await this.sessions.read()
+    if (!entries.ok) return entries
+    const shared = new Set<string>()
+    const sessionIds: string[] = []
+    for (const row of entries.data) {
+      if (row.projectId === id) sessionIds.push(row.id)
+      else for (const mount of row.workspaces) shared.add(mount.workspaceId)
+    }
+    for (const other of projects.data) if (other.id !== id)
+      for (const mount of other.workspaces) shared.add(mount.workspaceId)
+    const workspaceIds = project.workspaces.filter(m => m.builtIn && !shared.has(m.workspaceId)).map(m => m.workspaceId)
+    return success({ id, name: project.name, version: project.version, sessionIds: sessionIds.sort(),
+      workspaceIds, retained: project.workspaces.length - workspaceIds.length })
+  }
+
+  /** Accept only the confirmed set. Never hold a project lock while acquiring member or file locks. */
+  async deleteWithContents(preview: ProjectDeletion, chats: Pick<SessionManager, "checkDeletion" | "delete">,
+    removeWorkspace: (id: string) => Promise<Result<void>>): Promise<Result<void>> {
+    const signature = ({ id, version, name, sessionIds, workspaceIds, retained }: ProjectDeletion) =>
+      JSON.stringify([id, version, name, sessionIds, workspaceIds, retained])
+    const expected = signature(preview)
+    const current = await this.previewDeletion(preview.id)
+    if (!current.ok) return current
+    if (signature(current.data) !== expected) return failure("项目内容已变化，请重新确认删除范围", 409)
+    const { id, sessionIds, workspaceIds, version } = current.data
+    for (const member of sessionIds) {
+      const checked = await chats.checkDeletion(member)
+      if (!checked.ok) return checked
+    }
+    const verified = await this.previewDeletion(id)
+    if (!verified.ok) return verified
+    if (signature(verified.data) !== expected) return failure("项目内容已变化，请重新确认删除范围", 409)
+    for (const member of sessionIds) {
+      const deleted = await chats.delete(member, id)
+      if (!deleted.ok) return deleted
+    }
+    const removed = await this.delete(id, version)
+    if (!removed.ok) return removed
+    for (const workspaceId of workspaceIds) {
+      const cleaned = await removeWorkspace(workspaceId)
+      if (!cleaned.ok && cleaned.code !== 404)
+        return failure("项目已删除，工作区未清理，请在工作区页面检查：" + cleaned.msg, cleaned.code)
+    }
+    return success(undefined)
+  }
+
+  delete(id: string, expectedVersion?: number): Promise<Result<void>> {
     return this.store.ownership.runExclusive(policyLock(id), async () => {
       if (!this.sessions) return failure("删除项目需要会话目录", 400)
       const sessions = await this.sessions.read()
@@ -183,6 +246,8 @@ export class ProjectManager implements Manager {
       if (sessions.data.some(s => s.projectId === id)) return failure("请先移出或删除项目中的会话", 409)
       return this.edit(items => {
         const index = items.findIndex(p => p.id === id)
+        if (expectedVersion !== undefined && items[index]?.version !== expectedVersion)
+          return failure("项目已变化，请重新确认", 409)
         if (index !== -1) items.splice(index, 1)
         return success(undefined)
       })

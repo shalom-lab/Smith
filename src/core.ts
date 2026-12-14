@@ -47,7 +47,7 @@ export { WorkspaceManager } from "./workspace/manager.js"
 export { StoredWorkspaces } from "./workspace/store.js"
 export { StoredProjects } from "./workspace/project-store.js"
 export {
-  type ProjectWorkspaceMode, type ProjectWorkspace, type Project, type ProjectAccessSnapshot,
+  type ProjectDeletion, type ProjectWorkspaceMode, type ProjectWorkspace, type Project, type ProjectAccessSnapshot,
   ProjectManager
 } from "./workspace/projects.js"
 export type { Workspace, WorkspaceMount, WorkspaceRecord, WorkspaceStore } from "./interfaces/workspace.js"

@@ -308,11 +308,26 @@ export class SessionManager implements Manager {
     })
   }
 
-  async delete(id: string): Promise<Result<void>> {
+  /** Check every member before a project deletion starts. Actual removal rechecks under the session lock. */
+  async checkDeletion(id: string): Promise<Result<void>> {
+    return this.withIdle(id, "recent", async state => {
+      if (state?.pendingOperations?.length) return failure("请先核实未完成的工具操作", 409)
+      if (this.sessions.inputQueue) {
+        const items = await this.sessions.inputQueue.read(id)
+        if (!items.ok) return items
+        if (items.data.some(item => !state?.consumedInputIds?.includes(item.id))) return failure("请先处理排队输入", 409)
+      }
+      return success(undefined)
+    })
+  }
+
+  async delete(id: string, expectedProjectId?: string): Promise<Result<void>> {
     const removed = await this.withIdle(id, "recent", async state => {
       const marked = await this.sessions.ownership!.runExclusive(sessionWorkspaceLock(id), () =>
         this.directory.edit(items => {
           const entry = items.find(item => item.id === id)
+          if (expectedProjectId !== undefined && entry?.projectId !== expectedProjectId)
+            return failure("对话所属项目已变化，请重新确认", 409)
           if (entry) entry.deleting = true
           return success(undefined)
         }))
