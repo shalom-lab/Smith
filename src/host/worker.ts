@@ -82,7 +82,7 @@ export function bindWorkerAgent(port: WorkerPort, runtime: AgentRuntime, events?
     detach()
     unsubscribe?.()
     try { port.postMessage({ type: "smith/disconnected" }) } catch { /* The host has already left. */ }
-    await runtime.stop()
+    await runtime.dispose()
   }
   return close
 }

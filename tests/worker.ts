@@ -64,6 +64,28 @@ if (!isMainThread) {
     worker.once("error", () => client.close())
     return { client, worker, port: port1, async close() { client.close(); port1.close(); await worker.terminate() } }
   }
+  // Disconnecting a worker must not decide a pending question or start the next input.
+  const local = new Smith({ currentModel: () => ({
+    model: { providerId: "fixture", modelName: "local" }, supportsTools: true,
+    budget: { window: 16000, reserve: 500, count: () => 1 },
+    adapter: { async generate() {
+      return success({ role: "assistant", content: "", calls: [{ id: "pending", name: "ask_user",
+        args: { questions: [{ id: "q", kind: "text", prompt: "Name?" }] } }] })
+    } }
+  }) })
+  const controller = local.open({ sessionId: "disconnect", systemPrompt: "" })
+  const channel = new MessageChannel()
+  const disconnect = bindWorkerAgent(channel.port1, controller)
+  try {
+    check((await controller.run("A")).data?.status === "waiting_user_reply", "missing question")
+    check((await controller.inputQueue.add("B")).ok, "queue failed")
+    await disconnect()
+    const reopened = local.open({ sessionId: "disconnect", systemPrompt: "" })
+    check((await local.sessions.load("disconnect")).data?.pending?.callId === "pending", "disconnect lost question")
+    check((await reopened.inputQueue.list()).data?.[0]?.text === "B", "disconnect consumed queued input")
+    check(!(await controller.inputQueue.drain()).ok && !(await controller.stop()).ok, "closed controller reused")
+  } finally { channel.port1.close(); channel.port2.close() }
+
   let began!: () => void
   let started = new Promise<void>(resolve => { began = resolve })
   const observed: AgentStandardEvent[] = []

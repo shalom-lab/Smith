@@ -40,3 +40,9 @@
 统计界面的“步数”时应声明采用模型轮次还是工具调用次数。用于恢复追问的参数是 `callId`，审批入口使用 `approvalId`。本页所依据的版本没有公开的 `resumeTask(taskId)` 方法。
 
 [运行控制器](https://github.com/shalom-lab/Smith/blob/83b3636/src/runtime/agent.ts) · [Outcome 定义](https://github.com/shalom-lab/Smith/blob/83b3636/src/runtime/types.ts) · [审批与副作用核实](https://github.com/shalom-lab/Smith/blob/83b3636/src/runtime/approval.ts)
+
+## 关闭执行器
+
+调用 `await runtime.dispose()` 会关闭当前控制器并停止它的队列消费。已保存的提问、审批和排队输入仍归会话所有。重新打开会话后，由宿主决定何时继续。Worker 端口断开使用这一入口。
+
+界面首次展示使用 `chats.getHistoryWindow(id)`。返回值包含近期消息、窗口之前的消息数 `offset` 和可用时的全局统计 `progress`。传入更大的最少消息数可以向前扩展窗口。旧索引缺少统计时，界面标明只统计已加载的消息。

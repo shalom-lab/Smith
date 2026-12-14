@@ -73,6 +73,9 @@ export interface SessionManager {
   setModel(id: string, providerId: string, modelName: string): Promise<Result<void>>
   setModel(id: string, selection: null): Promise<Result<void>>
   applyPrompt(id: string, templateId: string): Promise<Result<void>>
+  getHistoryWindow?(id: string, minimum?: number): Promise<Result<{
+    history: StoredMessage[]; offset: number; progress?: { turns: number; steps: number }
+  }>>
   getHistory(id: string): Promise<Result<StoredMessage[]>>
   addMessage(id: string, message: Message): Promise<Result<void>>
   addMessages(id: string, messages: readonly Message[]): Promise<Result<void>>
@@ -246,6 +249,8 @@ export interface SessionStore {
   prependHistory?(id: string, state: Session, pages?: number): Promise<Result<void>>
   /** 保存进度和新追加的消息。要编辑更早的历史，请使用完整的 load 和 save。 */
   saveRecent?(id: string, state: Session): Promise<Result<void>>
+  /** Whole-transcript totals for this snapshot, when indexed. */
+  historyProgress?(state: Session): { turns: number; steps: number } | undefined
   archivedCallIds?(state: Session): readonly string[]
 }
 

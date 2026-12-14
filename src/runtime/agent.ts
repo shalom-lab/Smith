@@ -27,6 +27,7 @@ export type { Outcome, RuntimeOptions } from "./types.js"
 const activeSessions = new WeakMap<SessionOwnership | SessionStore, Map<string, AgentRuntime>>()
 
 export class AgentRuntime {
+  private readonly lifetime = new AbortController()
   private current?: AbortController
   private readonly queueRunner: InputQueueRunner
   private executionReleased?: Promise<void>
@@ -36,7 +37,9 @@ export class AgentRuntime {
   private markInputReady?: () => void
   readonly inputQueue: InputQueue
   constructor(private options: RuntimeOptions) {
-    if (options.expectedModel) this.options = { ...options, expectedModel: { ...options.expectedModel } }
+    const abortSignal = options.abortSignal
+      ? AbortSignal.any([options.abortSignal, this.lifetime.signal]) : this.lifetime.signal
+    this.options = { ...options, abortSignal, expectedModel: options.expectedModel && { ...options.expectedModel } }
     const owner = () => activeSessions.get(options.sessions.ownership ?? options.sessions)?.get(this.sessionId)
     this.queueRunner = new InputQueueRunner({
       services: () => this.services(),
@@ -44,7 +47,7 @@ export class AgentRuntime {
       executeAction: (action, signal) => this.executeAction(action, signal),
       withController: work => this.withQueueController(work),
       released: () => this.executionReleased,
-      signal: options.abortSignal
+      signal: abortSignal
     })
     this.inputQueue = createInputQueue(this.options, {
       services: () => this.services(),
@@ -137,7 +140,15 @@ export class AgentRuntime {
     }
   }
 
+  /** Release this controller only. Pending questions, approvals and queued inputs belong to the session. */
+  async dispose(): Promise<void> {
+    this.lifetime.abort()
+    await this.executionReleased
+    await this.queueRunner.settled()
+  }
+
   async stop(): Promise<Result<void>> {
+    if (this.lifetime.signal.aborted) return failure("执行器已关闭", 409)
     const { sessions, sessionId } = this.options
     const active = activeSessions.get(sessions.ownership ?? sessions)?.get(sessionId)?.current ?? this.current
     if (active) {
@@ -187,6 +198,7 @@ export class AgentRuntime {
   }
 
   private async checkOperation(operationId: string): Promise<Result<OperationOutcome>> {
+    if (this.lifetime.signal.aborted) return failure("执行器已关闭", 409)
     if (this.current) return failure("当前会话正在运行")
     return this.exclusive(async () => {
       const loaded = await this.readRecent()
@@ -202,6 +214,7 @@ export class AgentRuntime {
   }
 
   async send(text: string): Promise<Result<Outcome | { status: "steered" }>> {
+    if (this.lifetime.signal.aborted) return failure("执行器已关闭", 409)
     if (typeof text !== "string" || !text.trim()) return failure("输入需要非空文本")
     const { sessions, sessionId } = this.options
     const loaded = await this.readRecent()
@@ -256,6 +269,7 @@ export class AgentRuntime {
   }
 
   private async start(action: TaskAction): Promise<Result<Outcome>> {
+    if (this.lifetime.signal.aborted) return failure("执行器已关闭", 409)
     if (this.current || this.queueRunner.running) return failure("当前会话正在运行")
     const controller = new AbortController()
     const signal = this.signalFor(controller)

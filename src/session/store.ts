@@ -63,6 +63,7 @@ export class StoredSessions implements PagedSessionStore, ManagedSessionStore {
     return this.access(id, () => this.pages.previous(id, snapshot, beforeOffset))
   }
   prependHistory(id: string, state: Session, pages = 1) { return this.access(id, () => this.pages.prepend(id, state, pages)) }
+  historyProgress(state: Session) { return this.pages.historyProgress(state) }
   archivedCallIds(state: Session) { return this.pages.archivedCallIds(state) }
   async saveRecent(id: string, state: Session) {
     this.incremental.add(state)

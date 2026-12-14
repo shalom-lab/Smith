@@ -4,7 +4,7 @@ import { ManagedSessionWorkspaces, sessionWorkspaceLock } from "./workspaces.js"
 import type { PromptManager } from "../config/prompts.js"
 import { emitSafely } from "../core/events.js"
 import { failure, success } from "../core/result.js"
-import { startsTurn } from "../model/adapter.js"
+import { countConversationProgress } from "./progress.js"
 import { forContinuationScope } from "../model/continuation.js"
 import { toJsonValue } from "../storage/storage.js"
 import { storedMessageSchema } from "./codec.js"
@@ -19,18 +19,8 @@ import {
 } from "../interfaces/session.js"
 import type { ProviderSelection, Message } from "../interfaces/model.js"
 
+export { countConversationProgress } from "./progress.js"
 export type { SessionMeta, SessionWorkspace, SessionWorkspaces, NewSession, StoredMessage, SessionResource } from "../interfaces/session.js"
-
-/** Conversation totals over the saved transcript, independent of the current task's request budget. */
-export function countConversationProgress(history: readonly Message[]) {
-  let turns = 0
-  let steps = 0
-  for (const message of history) {
-    if (startsTurn(message)) turns++
-    else if (message.role === "assistant") steps++
-  }
-  return { turns, steps }
-}
 
 function editable(state: Session) {
   return !state.active && !state.pending && !state.approval && !state.inFlight && !state.remaining.length
@@ -335,6 +325,25 @@ export class SessionManager implements Manager {
     const prompt = await this.promptFor({ promptTemplateId: templateId })
     if (!prompt.ok) return prompt
     return this.editState(id, "recent", state => { state.prompt = prompt.data; return success(undefined) })
+  }
+
+  /** Read the newest messages, keeping a leading group of tool results with its assistant call. */
+  async getHistoryWindow(id: string, minimum = 32) {
+    if (!Number.isSafeInteger(minimum) || minimum < 1) return failure("消息数量无效", 400)
+    const loaded = await loadIndexedHistory(this.sessions, id, this.sessions.prependHistory ? "recent" : "full")
+    if (!loaded.ok) return loaded
+    const state = loaded.data
+    const progress = this.sessions.historyProgress?.(state)
+    while (state.historyOffset && (state.history.length < minimum || state.history[0]?.role === "tool")) {
+      const before = state.historyOffset
+      const page = await this.sessions.prependHistory!(id, state, 1)
+      if (!page.ok) return page
+      if ((state.historyOffset ?? 0) >= before) return failure("历史分页游标无效")
+    }
+    this.unreadable.delete(id)
+    const offset = state.historyOffset ?? 0
+    const history = state.history.map((row, index) => ({ ...forContinuationScope(row), id: state.messageIds[index] }))
+    return success({ history, offset, progress: progress ?? (offset ? undefined : countConversationProgress(history)) })
   }
 
   async getHistory(id: string): Promise<Result<StoredMessage[]>> {

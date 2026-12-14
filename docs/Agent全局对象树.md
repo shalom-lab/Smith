@@ -37,6 +37,7 @@
 ```text
 【内核侧】AgentRuntime
 ├─ run(input) / send(text)         开始任务；send 也支持给运行中的任务补充输入
+├─ dispose()                      关闭当前执行器，保留会话待办与队列
 ├─ stop() / resumeTask(taskId)     请求停止 / 恢复指定任务，后续任务由队列推进
 ├─ resume(callId, answers)         回答挂起的 ask_user
 ├─ inputQueue: InputQueue         排队输入有自己的 ID，可在消费前操作
@@ -139,6 +140,7 @@
 【内核侧】SessionManager                       宿主管理会话目录和用户操作
 ├─ create() / list() / get() / rename() / delete()
 ├─ setProject() / setModel() / applyPrompt()
+├─ getHistoryWindow()                  读取近期历史及轮步统计，按需向前扩展
 └─ getHistory() / addMessages() / deleteMessage() / clearMessages()
 
 【内核侧】SessionStore                         runtime 读写会话快照

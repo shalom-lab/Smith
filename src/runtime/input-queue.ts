@@ -128,6 +128,7 @@ export function createInputQueue(options: RuntimeOptions, host: Pick<InputQueue,
     if (!sessions.inputQueue) return failure("会话仓库未配置输入队列")
     try {
       const result = await sessions.inputQueue.updatePending(sessionId, inputId, async entry => {
+        if (options.abortSignal?.aborted) return failure("执行已停止", 499)
         const loaded = await readRecent(options)
         if (!loaded.ok) return loaded
         const state = loaded.data

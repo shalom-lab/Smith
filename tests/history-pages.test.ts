@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { failure, type Result } from "../src/core/result.js"
+import { failure, success, type Result } from "../src/core/result.js"
+import { SessionManager } from "../src/session/manager.js"
 import { StoredSessions, type Session } from "../src/session/store.js"
 import { MemoryStorage, toJsonValue, type JsonValue } from "../src/storage/storage.js"
 
@@ -167,4 +168,27 @@ test("interrupted page reclamation can resume after a deleted session disappears
   assert.equal(value(await restarted.load("delete")), null)
   value(await restarted.remove("delete"))
   assert.deepEqual(value(await storage.keys("")), [])
+})
+
+test("history windows skip older pages and preserve totals and tool pairs across the boundary", async t => {
+  const storage = new MemoryStorage()
+  const sessions = new StoredSessions(storage)
+  const manager = new SessionManager(storage, sessions)
+  const state = fixture(129)
+  state.history[95] = { role: "assistant", content: "", calls: [{ id: "c", name: "read", args: {} }] }
+  state.history[96] = { role: "tool", callId: "c", result: success("ok") }
+  value(await sessions.save("window", state))
+  const reads = t.mock.method(storage, "get")
+  const page = value(await manager.getHistoryWindow("window"))
+  assert.equal(page.offset, 64)
+  assert.equal(page.history[31].id, "id-95")
+  assert.deepEqual(page.progress, { turns: 127, steps: 1 })
+  assert.equal(reads.mock.calls.filter(r => r.arguments[0].startsWith('["smith:history",')).length, 2)
+  const next = value(await manager.getHistoryWindow("window", page.history.length + 1))
+  assert.equal(next.offset, 32)
+  assert.deepEqual(next.history.slice(32), page.history)
+  const recent = value(await sessions.loadRecent("window"))!
+  recent.history.push(...fixture(32).history)
+  value(await sessions.saveRecent("window", recent))
+  assert.deepEqual(value(await manager.getHistoryWindow("window")).progress, { turns: 159, steps: 1 })
 })

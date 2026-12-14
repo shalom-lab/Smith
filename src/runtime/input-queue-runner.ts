@@ -15,9 +15,12 @@ export class InputQueueRunner {
 
   wake() { this.wakeRequested = true }
 
+  settled() { return this.active }
+
   constructor(private readonly host: QueueHost) {}
 
   run(): Promise<Result<void>> {
+    if (this.host.signal?.aborted) return Promise.resolve(failure("执行已停止", 499))
     if (this.active) return this.active
     const released = this.host.released()
     if (released) return released.then(() => this.run())

@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { countConversationProgress } from "./progress.js"
 import { failure, success } from "../core/result.js"
 import { toJsonValue } from "../storage/storage.js"
 import { decodeSession, storedMessageSchema } from "./codec.js"
@@ -15,7 +16,8 @@ const stagingKey = (id: string) => JSON.stringify(["smith:history-staging", id])
 const pageKey = (id: string, generation: string, page: number) => JSON.stringify(["smith:history", id, generation, page])
 const integer = z.number().int().nonnegative()
 const manifestSchema = z.object({
-  generation: z.string().min(1), revision: z.string().min(1), pages: integer, callIds: z.array(z.string())
+  generation: z.string().min(1), revision: z.string().min(1), pages: integer, callIds: z.array(z.string()),
+  archivedProgress: z.object({ turns: integer, steps: integer }).optional()
 })
 type Manifest = z.infer<typeof manifestSchema>
 const rangeSchema = z.object({ generation: z.string(), first: integer, end: integer })
@@ -136,6 +138,15 @@ export class SessionHistoryPages {
     return success(undefined)
   }
 
+  historyProgress(state: Session) {
+    const manifest = this.cursors.get(state)?.manifest
+    if (!manifest?.pages || !state.historyOffset) return countConversationProgress(state.history)
+    if (!manifest.archivedProgress) return undefined
+    const tail = state.history.slice(manifest.pages * pageSize - state.historyOffset)
+    const recent = countConversationProgress(tail)
+    return { turns: manifest.archivedProgress.turns + recent.turns, steps: manifest.archivedProgress.steps + recent.steps }
+  }
+
   archivedCallIds(state: Session): readonly string[] { return this.cursors.get(state)?.manifest?.callIds ?? [] }
 
   private async erase(key: string) {
@@ -220,8 +231,15 @@ export class SessionHistoryPages {
       const wrote = await this.storage.set(pageKey(id, generation, first + i), data.data)
       if (!wrote.ok) return wrote
     }
-    const manifest = { generation, pages, revision: crypto.randomUUID(), callIds: sealedCalls }
     const tail = pagesToSeal * pageSize
+    const archivedProgress = base?.pages ? base.archivedProgress : { turns: 0, steps: 0 }
+    if (archivedProgress && tail) {
+      const added = countConversationProgress(rows.slice(0, tail))
+      archivedProgress.turns += added.turns
+      archivedProgress.steps += added.steps
+    }
+    const manifest = { generation, pages, revision: crypto.randomUUID(), callIds: sealedCalls,
+      ...(archivedProgress && { archivedProgress }) }
     const snapshot = toJsonValue({ historyFormat: 1, manifest,
       state: { ...metadata, updatedAt, history: rows.slice(tail), messageIds: ids.slice(tail) } })
     if (!snapshot.ok) return snapshot
