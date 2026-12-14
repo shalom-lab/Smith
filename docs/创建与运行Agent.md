@@ -72,6 +72,23 @@ if (result.data.status === "done") console.log(result.data.text)
 | `agentId`、`traceId`、`subTraceId` | 分别标识 Agent、根链路和子链路，用于关联事件与日志。普通单 Agent 可以省略。 |
 | `delegation` | 注入委派能力。当 `roles` 含有可用角色且提供 `spawn` 时，本实例开放内建的 `spawn_agent`。 |
 
+## Plan 与 Build
+
+默认模式为 `execute`（Web 显示 Build）。使用同一会话的不同控制器即可切换模式。规划阶段先让模型在最终回复中列出方案，供后续任务从对话历史读取。内置 `plan` 工具记录的是单次任务的进度。
+
+```ts
+const session = { sessionId: "chat-001", systemPrompt: "协助整理项目", grants }
+const plan = smith.open({ ...session, mode: "plan" })
+const result = await plan.run("分析项目结构，给出改动方案")
+if (result.ok && result.data.status === "done") console.log(result.data.text)
+// 用户审阅后再使用 build.run(...)，切换模式本身不执行任务。
+const build = smith.open({ ...session, mode: "execute" })
+```
+
+- Plan 限制 Agent 的工具调用，保留内置查询、追问和计划记录，关闭委派。手动编辑文件和宿主操作不受此限制。Build 沿用已有授权与审批规则。
+- 自定义工具默认不开放给 Plan。宿主核实只读后可在注册选项中传 `{ readOnly: true }`，MCP 使用 `readOnlyFor(remoteName)`。声明属于宿主信任边界，内核无法检查实现内部的副作用。删除能力始终禁用。自定义 `ScopedTools` 未实现 `forPlan()` 时，规划模式不使用注册工具。
+- 未完成任务和排队消息绑定提交模式。恢复、审批和消费时模式不符将返回 409，原记录保留。旧记录及省略模式的状态按执行模式处理。自定义队列需实现 `appendPlan` 才能保存规划输入。
+
 ## 查看发给模型的上下文占用
 
 ```ts

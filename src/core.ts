@@ -36,6 +36,7 @@ export { smithToolCategories, toolCategorySchema, type ToolCategory } from "./to
 export { createToolGrants, type ToolGrantRules } from "./tools/category-grants.js"
 export { validateAnswers, askSchema, answerSchema, answersSchema, type Ask, type Answer } from "./tools/questions.js"
 export { type Outcome, type RuntimeOptions, AgentRuntime } from "./runtime/agent.js"
+export type { AgentMode } from "./interfaces/session.js"
 export type { AgentApprovals, AgentContext, AgentInputQueue, InputQueue, AgentOperations } from "./interfaces/runtime.js"
 export { type SessionModels, type SmithOptions, type SmithSessionOptions, Smith } from "./smith.js"
 export {

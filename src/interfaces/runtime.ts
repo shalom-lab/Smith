@@ -50,6 +50,7 @@ export interface AgentContext {
 }
 
 interface CommonOptions {
+  mode?: import("./session.js").AgentMode
   agentId?: string
   traceId?: string
   subTraceId?: string

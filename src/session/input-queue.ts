@@ -78,13 +78,22 @@ export class StoredSessionInputQueue implements SessionInputQueue {
 
   /** Commit independent queued turns together, preserving their submission order. */
   appendBatch(id: string, texts: readonly string[], expectedModel?: InputRoute, validate?: () => Promise<Result<void>>) {
+    return this.appendEntries(id, texts, null, false, expectedModel, validate)
+  }
+
+  appendPlan(id: string, texts: readonly string[], taskId: string | null, expectedModel?: InputRoute, validate?: () => Promise<Result<void>>) {
+    return this.appendEntries(id, texts, taskId, true, expectedModel, validate)
+  }
+
+  private appendEntries(id: string, texts: readonly string[], taskId: string | null, plan: boolean,
+    expectedModel?: InputRoute, validate?: () => Promise<Result<void>>) {
     if (!Array.isArray(texts) || !texts.length) return Promise.resolve(failure("排队输入需要非空文本"))
     const entries: InputQueueEntry[] = []
     const route = expectedModel && { providerId: expectedModel.providerId, modelName: expectedModel.modelName,
       ...(expectedModel.routeKey !== undefined && { routeKey: expectedModel.routeKey }) }
     for (const text of texts) {
       if (typeof text !== "string" || !text.trim()) return Promise.resolve(failure("排队输入需要非空文本"))
-      entries.push({ id: crypto.randomUUID(), text, taskId: null, ...(route && { expectedModel: route }) })
+      entries.push({ id: crypto.randomUUID(), text, taskId, ...(plan && { mode: "plan" as const }), ...(route && { expectedModel: route }) })
     }
     return this.update(id, items => items.concat(entries), validate)
   }

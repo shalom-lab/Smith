@@ -83,7 +83,7 @@ export interface ToolSearchPage {
 }
 
 /** 宿主对联网和删除能力设置的限制，注册表会将这些限制和工具授权一起检查。 */
-export interface ToolPolicy { readonly allowNetwork?: boolean; readonly allowDelete?: boolean }
+export interface ToolPolicy { readonly planOnly?: boolean; readonly allowNetwork?: boolean; readonly allowDelete?: boolean }
 
 /** 对一个工具的授权。只写可见性时默认允许直接执行。需要审批时可显式指定 permission。 */
 export type Grant = Visibility | { visibility: Visibility; permission: Permission }
@@ -141,6 +141,8 @@ export interface GuardedTool<A, R> {
 
 /** 注册工具时附加的分类和能力声明，可供授权策略判断。 */
 export interface ToolRegistrationOptions {
+  /** 宿主确认工具只读，允许在规划模式中按原授权使用。 */
+  readOnly?: boolean
   category?: ToolCategory
   capabilities?: readonly ToolCapability[]
 }
@@ -149,6 +151,8 @@ type ScopedInfo = Omit<ToolInfo, "category"> & { category?: ToolCategory }
 
 /** 本次运行获准使用的工具集合。运行时通过它查看、预览和执行工具，由注册表落实权限。 */
 export interface ScopedTools {
+  /** 返回同一授权的规划子集。省略时规划模式不开放注册工具。 */
+  forPlan?(): ScopedTools
   permission: (name: string) => Permission
   has: (name: string) => boolean
   /** 返回这次可以发给模型的工具说明，包含已展开且获准使用的工具。 */

@@ -5,6 +5,7 @@ import { getSessionContextUsage } from "../session/status.js"
 import { bindingRoute, selectModel } from "./model-request.js"
 import { sameInputRoute } from "../session/input-queue.js"
 import { listTools, previewContextUsage } from "./session-view.js"
+import { ToolRegistry } from "../tools/registry.js"
 import { TaskExecution } from "./task-execution.js"
 import { reconcile } from "./operations.js"
 import { InputQueueRunner } from "./input-queue-runner.js"
@@ -40,6 +41,11 @@ export class AgentRuntime {
     const abortSignal = options.abortSignal
       ? AbortSignal.any([options.abortSignal, this.lifetime.signal]) : this.lifetime.signal
     this.options = { ...options, abortSignal, expectedModel: options.expectedModel && { ...options.expectedModel } }
+    if (options.mode !== undefined && options.mode !== "execute" && options.mode !== "plan") throw new TypeError("未知的 Agent 模式")
+    if (options.mode === "plan") {
+      this.options.tools = options.tools.forPlan?.() ?? new ToolRegistry().scope(new Map())
+      this.options.delegation = undefined
+    }
     const owner = () => activeSessions.get(options.sessions.ownership ?? options.sessions)?.get(this.sessionId)
     this.queueRunner = new InputQueueRunner({
       services: () => this.services(),
@@ -67,6 +73,7 @@ export class AgentRuntime {
       }
     })
     this.hostServices = {
+      mode: this.options.mode ?? "execute",
       sessionId: this.options.sessionId,
       sessions: this.options.sessions,
       tools: this.options.tools,
@@ -85,6 +92,7 @@ export class AgentRuntime {
     previewUsage: (draft = "", abort?: AbortSignal) => previewContextUsage(this.options, draft, abort),
     getUsage: () => getSessionContextUsage(this.options.sessions, this.sessionId)
   }
+  get mode() { return this.hostServices.mode }
   get sessionId() { return this.options.sessionId }
 
   private async readRecent(origin?: EventOrigin) {
@@ -106,6 +114,7 @@ export class AgentRuntime {
     const loaded = await this.readRecent()
     if (!loaded.ok) return loaded
     if (!loaded.data?.active || !loaded.data.taskId) return failure("没有可补充的执行")
+    if ((loaded.data.mode ?? "execute") !== this.hostServices.mode) return failure("输入模式与当前任务不一致", 409)
     const taskId = loaded.data.taskId
     return appendInput(this.services(), text, taskId, this.options.expectedModel, this.options.abortSignal,
       (signal, stored) => selectModel(this.options, signal, stored),

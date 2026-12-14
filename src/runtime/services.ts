@@ -13,6 +13,7 @@ import type { ContextUsageSnapshot, Session, SessionStore } from "../interfaces/
  * Keeps extraction modules free of AgentRuntime while avoiding per-module *Deps bags.
  */
 export type RuntimeServices = {
+  readonly mode: import("../interfaces/session.js").AgentMode
   readonly sessionId: string
   readonly sessions: SessionStore
   readonly tools: ScopedTools

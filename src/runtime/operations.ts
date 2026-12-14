@@ -88,6 +88,7 @@ export async function prepareOperationRetry(
   state.expanded = [call.name]
   state.rounds = 0
   state.denied = []
+  state.mode = services.mode
   state.taskId = crypto.randomUUID()
   setCheckpoint(state, { kind: "running" })
   state.origin = services.origin

@@ -24,6 +24,10 @@ export async function appendInput(
       const checked = await selectModel(abortSignal ?? new AbortController().signal, expectedModel)
       if (!checked.ok) return checked
     }
+    if (services.mode === "plan") {
+      if (!inputQueue.appendPlan) return failure("输入队列不支持保存规划模式", 501)
+      return await inputQueue.appendPlan(services.sessionId, typeof text === "string" ? [text] : text, taskId, expectedModel, validate)
+    }
     if (typeof text !== "string") {
       if (!inputQueue.appendBatch) return failure("输入队列不支持批量入队", 501)
       return await inputQueue.appendBatch(services.sessionId, text, expectedModel, validate)
@@ -53,6 +57,7 @@ export async function applySteering(
       continue
     }
     if (item.taskId !== state.taskId) continue
+    if ((item.mode ?? "execute") !== (state.mode ?? "execute")) return failure("补充输入与任务模式不一致", 409)
     fresh.push(item)
   }
   if (deferred.length) {
@@ -138,6 +143,7 @@ export function createInputQueue(options: RuntimeOptions, host: Pick<InputQueue,
         const taskId = change.taskId
         if (!state?.active || state.taskId !== taskId || state.pending || state.approval)
           return failure("原任务已结束或正在等待确认", 409)
+        if ((entry.mode ?? "execute") !== (state.mode ?? "execute")) return failure("排队消息与当前任务的模式不一致", 409)
         const target = await host.checkTarget(taskId, entry.expectedModel, state.expectedModel)
         if (!target.ok) return target
         return success({ text: entry.text, taskId })

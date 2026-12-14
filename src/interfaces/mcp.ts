@@ -19,6 +19,8 @@ export type McpSchemaCompiler = (schema: Record<string, unknown>) => (args: unkn
 /** 宿主接入一批远端工具时的配置，可限制目录大小、设置分类，并接入审批。 */
 export interface McpCatalogOptions {
   compileSchema?: McpSchemaCompiler
+  /** 宿主独立确认只读的远端工具，默认不开放给规划模式。 */
+  readOnlyFor?: (remoteName: string) => boolean
   /** 工具的业务分类由宿主指定，可用于给已经注册的工具授权。 */
   categoryFor?: (remoteName: string) => ToolCategory | undefined
   /** 每条连接使用独立信号。连接结束时，撤下仍属于该连接的工具。 */

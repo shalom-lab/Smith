@@ -22,7 +22,7 @@ export type {
   SessionOwnership, Pending, PendingApproval, Session, SessionPending, HistoryPage, SessionInputQueue,
   SessionManager, SessionDirectoryStore, ManagedSessionStore, SessionStore, PagedSessionStore, StoredMessage, SessionResource, SessionStatus, SessionNote,
   SessionNotePage, HistoryMatch, HistorySearchPage, MessageExcerpt, NewSession, SessionMeta, SessionWorkspace, SessionWorkspaces, InputQueueEntry,
-  InputRoute, ContextUsageSnapshot, SessionNoteInput, SessionNoteSummary, HistorySearch, MessageRead
+  AgentMode, InputRoute, ContextUsageSnapshot, SessionNoteInput, SessionNoteSummary, HistorySearch, MessageRead
 } from "./session.js"
 export type {
   JsonValue, StorageChange, IStorage, SQLiteDatabase, IndexedDBOptions, HostStorage

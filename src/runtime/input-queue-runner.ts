@@ -123,6 +123,7 @@ async function drainQueuedInputs(host: DrainQueueHost, signal: AbortSignal): Pro
       continue
     }
     if (state?.active) {
+      if ((state.mode ?? "execute") !== services.mode) return failure("请切回原任务模式", 409)
       if (!sessions.ownership) return failure("恢复中断的执行需要共享会话锁")
       const steering = items.data.some(item =>
         item.taskId === state.taskId && !item.expectedModel && !state.consumedInputIds?.includes(item.id))
@@ -142,6 +143,7 @@ async function drainQueuedInputs(host: DrainQueueHost, signal: AbortSignal): Pro
     }
     const next = items.data.find(item => item.taskId === null && !state?.consumedInputIds?.includes(item.id))
     if (!next || next.id === failedReceipt) return success(undefined)
+    if ((next.mode ?? "execute") !== services.mode) return failure("请使用排队消息原有的模式继续", 409)
     const result = await host.executeAction(
       { kind: "input", input: next.text, receipt: next.id, expectedModel: next.expectedModel }, signal)
     if (!result.ok) {

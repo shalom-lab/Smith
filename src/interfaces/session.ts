@@ -100,7 +100,10 @@ export const expectedModelSchema = z.object({ providerId: z.string(), modelName:
 /** 用户提交输入时选定的模型连接，用于判断排队文字能否交给当前任务。 */
 export type InputRoute = z.infer<typeof expectedModelSchema>
 
-export const inputQueueEntrySchema = z.object({ id: z.string(), text: z.string(), taskId: z.string().nullable(), expectedModel: expectedModelSchema.optional() })
+export const agentModeSchema = z.enum(["execute", "plan"])
+export type AgentMode = z.infer<typeof agentModeSchema>
+
+export const inputQueueEntrySchema = z.object({ mode: agentModeSchema.optional(), id: z.string(), text: z.string(), taskId: z.string().nullable(), expectedModel: expectedModelSchema.optional() })
 
 /** 队列中已收到的一条输入。id 用于确认消费，taskId 为 null 表示等待作为独立输入处理。 */
 export type InputQueueEntry = z.infer<typeof inputQueueEntrySchema>
@@ -179,6 +182,7 @@ type ConversationState = {
 
 /** 任务运行和恢复时使用的模型、授权范围及执行进度。 */
 type TaskState = {
+  mode?: AgentMode
   /** 标识本次任务。一次任务可以多次请求模型，也可能中途等待回答或审批。 */
   taskId?: string
   origin?: EventOrigin
@@ -226,6 +230,8 @@ export interface SessionInputQueue {
     Promise<Result<Pick<InputQueueEntry, "text" | "taskId"> | null>>): Promise<Result<boolean>>
   append(id: string, text: string, taskId: string | null, validate?: Commit): Promise<Result<void>>
   appendRouted?(id: string, text: string, taskId: string | null, expectedModel: InputRoute, validate?: Commit): Promise<Result<void>>
+  /** 队列必须持久保存规划模式，避免重启后被执行模式领取。 */
+  appendPlan?(id: string, texts: readonly string[], taskId: string | null, expectedModel?: InputRoute, validate?: Commit): Promise<Result<void>>
   appendBatch?(id: string, texts: readonly string[], expectedModel?: InputRoute, validate?: Commit): Promise<Result<void>>
   defer?(id: string, receipts: readonly string[]): Promise<Result<void>>
   /** 按输入 ID 确认已经消费的条目，使恢复时能区分已处理和待处理的输入。 */
@@ -277,6 +283,8 @@ export interface SessionResource {
 
 /** 宿主读取的状态摘要，用来决定显示空闲、继续任务、回答问题还是审批工具。 */
 export type SessionStatus = {
+  /** 兼容旧的状态快照，省略即执行模式。 */
+  mode?: AgentMode
   contextUsage?: ContextUsageSnapshot
   taskId?: string
   messageCount?: number

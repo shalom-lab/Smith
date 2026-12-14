@@ -18,10 +18,13 @@ export function finalModelRequest(request: ModelRequest, scope?: string): ModelR
 }
 
 export async function modelContext(
-  options: { sessions: SessionStore; sessionId: string; buildContext?: ContextBuilder; contextSections?: ContextSections },
+  options: { mode?: import("../interfaces/session.js").AgentMode; sessions: SessionStore; sessionId: string; buildContext?: ContextBuilder; contextSections?: ContextSections },
   state: Session, tools: ToolSpec[], selection: ModelBinding, signal: AbortSignal, preview?: { draft: string }
 ) {
   const { sessions, sessionId, buildContext, contextSections } = options
+  const prompt = options.mode === "plan"
+    ? state.prompt + "\n\n[Plan] 当前为规划模式。只分析需求、读取资料、提问和制定计划。不得修改文件、执行外部变更或委派执行。可用 plan 记录本任务的步骤。最终回复列出可执行步骤和验证方式，等待用户切换到执行模式。"
+    : state.prompt
   const materials = typeof contextSections === "function"
     ? await contextSections({ sessionId, taskId: preview ? undefined : state.taskId, signal, mode: preview ? "preview" : "request" })
     : contextSections ?? []
@@ -36,7 +39,7 @@ export async function modelContext(
     }
     return page
   }
-  if (!buildContext || buildContext === defaultBuildContext) return buildPagedContext(state.prompt, view, tools, selection, signal, prepend, materials)
+  if (!buildContext || buildContext === defaultBuildContext) return buildPagedContext(prompt, view, tools, selection, signal, prepend, materials)
   while (state.historyOffset) {
     signal.throwIfAborted()
     const before = state.historyOffset
@@ -46,11 +49,11 @@ export async function modelContext(
   }
   const scope = selection.supportsTools && selection.adapter.continuationScope?.(selection.model)
   const history = state.history.map(row => forContinuationScope(row, scope || undefined))
-  if (!materials.length) return buildContext(state.prompt, structuredClone(history), tools, selection, signal)
+  if (!materials.length) return buildContext(prompt, structuredClone(history), tools, selection, signal)
   const { pinned, references } = prepareSections(materials)
   const budget = selection.budget
   const wrapped = { ...budget, count: (request: ModelRequest) => budget.count(insertSections(request, pinned)) }
-  const composed = await buildContext(state.prompt, structuredClone(history), tools, { ...selection, budget: wrapped }, signal)
+  const composed = await buildContext(prompt, structuredClone(history), tools, { ...selection, budget: wrapped }, signal)
   if (!composed.ok) return composed
   const reserve = outputReserve(budget, composed.data.model)
   if (!reserve.ok) return reserve

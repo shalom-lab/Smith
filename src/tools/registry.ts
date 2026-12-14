@@ -22,6 +22,11 @@ export {
   type ApprovalBinding, type GuardedTool, type ToolRegistrationOptions, type ScopedTools
 } from "../interfaces/tools.js"
 
+// Only kernel registrations may use these names as a planning exemption.
+// The plan tool writes task-local progress, never workspace content.
+const planningBuiltins = new Set(["list_mounts", "list_files", "read_file", "search_history", "read_message",
+  "list_notes", "read_note", "list_prompt_presets", "read_prompt_preset", "read_diagnostics", "report_status", "plan"])
+
 export const STALE_APPROVAL = 409
 function snapshotExecution(execution?: ExecutionScope): Result<BoundExecutionScope | undefined> {
   if (!execution) return success(undefined)
@@ -69,8 +74,8 @@ function guardedExecution(name: string, guard: GuardedTool<unknown, unknown>): E
 type RegistrationOptions = readonly ToolCapability[] | ToolRegistrationOptions
 function registrationOptions(options: RegistrationOptions = {}): ToolRegistrationOptions {
   if (Array.isArray(options)) return { capabilities: options }
-  const { capabilities, category } = options as ToolRegistrationOptions
-  return { capabilities, category }
+  const { capabilities, category, readOnly } = options as ToolRegistrationOptions
+  return { capabilities, category, readOnly }
 }
 type InstallGroup = (group: Pick<ToolRegistry, "register" | "registerGuarded" | "registerOutcomeCheck">) => Result<void>
 
@@ -284,6 +289,8 @@ export class ToolRegistry {
     const permission = (name: string): Permission => {
       const tool = registry.get(name)
       const grant = grants.get(name, tool?.registrationId)
+      if (policy.planOnly && tool && (tool.capabilities?.includes("delete") ||
+        !(tool.readOnly === true || tool.source?.kind === "builtin" && planningBuiltins.has(name)))) return "deny"
       if (!grant || !tool || (policy.allowNetwork === false && tool.capabilities?.includes("network")) ||
         (policy.allowDelete === false && tool.capabilities?.includes("delete"))) return "deny"
       return typeof grant === "string" ? "allow" : grant.permission
@@ -337,6 +344,7 @@ export class ToolRegistry {
       (category === undefined || category === tool.category) &&
       (!query || (tool.name + " " + tool.description).toLowerCase().includes(query.toLowerCase()))
     return {
+      forPlan: (): ScopedTools => this.scope(grants, { ...policy, planOnly: true }),
       permission,
       list: (category?: ToolCategory) => [...registry.values()].filter(tool => discoverable(tool, "", category)).map(catalogInfo),
       visible: (expanded: readonly string[]) => [...registry.values()].filter(tool => isVisible(tool.name, expanded)).map(spec),

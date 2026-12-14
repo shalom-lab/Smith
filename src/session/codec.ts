@@ -6,7 +6,7 @@ import { assistantMessageSchema, toolCallSchema as toolCall } from "../model/rep
 import type { Result } from "../interfaces/result.js"
 import type { JsonValue } from "../interfaces/storage.js"
 import {
-  contextUsageSnapshotSchema, expectedModelSchema, pendingQuestionSchema, type Session
+  agentModeSchema, contextUsageSnapshotSchema, expectedModelSchema, pendingQuestionSchema, type Session
 } from "../interfaces/session.js"
 import { toolScopeSchema } from "../interfaces/tools.js"
 
@@ -28,6 +28,7 @@ export const pendingApprovalSchema = z.object({
   approvalId: z.string(), call: toolCall, preview: z.string(), preconditionToken: z.string()
 })
 const session = z.object({
+  mode: agentModeSchema.optional(),
   contextUsage: contextUsageSnapshotSchema.optional().catch(undefined),
   taskId: z.string().optional(),
   toolScope: toolScopeSchema.optional(),

@@ -94,7 +94,7 @@ export async function discoverMcpTools(namespace: string, client: McpToolClient,
   signal: AbortSignal, options: McpSchemaCompiler | McpCatalogOptions = {}): Promise<Result<RemoteEntry[]>> {
   try {
     if (!namespace.trim()) return failure("缺少 MCP 服务名称")
-    const { compileSchema = compileWithZod, guardFor, categoryFor, connectionSignal, maxPages = 64, maxTools = 1024 } =
+    const { compileSchema = compileWithZod, guardFor, categoryFor, readOnlyFor, connectionSignal, maxPages = 64, maxTools = 1024 } =
       typeof options === "function" ? { compileSchema: options } : options
     if (![maxPages, maxTools].every(n => Number.isSafeInteger(n) && n > 0)) return failure("MCP 目录上限须为正整数")
     const entries: RemoteEntry[] = []
@@ -125,6 +125,7 @@ export async function discoverMcpTools(namespace: string, client: McpToolClient,
         entries.push({
           name: await modelToolName(namespace, tool.name), description: tool.description ?? tool.name, inputSchema,
           source: { kind: "mcp", namespace, remoteName: tool.name }, category: categoryFor?.(tool.name),
+          readOnly: readOnlyFor?.(tool.name) === true,
           capabilities: client.capabilities?.(tool.name) ?? ["network"],
           guard: prepare && commit && {
             revision: hostGuard?.revision,

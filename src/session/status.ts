@@ -18,11 +18,12 @@ export async function getSessionStatus(sessions: Pick<SessionStore, "load" | "lo
     if (!state) return success(null)
     const checked = checkCheckpoint(state)
     if (!checked.ok) return checked
-    const task: Pick<SessionStatus, "taskId" | "unresolvedOperations" | "messageCount" | "contextUsage"> = {}
+    const task: Pick<SessionStatus, "mode" | "taskId" | "unresolvedOperations" | "messageCount" | "contextUsage"> = {}
     const live = liveContextUsage(sessions, sessionId)
     const usage = live === undefined ? state.contextUsage : live
     if (usage) task.contextUsage = structuredClone(usage)
     if (options?.includeMessageCount) task.messageCount = (state.historyOffset ?? 0) + state.history.length
+    if (state.mode === "plan") task.mode = state.mode
     if (state.taskId !== undefined) task.taskId = state.taskId
     if (state.pendingOperations?.length) {
       task.unresolvedOperations = state.pendingOperations.map(({ operationId, call }) => ({ operationId, toolName: call.name }))

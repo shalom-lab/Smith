@@ -73,6 +73,8 @@ export class TaskExecution {
       prompt: systemPrompt, history: [], expanded: [], pending: null, remaining: [], rounds: 0, active: false,
       ...(isPagedSessionStore(sessions) && { historyOffset: 0 })
     }
+    if (state.active && (state.mode ?? "execute") !== services.mode)
+      return failure("请切回原任务模式后继续，或停止原任务", 409)
     if (action.kind === "resumeTask") {
       if (!sessions.ownership) return failure("恢复中断的执行需要共享会话锁")
       if (!action.taskId || !state.active || state.taskId !== action.taskId) return failure("原任务已结束或已变更", 409)
@@ -102,6 +104,7 @@ export class TaskExecution {
         if (!parsed.success) return failure("工具授权范围无效")
         state.toolScope = parsed.data
       } else delete state.toolScope
+      state.mode = services.mode
       state.taskId = crypto.randomUUID()
       delete state.expectedModel
       if (!action.receipt) state.history.push({ role: "user", content: action.input })
@@ -163,6 +166,7 @@ export class TaskExecution {
     if (action.kind === "input" && action.receipt) {
       const receipt = action.receipt
       const claimed = await sessions.inputQueue!.updatePending(sessionId, receipt, async entry => {
+        if ((entry.mode ?? "execute") !== services.mode) return failure("排队消息的模式已变更", 409)
         state.history.push({ role: "user", content: entry.text })
         state.consumedInputIds = [...(state.consumedInputIds ?? []), receipt]
         const saved = await saveSession(services, state)
