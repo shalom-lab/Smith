@@ -1,3 +1,4 @@
+import { selectModel } from "./model-request.js"
 import { readRecent, saveSession } from "./session-io.js"
 import { describe, failure, success } from "../core/result.js"
 import { emitSafely } from "../core/events.js"
@@ -83,10 +84,45 @@ export async function applySteering(
 export const inputWithdrawn = failure("该输入已离开待处理队列", 404)
 
 /** The host owns execution and cancellation. Queue operations own input identity and admission. */
-export function createInputQueue(options: RuntimeOptions, host: Pick<InputQueue, "add" | "drain"> & {
+export function createInputQueue(options: RuntimeOptions, host: Pick<InputQueue, "drain"> & {
+  readRecent(): Promise<Result<Session | null>>
+  services(): RuntimeServices
+  busy(): boolean
+  wake(): void
   checkTarget(taskId: string, route?: InputRoute, activeRoute?: InputRoute): Promise<Result<void>>
   interrupt(taskId: string): void
 }): InputQueue {
+  async function enqueue(text: string | readonly string[]): Promise<Result<void>> {
+    if (typeof text === "string") {
+      if (!text.trim()) return failure("排队输入需要非空文本")
+    } else {
+      if (!Array.isArray(text) || !text.length) return failure("排队输入需要非空文本")
+      // Snapshot before model selection or the input queue lock can yield to the host.
+      const batch = [...text]
+      if (batch.some(item => typeof item !== "string" || !item.trim())) return failure("排队输入需要非空文本")
+      text = batch.length === 1 ? batch[0] : batch
+    }
+    if (!options.sessions.inputQueue) return failure("会话仓库未配置输入队列")
+    const { abortSignal } = options
+    if (abortSignal?.aborted) return failure("执行已停止")
+    let waiting = false
+    const queued = await appendInput(host.services(), text, null, options.expectedModel, abortSignal,
+      (signal, stored) => selectModel(options, signal, stored),
+      async () => {
+        if (abortSignal?.aborted) return failure("执行已停止")
+        if (options.requireExisting || !host.busy()) {
+          const state = await host.readRecent()
+          if (!state.ok && options.requireExisting) return state
+          waiting = Boolean(state.data?.pending || state.data?.approval)
+        }
+        return success(undefined)
+      })
+    if (!queued.ok) return queued
+    if (host.busy()) host.wake()
+    else if (!waiting) void host.drain()
+    return queued
+  }
+
   async function changeQueued(inputId: string, change: { text: string } | { taskId: string } | null): Promise<Result<void>> {
     const { sessions, sessionId } = options
     if (!sessions.inputQueue) return failure("会话仓库未配置输入队列")
@@ -115,7 +151,7 @@ export function createInputQueue(options: RuntimeOptions, host: Pick<InputQueue,
 
   return {
     add: async text => {
-      const result = await host.add(text)
+      const result = await enqueue(text)
       if (result.ok) emitSafely(options.events, { type: "input_queue_changed", sessionId: options.sessionId, detail: "" })
       return result
     },

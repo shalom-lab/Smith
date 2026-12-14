@@ -24,7 +24,8 @@ async function stopWaitingWithQueuedInput() {
   const runtime = open()
   assert.equal((await runtime.run("first")).data?.status, "waiting_user_reply")
   assert.ok((await open().inputQueue.add("second")).ok)
-  assert.ok((await open().stop()).ok)
+  assert.ok((await runtime.stop()).ok)
+  assert.ok((await runtime.inputQueue.drain()).ok)
   assert.deepEqual(inputs, ["first", "second"], "停止当前等待应唤醒独立排队任务")
 }
 
@@ -134,17 +135,23 @@ async function cancelUncooperativeHost(stage: "model" | "context") {
 
 async function continueQueueAfterFailedTurn() {
   const turns: string[] = []
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
   const { smith, open } = fixture({ async generate(request) {
     const user = request.messages.filter(row => row.role === "user").at(-1)!.content
     turns.push(user)
     if (user === "first") return success(ask("城市？"))
+    if (user === "broken") await gate
     return user === "broken" ? failure("failed job") : success({ role: "assistant", content: user })
   } })
   const runtime = open()
   assert.equal((await runtime.run("first")).data?.status, "waiting_user_reply")
   for (const text of ["broken", "last"]) assert.ok((await runtime.inputQueue.add(text)).ok)
   // Stopping the waiting question unblocks both queued tasks.
-  const outcome = await runtime.stop()
+  const watchdog = setTimeout(release, 3000)
+  try { assert.ok((await runtime.stop()).ok) }
+  finally { clearTimeout(watchdog); release() }
+  const outcome = await runtime.inputQueue.drain()
   assert.equal(outcome.ok, false)
   assert.equal(outcome.msg, "failed job")
   assert.deepEqual(turns, ["first", "broken", "last"])

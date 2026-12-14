@@ -4,6 +4,7 @@ import { ManagedSessionWorkspaces, sessionWorkspaceLock } from "./workspaces.js"
 import type { PromptManager } from "../config/prompts.js"
 import { emitSafely } from "../core/events.js"
 import { failure, success } from "../core/result.js"
+import { startsTurn } from "../model/adapter.js"
 import { forContinuationScope } from "../model/continuation.js"
 import { toJsonValue } from "../storage/storage.js"
 import { storedMessageSchema } from "./codec.js"
@@ -25,7 +26,7 @@ export function countConversationProgress(history: readonly Message[]) {
   let turns = 0
   let steps = 0
   for (const message of history) {
-    if (message.role === "user" && !message.steer) turns++
+    if (startsTurn(message)) turns++
     else if (message.role === "assistant") steps++
   }
   return { turns, steps }

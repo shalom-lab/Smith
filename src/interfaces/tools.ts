@@ -115,6 +115,8 @@ export type OperationOutcome =
 
 /** 用户审批前看到的变更说明，以及与该预览对应的目标状态凭据。 */
 export interface ToolPreview {
+  /** 参数确认不承诺资源版本。旧的受控工具省略此字段。 */
+  kind?: "invocation" | "conditional"
   preview: string
   preconditionToken: string
 }

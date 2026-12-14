@@ -77,12 +77,12 @@ export async function prepareOperationRetry(
     const verified = await reconcile(services, state, op.operationId, signal)
     if (!verified.ok) return verified
     if (verified.data.status !== "not_completed") return failure("未确认原操作未完成，请重新核实", 409)
-    state.pendingOperations = state.pendingOperations!.filter(item => item !== op)
   }
   const call = { ...op.call, id: crypto.randomUUID() }
-  state.history.push({ role: "user", content: "我确认重新执行该工具调用：" + call.name },
+  state.history.push({ role: "user", retry: true, content: "我确认重新执行该工具调用：" + call.name },
     { role: "assistant", content: "", calls: [call] })
   op.retryCallId = call.id
+  op.retryVerified = requireNotCompleted
   if (op.toolScope) state.toolScope = op.toolScope
   else delete state.toolScope
   state.remaining = [call]

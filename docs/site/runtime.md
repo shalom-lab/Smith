@@ -19,6 +19,8 @@
 | 操作结果待核实 | `operations.check(operationId)` | 先确认副作用，再决定是否调用 `operations.retry(operationId)` |
 | 需要停止 | `stop()` | 处理取消结果；已提交的外部操作仍可能需要核实 |
 
+`run(input)` 返回当前任务的执行结果。`stop()` 返回停止请求的处理结果，后续任务的失败由队列报告。后续排队任务独立推进，需要等待这一轮消费结束时使用 `await runtime.inputQueue.drain()`。
+
 `done` 返回最终文本。`truncated` 返回被截断的文本，宿主应显示截断状态。模型请求预算耗尽会走失败分支。等待回答和等待审批都属于成功返回的运行状态。
 
 ## 轮、任务与调用怎样对应

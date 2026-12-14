@@ -1,4 +1,5 @@
 import { failure, success } from "../core/result.js"
+import { startsTurn } from "./adapter.js"
 import { buildContext } from "./context.js"
 import { forContinuationScope } from "./continuation.js"
 import { countRequest, outputReserve } from "./context-budget.js"
@@ -36,8 +37,8 @@ export function createSummarizingContextBuilder(summarize: HistorySummarizer) {
 
     // buildContext pins the current user input and retains a suffix of complete older turns.
     // Counting their boundaries also works when text-only models flatten tool exchanges.
-    const starts = history.flatMap((row, index) => row.role === "user" && !row.steer ? [index] : [])
-    const kept = baseline.data.messages.filter(row => row.role === "user" && !row.steer).length
+    const starts = history.flatMap((row, index) => startsTurn(row) ? [index] : [])
+    const kept = baseline.data.messages.filter(startsTurn).length
     const omitted: Message[] = []
     for (let turn = 0; turn < starts.length - kept && turn + 1 < starts.length; turn++) {
       const rows = history.slice(starts[turn], starts[turn + 1]).filter(row => row.role !== "system")

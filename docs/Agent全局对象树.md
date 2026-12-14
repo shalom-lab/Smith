@@ -19,7 +19,7 @@
 │  ├─ 【Web 侧】WebWorkspaces             接入网页端的工作目录
 │  └─ 【内核侧】SessionNotes / PlanStore / PromptManager
 │                                      保存笔记、计划和提示词预设
-└─ 【Web 侧】smithFor(sessionId)                  网页端按会话缓存 Smith
+└─ 【Web 侧】smithFor(sessionId)                  网页端按会话缓存 Smith，删除会话时释放
    └─ 【内核侧】Smith                     Web 在此创建内核实例
       ├─ events / sessions / registry   事件总线、会话仓库、工具注册表
       ├─ model()                       取宿主当前模型绑定
@@ -37,7 +37,7 @@
 ```text
 【内核侧】AgentRuntime
 ├─ run(input) / send(text)         开始任务；send 也支持给运行中的任务补充输入
-├─ stop() / resumeTask(taskId)     请求停止 / 恢复指定任务
+├─ stop() / resumeTask(taskId)     请求停止 / 恢复指定任务，后续任务由队列推进
 ├─ resume(callId, answers)         回答挂起的 ask_user
 ├─ inputQueue: InputQueue         排队输入有自己的 ID，可在消费前操作
 │  ├─ add() / list() / update() / delete()
@@ -131,7 +131,7 @@
    └─ open(signal)                 提供 run(input)、resume(callId, answers)
 ```
 
-当前普通远端工具配置为 `ask` 后，需要宿主提供 guard 才能准备审批。远端能力由客户端标记，缺省为 `network`；删除能力依赖接入方标记 `delete`。[MCP 接口](../src/interfaces/mcp.ts) · [导入远端工具](../src/tools/mcp.ts) · [对外提供会话](../src/tools/mcp-host.ts)
+普通 MCP 工具配为 `ask` 时展示工具名和参数。提供 guard 后，审批还可绑定到具体资源版本。远端能力由客户端标记，缺省为 `network`；删除能力依赖接入方标记 `delete`。[MCP 接口](../src/interfaces/mcp.ts) · [导入远端工具](../src/tools/mcp.ts) · [对外提供会话](../src/tools/mcp-host.ts)
 
 ## 6. 会话、存储与恢复：关掉页面后靠什么继续
 
@@ -203,6 +203,6 @@
 
 **整体分工合理。** 会话可以跨控制器恢复，模型可以按会话选择，文件访问可以随宿主替换。这三种变化分别落在 SessionStore、ModelBinding、WorkspaceFiles 上。工具侧也有实际收益：从本地 handler 换成 MCP 调用，模型轮次与工具批次仍沿用原来的入口。
 
-**目前最值得调整的是审批语义。** 用户可能只想确认“是否允许向这个 MCP 工具发送这组参数”。现有 guard 还要求工具能产生预览，并在提交时核对目标状态。对工作区写文件，这是有价值的保障；对只有普通调用能力的 MCP 服务，宿主可能无法兑现这个承诺。
+**审批分为两种。** 普通工具确认工具名和本次参数，执行时重新检查授权、注册实例和参数。受控工具通过 guard 生成预览并核对目标版本。替换普通工具或重新建立 MCP 连接后，待处理的旧批准需要重新确认。
 
-如果产品要支持这两种确认，我建议先在现有审批路径区分“批准本次调用参数”和“批准基于某个版本的具体变更”，后者继续要求 guard。批次的暂停恢复仍可以留在 runToolBatch，注册工具的执行仍可以通过注册表分发。单独增加 ToolDispatcher 类，对解决这个具体问题没有直接收益。
+**任务完成和队列空闲是两个时间点。** `run(input)` 返回本次任务结果，后续排队任务可以继续执行。宿主要等到队列本轮消费结束时，显式等待 `inputQueue.drain()`。遇到待回答或待审批时，未执行的输入继续排队。

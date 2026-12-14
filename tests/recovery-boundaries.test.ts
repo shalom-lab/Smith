@@ -257,7 +257,37 @@ test("queue reports each failed task exactly once, including identical provider 
   assert.deepEqual(value(await inputQueue.read(options.sessionId)), [])
 })
 
-test("queue acknowledges while the model is blocked and runQueued joins the active drain", { timeout: 5000 }, async () => {
+for (const peer of [false, true]) {
+  test(`run returns before queued work finishes on ${peer ? "another" : "the same"} controller`, { timeout: 5000 }, async () => {
+    let unblock!: () => void, notify!: () => void, finish!: () => void
+    const gate = new Promise<void>(resolve => { unblock = resolve })
+    const started = new Promise<void>(resolve => { notify = resolve })
+    const second = new Promise<void>(resolve => { finish = resolve })
+    let calls = 0
+    const smith = new Smith(currentTestModel({ async generate() {
+      if (++calls === 1) {
+        notify()
+        await gate
+        return success({ role: "assistant", content: "first" })
+      }
+      await second
+      return success({ role: "assistant", content: "second" })
+    } }))
+    const runtime = smith.open(options)
+    const queue = peer ? smith.open(options).inputQueue : runtime.inputQueue
+    const first = runtime.run("first")
+    await started
+    value(await queue.add("second"))
+    unblock()
+    try {
+      assert.deepEqual(value(await first), { status: "done", text: "first" })
+    } finally { finish() }
+    value(await queue.drain())
+    assert.equal(calls, 2)
+  })
+}
+
+test("queue acknowledges while the model is blocked and drain joins the active consumer", { timeout: 5000 }, async () => {
   let enter!: () => void, release!: () => void
   const entered = new Promise<void>(resolve => { enter = resolve })
   const gate = new Promise<void>(resolve => { release = resolve })
@@ -326,7 +356,9 @@ test("batch queue commits once, survives restart and consumes independent turns 
   value(await inputQueue.acknowledge("s", ["absent"]))
   value(await inputQueue.defer!("s", records.map(row => row.id)))
   assert.equal(writes, 2, "repeated maintenance must not rewrite identical records")
-  value(await restarted.open(options).stop())
+  const controller = restarted.open(options)
+  value(await controller.stop())
+  value(await controller.inputQueue.drain())
   assert.deepEqual(calls, ["one", "two", "three"])
   assert.deepEqual(value(await inputQueue.read("s")), [])
 })

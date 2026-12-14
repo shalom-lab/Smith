@@ -7,7 +7,7 @@ import { AgentRuntime } from "../src/runtime/agent.js"
 import { MemorySessions } from "../src/session/store.js"
 import { MemoryStorage } from "../src/storage/storage.js"
 import { ToolRegistry, type Grant } from "../src/tools/registry.js"
-import { registerFileTools } from "../src/tools/workspace.js"
+import { FileWriteReceipts, registerFileTools } from "../src/tools/workspace.js"
 import { MAX_WORKSPACE_BYTES } from "../src/workspace/files.js"
 import { StorageWorkspaceFiles } from "../src/workspace/storage.js"
 import { currentTestModel } from "./fixtures/binding.js"
@@ -202,4 +202,27 @@ test("runtime renews an unpinned preview after an edit and returns stale pinned 
   value(await files.writeText(path, "another change", revision, signal))
   assert.deepEqual(value(await pinned.approvals.approve(edit.pending.approvalId)), { status: "done", text: "409" })
   assert.equal(value(await files.readText(path, signal)).text, "another change")
+})
+
+test("file receipts survive reopening and only confirm the exact committed operation", async () => {
+  const storage = new MemoryStorage()
+  const files = new StorageWorkspaceFiles(storage, "files")
+  function open() {
+    const registry = new ToolRegistry()
+    value(registerFileTools(registry, files, { approvalScope: "files", receipts: new FileWriteReceipts(storage) }))
+    return registry.scope(new Map([["write_file", "resident"], ["edit_file", "resident"]]))
+  }
+  const write = { path, text: "one" }
+  const first = value(await open().execute("write_file", write, [], signal, undefined, "A", execution)) as { revision: string }
+  const check = (args: object, id = "A") => open().checkOutcome("write_file", args, id, signal, execution)
+  assert.deepEqual(value(await check(write)), { status: "completed", result: success(first) })
+  assert.equal(value(await check(write, "other")).status, "unknown")
+  assert.equal(value(await check({ path, text: "two" })).status, "unknown")
+  const edit = { path, expectedRevision: first.revision, oldText: "one", newText: "two" }
+  const second = value(await open().execute("edit_file", edit, [], signal, undefined, "B", execution))
+  assert.equal(value(await check(write)).status, "unknown")
+  assert.deepEqual(value(await open().checkOutcome("edit_file", edit, "B", signal, execution)),
+    { status: "completed", result: success(second) })
+  value(await new FileWriteReceipts(storage).removeSession(execution.sessionId))
+  assert.equal(value(await open().checkOutcome("edit_file", edit, "B", signal, execution)).status, "unknown")
 })

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { z } from "zod"
-import { Smith, Orchestrator, SessionManager, MemorySessions, MemoryStorage, success, failure, getSessionStatus,
+import { countConversationProgress, Smith, Orchestrator, SessionManager, MemorySessions, MemoryStorage, success, failure, getSessionStatus,
   type LLMAdapter, type ModelBinding, type Result } from "../src/index.js"
 
 const budget = { window: 16000, reserve: 500, count: () => 10 }
@@ -107,4 +107,38 @@ test("guarded retry rechecks under the session lock and retires the original whe
   value(await agent.operations.retry("receipt", { requireNotCompleted: true }))
   assert.equal(writes, 1)
   assert.equal(value(await getSessionStatus(sessions, "s"))?.unresolvedOperations, undefined)
+})
+
+test("verified retry survives denied and cancelled previews without creating a new user turn", async () => {
+  const sessions = new MemorySessions()
+  const smith = new Smith({ sessions, currentModel: () => binding(async () => success({ role: "assistant", content: "done" })) })
+  const call = { name: "append", id: "original", args: {} }
+  let writes = 0
+  let previewFails = false
+  value(smith.registry.registerGuarded("append", "Append", z.object({}), {
+    async prepare() { return previewFails ? failure("unavailable") : success({ preview: "append", preconditionToken: "v1" }) },
+    async executeApproved() { return success(++writes) }
+  }))
+  value(smith.registry.registerOutcomeCheck("append", async () => success({ status: "not_completed" })))
+  value(await sessions.save("retry", { prompt: "", active: false, history: [
+    { role: "user", content: "start" }, { role: "assistant", content: "", calls: [call] },
+    { role: "tool", callId: call.id, result: failure("unknown") }
+  ], expanded: [], pending: null, remaining: [], rounds: 1, pendingOperations: [{ operationId: "receipt", call, historyIndex: 2 }] }))
+  const open = () => smith.open({ sessionId: "retry", systemPrompt: "",
+    grants: new Map([["append", { visibility: "resident", permission: "ask" } as const]]) })
+  for (const decision of ["deny", "stop", "fail", "approve"]) {
+    previewFails = decision === "fail"
+    const outcome = value(await open().operations.retry("receipt", { requireNotCompleted: true }))
+    if (previewFails) assert.equal(outcome.status, "done")
+    else {
+      assert.ok(outcome.status === "waiting_approval")
+      if (decision === "stop") value(await open().stop())
+      else if (decision === "deny") value(await open().approvals.deny(outcome.pending.approvalId))
+      else value(await open().approvals.approve(outcome.pending.approvalId))
+    }
+    const saved = value(await sessions.load("retry"))!
+    assert.equal(countConversationProgress(saved.history).turns, 1)
+    assert.equal(saved.pendingOperations?.length, decision === "approve" ? 0 : 1)
+    assert.equal(writes, decision === "approve" ? 1 : 0)
+  }
 })

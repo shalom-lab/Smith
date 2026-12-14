@@ -1,5 +1,5 @@
 import { describe, failure, success } from "../core/result.js"
-import { modelMessage } from "./adapter.js"
+import { modelMessage, startsTurn } from "./adapter.js"
 import { forContinuationScope } from "./continuation.js"
 import { prepareSections } from "./context-sections.js"
 import { countRequest, outputReserve } from "./context-budget.js"
@@ -10,7 +10,6 @@ export type { Budget, ContextBuilder } from "../interfaces/model.js"
 function budgetOf(selection: ModelBinding): Budget {
   return selection.budget
 }
-const startsTurn = (message: Message) => message.role === "user" && !message.steer
 
 // Keep an assistant's tool calls together with all subsequent results in this turn.
 function exchanges(messages: readonly Message[]): Message[][] {

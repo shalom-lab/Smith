@@ -157,8 +157,8 @@ export interface PendingApproval {
   preconditionToken: string
 }
 
-/** 可保存、可恢复的会话快照。除了历史，还记录任务走到哪一步。待回答、待审批和已派发调用三个状态互斥。 */
-export type Session = SessionPending & {
+/** 跨任务保留的对话内容和最近一次模型用量。 */
+type ConversationState = {
   prompt: string
   history: Message[]
   /** 近期快照省略的早期消息条数。读取更早的历史时用它定位分页。 */
@@ -166,22 +166,33 @@ export type Session = SessionPending & {
   /** 与 history 按位置对应的消息 ID。旧快照可在需要时补齐。 */
   messageIds?: string[]
   updatedAt?: number
-  origin?: EventOrigin
   contextUsage?: ContextUsageSnapshot
-  expectedModel?: InputRoute
-  toolScope?: ToolScope
-  consumedInputIds?: string[]
+}
+
+/** 任务运行和恢复时使用的模型、授权范围及执行进度。 */
+type TaskState = {
   /** 标识本次任务。一次任务可以多次请求模型，也可能中途等待回答或审批。 */
   taskId?: string
-  operationId?: string
-  pendingOperations?: { operationId: string; call: ToolCall; historyIndex: number;
-    executionId?: string; toolScope?: ToolScope; retryCallId?: string; retryOperationId?: string }[]
+  origin?: EventOrigin
+  expectedModel?: InputRoute
+  toolScope?: ToolScope
   expanded: string[]
   remaining: ToolCall[]
   /** 当前任务已经计入的模型请求轮次，用于限制该任务的请求预算。会话界面的对话轮数另按历史统计。 */
   rounds: number
   active: boolean
 }
+
+/** 已领取的输入和需要核实结果的工具操作，可能跨任务保留。 */
+type RecoveryState = {
+  consumedInputIds?: string[]
+  operationId?: string
+  pendingOperations?: { operationId: string; call: ToolCall; historyIndex: number;
+    executionId?: string; toolScope?: ToolScope; retryCallId?: string; retryOperationId?: string; retryVerified?: boolean }[]
+}
+
+/** 仍以扁平快照保存，兼容原有会话记录。 */
+export type Session = ConversationState & TaskState & RecoveryState & SessionPending
 
 /** 会话挂起时允许保存的组合。类型约束可防止同一时刻既等待回答又等待工具审批。 */
 export type SessionPending = { denied?: string[] } & (

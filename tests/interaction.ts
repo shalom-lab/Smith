@@ -30,6 +30,7 @@ assert.deepEqual((await otherWindow.send("附加要求")).data, { status: "steer
 assert.ok((await otherWindow.inputQueue.add("另一件事")).ok)
 release.release()
 assert.deepEqual((await turn).data, { status: "done", text: "附加要求" })
+assert.ok((await host.inputQueue.drain()).ok)
 assert.deepEqual(requests, [["开始"], ["开始", "附加要求"], ["开始", "附加要求", "另一件事"]])
 assert.deepEqual((await smith.sessions.inputQueue!.read(options.sessionId)).data, [])
 
@@ -48,6 +49,7 @@ assert.equal((await restart().run("电价")).data?.status, "waiting_user_reply")
 assert.ok((await restart().inputQueue.add("查明天")).ok)
 assert.ok((await restart().send("用元显示")).ok)
 assert.equal((await restart().resume("city", [{ questionId: "q", text: "上海", optionIds: undefined }])).data?.status, "done")
+assert.ok((await restart().inputQueue.drain()).ok)
 assert.deepEqual(resumedInputs, [["电价", "用元显示"], ["电价", "用元显示", "查明天"]])
 
 // A worker was interrupted between the external commit and the tool result checkpoint.

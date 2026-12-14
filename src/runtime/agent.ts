@@ -7,7 +7,7 @@ import { sameInputRoute } from "../session/input-queue.js"
 import { listTools, previewContextUsage } from "./session-view.js"
 import { TaskExecution } from "./task-execution.js"
 import { reconcile } from "./operations.js"
-import { InputQueueRunner, drainQueuedInputs } from "./input-queue-runner.js"
+import { InputQueueRunner } from "./input-queue-runner.js"
 import { appendInput, createInputQueue } from "./input-queue.js"
 import { loadForUpdate, readRecent } from "./session-io.js"
 import {
@@ -15,7 +15,7 @@ import {
   persistInterruptionWithServices,
   type RuntimeServices
 } from "./services.js"
-import type { TurnAction } from "./types.js"
+import type { TaskAction } from "./types.js"
 import type { Result } from "../interfaces/result.js"
 import type { EventOrigin } from "../interfaces/events.js"
 import type { SessionStore, SessionOwnership } from "../interfaces/session.js"
@@ -28,23 +28,34 @@ const activeSessions = new WeakMap<SessionOwnership | SessionStore, Map<string, 
 
 export class AgentRuntime {
   private current?: AbortController
-  private readonly queueRunner = new InputQueueRunner()
-  private turnReleased?: Promise<void>
+  private readonly queueRunner: InputQueueRunner
+  private executionReleased?: Promise<void>
   private readonly hostServices: RuntimeServices
-  private turn?: TaskExecution
+  private execution?: TaskExecution
   private inputReady?: Promise<void>
   private markInputReady?: () => void
   readonly inputQueue: InputQueue
   constructor(private options: RuntimeOptions) {
     if (options.expectedModel) this.options = { ...options, expectedModel: { ...options.expectedModel } }
     const owner = () => activeSessions.get(options.sessions.ownership ?? options.sessions)?.get(this.sessionId)
+    this.queueRunner = new InputQueueRunner({
+      services: () => this.services(),
+      readRecent: () => this.readRecent(),
+      executeAction: (action, signal) => this.executeAction(action, signal),
+      withController: work => this.withQueueController(work),
+      released: () => this.executionReleased,
+      signal: options.abortSignal
+    })
     this.inputQueue = createInputQueue(this.options, {
-      add: text => this.queue(text),
-      drain: () => this.runQueued(),
-      interrupt: taskId => owner()?.turn?.interruptModel(taskId),
+      services: () => this.services(),
+      readRecent: () => this.readRecent(),
+      busy: () => Boolean(this.current || this.queueRunner.running),
+      wake: () => this.queueRunner.wake(),
+      drain: () => this.queueRunner.run(),
+      interrupt: taskId => owner()?.execution?.interruptModel(taskId),
       checkTarget: async (taskId, route, activeRoute) => {
         const active = owner()
-        if (!active?.current || active.current.signal.aborted || active.turn?.services.startedTask !== taskId)
+        if (!active?.current || active.current.signal.aborted || active.execution?.services.startedTask !== taskId)
           return failure("请在正在执行此任务的窗口立即发送", 409)
         if (!route) return success(undefined)
         const model = await selectModel(active.options, active.signalFor(active.current), activeRoute)
@@ -65,7 +76,7 @@ export class AgentRuntime {
     }
   }
 
-  private services(): RuntimeServices { return this.turn?.services ?? this.hostServices }
+  private services(): RuntimeServices { return this.execution?.services ?? this.hostServices }
 
   readonly context: AgentContext = {
     previewUsage: (draft = "", abort?: AbortSignal) => previewContextUsage(this.options, draft, abort),
@@ -103,68 +114,14 @@ export class AgentRuntime {
       })
   }
 
-  private async queue(text: string | readonly string[]): Promise<Result<void>> {
-    if (typeof text === "string") {
-      if (!text.trim()) return failure("排队输入需要非空文本")
-    } else {
-      if (!Array.isArray(text) || !text.length) return failure("排队输入需要非空文本")
-      // Snapshot before model selection or the input queue lock can yield to the host.
-      const batch = [...text]
-      if (batch.some(item => typeof item !== "string" || !item.trim())) return failure("排队输入需要非空文本")
-      text = batch.length === 1 ? batch[0] : batch
-    }
-    if (!this.options.sessions.inputQueue) return failure("会话仓库未配置输入队列")
-    const { abortSignal } = this.options
-    if (abortSignal?.aborted) return failure("执行已停止")
-    let waiting = false
-    const queued = await appendInput(this.services(), text, null, this.options.expectedModel, abortSignal,
-      (signal, stored) => selectModel(this.options, signal, stored),
-      async () => {
-        if (abortSignal?.aborted) return failure("执行已停止")
-        if (this.options.requireExisting || !(this.current || this.queueRunner.running)) {
-          const state = await this.readRecent()
-          if (!state.ok && this.options.requireExisting) return state
-          waiting = Boolean(state.data?.pending || state.data?.approval)
-        }
-        return success(undefined)
-      })
-    if (!queued.ok) return queued
-    if (this.current || this.queueRunner.running) this.queueRunner.wake()
-    else if (!waiting) void this.runQueued()
-    return queued
-  }
-
-  private runQueued(): Promise<Result<void>> {
-    if (!this.queueRunner.running && this.turnReleased) return this.turnReleased.then(() => this.runQueued())
-    if (!this.options.sessions.inputQueue) return Promise.resolve(failure("会话仓库未配置输入队列"))
-    return this.queueRunner.run(() => this.drainOnce(), this.options.abortSignal)
-  }
-
-  private async drainOnce(): Promise<Result<void>> {
+  private async withQueueController(work: (signal: AbortSignal) => Promise<Result<void>>) {
     const controller = new AbortController()
     this.current = controller
-    const signal = this.signalFor(controller)
-    let firstTaskFailure: Result<void> | undefined
     try {
-      const drained = await this.withController(async () => {
-        return drainQueuedInputs({
-          services: this.services(),
-          readRecent: () => this.readRecent(),
-          executeAction: (action, actionSignal) => this.executeAction(action, actionSignal),
-          onTaskFailure: result => {
-            firstTaskFailure ??= result
-            emitRuntime(this.services(), signal.aborted ? "stopped" : "error", result.msg)
-          }
-        }, signal)
-      })
-      if (!drained.ok) {
-        emitRuntime(this.services(), signal.aborted ? "stopped" : "error", drained.msg)
-        return drained
-      }
-      return firstTaskFailure ?? drained
+      return await this.withController(() => work(this.signalFor(controller)))
     } finally {
       this.current = undefined
-      this.turn = undefined
+      this.execution = undefined
       if (controller.signal.aborted) this.queueRunner.wake()
     }
   }
@@ -176,7 +133,7 @@ export class AgentRuntime {
   private wakeAfterOwner() {
     const { sessions, sessionId } = this.options
     if (!this.current && !activeSessions.get(sessions.ownership ?? sessions)?.has(sessionId)) {
-      void this.runQueued()
+      void this.queueRunner.run()
     }
   }
 
@@ -208,7 +165,9 @@ export class AgentRuntime {
       const result = owner?.tryRunExclusive
         ? await owner.tryRunExclusive(sessionId, stopCheckpoint) : await this.exclusive(stopCheckpoint)
       if (!result) return failure("另一宿主正在执行，请在执行宿主停止任务", 409)
-      if (result.ok && sessions.inputQueue && !this.options.abortSignal?.aborted) return this.runQueued()
+      if (result.ok && sessions.inputQueue && !this.options.abortSignal?.aborted) {
+        this.queueRunner.handoff(await this.queueRunner.hasPendingInput())
+      }
       return result
     } catch (error) { return failure(describe(error)) }
   }
@@ -296,16 +255,18 @@ export class AgentRuntime {
     })
   }
 
-  private async start(action: TurnAction): Promise<Result<Outcome>> {
+  private async start(action: TaskAction): Promise<Result<Outcome>> {
     if (this.current || this.queueRunner.running) return failure("当前会话正在运行")
     const controller = new AbortController()
     const signal = this.signalFor(controller)
     this.current = controller
     let release!: () => void
-    this.turnReleased = new Promise<void>(resolve => { release = resolve })
+    this.executionReleased = new Promise<void>(resolve => { release = resolve })
+    let waiting = false
     this.inputReady = new Promise<void>(resolve => { this.markInputReady = resolve })
     try {
       const result = await this.withController(() => this.executeAction(action, signal))
+      waiting = result.ok && "pending" in result.data
       if (!result.ok) emitRuntime(this.services(), signal.aborted ? "stopped" : "error", result.msg)
       return result
     } catch (error) {
@@ -314,20 +275,22 @@ export class AgentRuntime {
       return failure(message)
     } finally {
       // A rejected recovery must leave the checkpoint available for another attempt.
-      const drain = action.kind !== "resumeTask" || this.turn?.services.startedTask !== undefined
+      const drain = !waiting && !this.options.abortSignal?.aborted &&
+        (action.kind !== "resumeTask" || this.execution?.services.startedTask !== undefined)
+      const pending = drain && await this.queueRunner.hasPendingInput()
       this.markInputReady?.()
       this.inputReady = undefined
       this.markInputReady = undefined
       this.current = undefined
-      this.turn = undefined
-      this.turnReleased = undefined
+      this.execution = undefined
+      this.executionReleased = undefined
       release()
-      if (drain && !this.options.abortSignal?.aborted && this.options.sessions.inputQueue) await this.runQueued()
+      if (drain) this.queueRunner.handoff(pending)
     }
   }
 
-  private executeAction(action: TurnAction, signal: AbortSignal) {
-    this.turn = new TaskExecution(this.options, this.hostServices)
-    return this.turn.run(action, signal)
+  private executeAction(action: TaskAction, signal: AbortSignal) {
+    this.execution = new TaskExecution(this.options, this.hostServices)
+    return this.execution.run(action, signal)
   }
 }

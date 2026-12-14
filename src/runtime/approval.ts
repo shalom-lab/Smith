@@ -27,6 +27,11 @@ export function recordResult(
   call: ToolCall,
   result: Result<unknown>
 ): void {
+  // The original receipt stays available until the replacement actually took over.
+  if (state.pendingOperations?.length) {
+    state.pendingOperations = state.pendingOperations.filter(op =>
+      !(op.retryVerified && op.retryCallId === call.id && op.retryOperationId))
+  }
   const persisted = result.ok && result.data === undefined ? success(null) : result
   state.history.push({ role: "tool", callId: call.id, result: persisted })
   emitSafely(services.events, {
@@ -92,7 +97,7 @@ export async function decide(
         state.operationId,
         execution
       )
-      if (!result.ok && result.code === STALE_APPROVAL) {
+      if (!result.ok && result.code === STALE_APPROVAL && preview.data.kind !== "invocation") {
         const original = state.pendingOperations?.find(op => op.retryOperationId === state.operationId)
         if (original) delete original.retryOperationId
         const fresh = await tools.prepare(call.name, call.args, state.expanded, signal, undefined, execution)

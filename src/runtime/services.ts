@@ -33,7 +33,7 @@ export function persistInterruptionWithServices(services: RuntimeServices, state
   })
 }
 
-/** executionId is Session.taskId for the active turn (same value, tool-layer name). */
+/** executionId is Session.taskId for the active task (same value, tool-layer name). */
 export function executionScope(services: RuntimeServices, taskId: string, toolScope?: ToolScope): ExecutionScope {
   return { sessionId: services.sessionId, executionId: taskId, ...(toolScope && { toolScope }) }
 }

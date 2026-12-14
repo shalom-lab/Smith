@@ -15,9 +15,10 @@ export type Outcome =
   | { status: "waiting_user_reply"; pending: Pending }
   | { status: "waiting_approval"; pending: PendingApproval }
 
-/** 宿主操作当前会话的待处理输入，输入 ID 在编辑和立即发送时保持不变。 */
+/** 兼容旧版宿主的队列类型名。 */
 export type AgentInputQueue = InputQueue
 
+/** 宿主操作当前会话的待处理输入，输入 ID 在编辑和立即发送时保持不变。 */
 export interface InputQueue {
   /** 保存普通输入，由运行时依序领取。成功表示已经入队。 */
   add(text: string | readonly string[]): Promise<Result<void>>

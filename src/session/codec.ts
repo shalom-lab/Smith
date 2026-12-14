@@ -20,7 +20,7 @@ const toolResult = z.discriminatedUnion("ok", [
 ])
 export const storedMessageSchema = z.discriminatedUnion("role", [
   z.object({ role: z.literal("system"), content: z.string() }),
-  z.object({ role: z.literal("user"), content: z.string(), steer: z.literal(true).optional() }),
+  z.object({ role: z.literal("user"), content: z.string(), steer: z.literal(true).optional(), retry: z.literal(true).optional() }),
   assistantMessageSchema,
   z.object({ role: z.literal("tool"), callId: z.string(), result: toolResult })
 ])
@@ -36,7 +36,7 @@ const session = z.object({
   operationId: z.string().optional(),
   pendingOperations: z.array(z.object({ operationId: z.string(), call: toolCall, historyIndex: z.number().int().nonnegative(),
     executionId: z.string().optional(), toolScope: toolScopeSchema.optional(),
-    retryCallId: z.string().optional(), retryOperationId: z.string().optional() })).optional(),
+    retryCallId: z.string().optional(), retryOperationId: z.string().optional(), retryVerified: z.boolean().optional() })).optional(),
   origin: z.object({ agentId: z.string(), traceId: z.string(), subTraceId: z.string().optional() }).optional(),
   prompt: z.string(),
   history: z.array(storedMessageSchema),

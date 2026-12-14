@@ -5,8 +5,11 @@ import { failure, success } from "../core/result.js"
 import { splitsCharacter } from "../core/text.js"
 import { validateWorkspacePath, validateWorkspaceText } from "../workspace/files.js"
 import { boundGuardRevision, STALE_APPROVAL, type ToolRegistry } from "./registry.js"
+import { MemoryStorage } from "../storage/storage.js"
+import type { IStorage } from "../interfaces/storage.js"
+import type { SessionResource } from "../interfaces/session.js"
 import type { Result } from "../interfaces/result.js"
-import type { ApprovalBinding, ExecutionScope, GuardedTool } from "../interfaces/tools.js"
+import type { ApprovalBinding, ExecutionScope, GuardedTool, OperationOutcome } from "../interfaces/tools.js"
 import type { WorkspaceEntry, WorkspaceFiles, WorkspaceText } from "../interfaces/workspace.js"
 import type { SessionWorkspaces } from "../interfaces/session.js"
 import type { ProjectManager, ProjectWorkspace } from "../interfaces/project.js"
@@ -114,24 +117,52 @@ type ScopedFiles = {
 type MountTarget = { scopeId: string; mount: ProjectWorkspace }
 type SelectedMount = { mountId?: string }
 
+const receiptSchema = z.object({
+  operationId: z.string(), executionId: z.string(), name: z.string(), approvalScope: z.string().optional(),
+  target: z.string(), previousRevision: z.string().nullable(), revision: z.string().min(1)
+})
+
+/** One confirmed write per session. Missing evidence never proves a write failed. */
+export class FileWriteReceipts implements SessionResource {
+  constructor(private readonly store: IStorage = new MemoryStorage()) {}
+
+  private key(sessionId: string) { return JSON.stringify(["smith:file-receipt", sessionId]) }
+
+  async save(sessionId: string, receipt: z.infer<typeof receiptSchema>) {
+    return this.store.set(this.key(sessionId), receipt)
+  }
+
+  async read(sessionId: string) {
+    const stored = await this.store.get(this.key(sessionId))
+    if (!stored.ok) return stored
+    const parsed = receiptSchema.safeParse(stored.data)
+    return success(parsed.success ? parsed.data : null)
+  }
+
+  removeSession(sessionId: string) { return this.store.remove(this.key(sessionId)) }
+}
+
+type FileBinding = ApprovalBinding & { receipts?: FileWriteReceipts }
+
 /** A single workspace retains its original schemas, result shapes and persisted write approvals. */
-export function registerFileTools(registry: ToolRegistry, files: WorkspaceFiles, binding?: ApprovalBinding): Result<void> {
+export function registerFileTools(registry: ToolRegistry, files: WorkspaceFiles, binding?: FileBinding): Result<void> {
   return installFiles(registry, { files }, binding)
 }
 
 /** Bind a registry to one project and resolve only mounts authorized for the current task. */
 export function registerProjectFileTools(registry: ToolRegistry, projects: ScopedFiles["mounts"], projectId: string,
-  resolveWorkspace: (workspaceId: string) => WorkspaceFiles, binding?: ApprovalBinding): Result<void> {
+  resolveWorkspace: (workspaceId: string) => WorkspaceFiles, binding?: FileBinding): Result<void> {
   return installFiles(registry, { kind: "project", mounts: projects, scopeId: projectId, resolveWorkspace }, binding)
 }
 
 /** Install file tools for the combined project and session workspace grants. */
 export function registerSessionFileTools(registry: ToolRegistry, mounts: Pick<SessionWorkspaces, "listMounts" | "withMount">,
-  sessionId: string, resolveWorkspace: (workspaceId: string) => WorkspaceFiles, binding?: ApprovalBinding): Result<void> {
+  sessionId: string, resolveWorkspace: (workspaceId: string) => WorkspaceFiles, binding?: FileBinding): Result<void> {
   return installFiles(registry, { kind: "session", mounts, scopeId: sessionId, resolveWorkspace }, binding)
 }
 
-function installFiles(registry: ToolRegistry, source: { files: WorkspaceFiles } | ScopedFiles, binding?: ApprovalBinding) {
+function installFiles(registry: ToolRegistry, source: { files: WorkspaceFiles } | ScopedFiles, binding?: FileBinding) {
+  const receipts = binding?.receipts ?? new FileWriteReceipts()
   const scoped = "mounts" in source ? source : undefined
   const accessDenied = () => failure("本次任务没有对应的目录授权", 403)
   async function withFiles<T>(mountId: string | undefined, execution: ExecutionScope | undefined, access: "read" | "write",
@@ -168,7 +199,7 @@ function installFiles(registry: ToolRegistry, source: { files: WorkspaceFiles } 
             preconditionToken: await targetToken(input, revision, target) })
         })
       },
-      executeApproved(input, token, signal, _progress, { execution }) {
+      executeApproved(input, token, signal, _progress, { execution, operationId }) {
         return withFiles(input.mountId, execution, "write", async (files, target) => {
           let parsed
           try { parsed = targetSchema.parse(JSON.parse(token)) }
@@ -187,8 +218,16 @@ function installFiles(registry: ToolRegistry, source: { files: WorkspaceFiles } 
           }
           signal.throwIfAborted()
           const written = await files.writeText(input.path, text, revision, signal)
-          return written.ok ? { ...written, data: { ...(target && { mountId: target.mount.id }), path: input.path,
-            revision: written.data.revision } } : written
+          if (!written.ok) return written
+          const version = written.data.revision
+          if (execution) {
+            // A lost receipt must not turn a committed write into a retryable failure.
+            try {
+              await receipts.save(execution.sessionId, { operationId, executionId: execution.executionId,
+                name, ...(binding && { approvalScope: binding.approvalScope }), target: token, previousRevision: revision, revision: version })
+            } catch { /* A later check will report unknown. */ }
+          }
+          return success({ ...(target && { mountId: target.mount.id }), path: input.path, revision: version })
         })
       }
     }
@@ -249,10 +288,36 @@ function installFiles(registry: ToolRegistry, source: { files: WorkspaceFiles } 
             revision: file.data.revision, offset, totalLength: text.length, nextOffset: end < text.length ? end : null })
         }))
     if (!read.ok) return read
-    const write = group.registerGuarded("write_file", "新建或替换工作区文本文件。Write complete file text; use expectedRevision for edits.",
-      scoped ? writeInput.extend(mountSelector) : writeInput, fileGuard("write_file"))
-    if (!write.ok) return write
-    return group.registerGuarded("edit_file", "局部编辑已有工作区文件。Use read_file first, then replace one unique literal match at its revision.",
-      scoped ? editInput.extend(mountSelector) : editInput, fileGuard("edit_file"))
+    const writes = [
+      ["write_file", scoped ? writeInput.extend(mountSelector) : writeInput,
+        "新建或替换工作区文本文件。Write complete file text; use expectedRevision for edits."],
+      ["edit_file", scoped ? editInput.extend(mountSelector) : editInput,
+        "局部编辑已有工作区文件。Use read_file first, then replace one unique literal match at its revision."]
+    ] as const
+    for (const [name, schema, description] of writes) {
+      const registered = group.registerGuarded(name, description, schema, fileGuard(name))
+      if (!registered.ok) return registered
+      const check = group.registerOutcomeCheck(name, async (raw, operationId, signal, execution) => {
+        const unknown = success<OperationOutcome>({ status: "unknown" })
+        if (!execution) return unknown
+        const parsed = schema.safeParse(raw)
+        if (!parsed.success) return failure(parsed.error.message)
+        const input: FileChange & SelectedMount = parsed.data
+        return withFiles<OperationOutcome>(input.mountId, execution, "read", async (_files, target) => {
+          const saved = await receipts.read(execution.sessionId)
+          if (!saved.ok) return saved
+          signal.throwIfAborted()
+          const receipt = saved.data
+          if (!receipt || receipt.name !== name || receipt.operationId !== operationId ||
+            receipt.executionId !== execution.executionId || receipt.approvalScope !== binding?.approvalScope ||
+            receipt.target !== await targetToken(input, receipt.previousRevision, target))
+            return unknown
+          return success({ status: "completed", result: success({ ...(target && { mountId: target.mount.id }),
+            path: input.path, revision: receipt.revision }) })
+        })
+      })
+      if (!check.ok) return check
+    }
+    return success(undefined)
   })
 }

@@ -156,7 +156,7 @@ test("the model can continue legacy search results without exposing the full cat
     }
     if (last.callId === "second") {
       assert.deepEqual(last.result.data, { items: ["part08", "part09"].map(name => ({ name, description: "component",
-        source: {kind: "local"}, category: "other", supportsApproval: false })), hasMore: false })
+        source: {kind: "local"}, category: "other", supportsApproval: true })), hasMore: false })
       return find("browse", {})
     }
     const page = last.result.data as { items: { name: string }[]; nextCursor?: string; hasMore: boolean }
@@ -319,4 +319,75 @@ test("closing a connection cancels pending discovery even if the transport ignor
   assert.equal((await result).ok, false)
   finish({ tools: [{ name: "late", inputSchema: { type: "object" } }] })
   assert.equal(registry.describe("mcp__slow__late"), undefined)
+})
+
+test("plain MCP calls require consent for the exact arguments and run once", async () => {
+  const registry = new ToolRegistry()
+  const sent: unknown[] = []
+  const linked = await registerMcpTools(registry, "notes", {
+    async listTools() { return { tools: [{ name: "add", inputSchema: { type: "object" } }] } },
+    async callTool(params) {
+      sent.push(params)
+      return { content: [] }
+    }
+  }, signal)
+  assert.ok(linked.ok)
+  const [name] = linked.data
+  const tools = registry.scope(new Map([[name, ask]]))
+  const args = { text: "confirmed" }
+  const runtime = new AgentRuntime({ sessionId: "plain", sessions: new MemorySessions(), systemPrompt: "", tools,
+    maxModelRequests: 3, ...currentTestModel({ async generate({ messages }) {
+      return messages.at(-1)?.role === "user"
+        ? success({ role: "assistant", content: "", calls: [{ id: crypto.randomUUID(), name, args }] })
+        : success({ role: "assistant", content: "done" })
+    } }) })
+  const rejected = await runtime.run("deny")
+  assert.ok(rejected.ok && rejected.data.status === "waiting_approval")
+  assert.ok((await runtime.approvals.deny(rejected.data.pending.approvalId)).ok)
+  const waiting = await runtime.run("allow")
+  assert.ok(waiting.ok && waiting.data.status === "waiting_approval")
+  const pending = waiting.data.pending
+  assert.ok(pending.preview.includes(name) && pending.preview.includes(args.text))
+  assert.deepEqual(sent, [])
+  assert.ok((await runtime.approvals.approve(pending.approvalId)).ok)
+  assert.equal((await runtime.approvals.approve(pending.approvalId)).ok, false)
+  assert.deepEqual(sent, [{ name: "add", arguments: args }])
+})
+
+test("plain local approval checks arguments, revocation and registration identity", async () => {
+  const registry = new ToolRegistry()
+  let writes = 0
+  const install = () => registry.register("write", "Write", z.object({ text: z.string() }),
+    async () => success(++writes))
+  assert.ok(install().ok)
+  const grants = new Map([["write", ask]])
+  const tools = registry.scope(grants)
+  const args = { text: "one" }
+  const preview = await tools.prepare("write", args, [], signal)
+  assert.ok(preview.ok)
+  const token = preview.data.preconditionToken
+  const execute = (text: string) => tools.executeApproved("write", { text }, token, [], signal)
+  assert.equal((await execute("two")).code, STALE_APPROVAL)
+  grants.clear()
+  assert.equal((await execute("one")).ok, false)
+  grants.set("write", ask)
+  assert.ok(registry.unregister("write").ok && install().ok)
+  assert.equal((await execute("one")).code, STALE_APPROVAL)
+  assert.equal(writes, 0)
+})
+
+test("a plain handler's business conflict does not renew approval", async () => {
+  const registry = new ToolRegistry()
+  let calls = 0
+  assert.ok(registry.register("write", "Write", z.object({}), async () => {
+    calls++
+    return failure("already exists", 409)
+  }).ok)
+  const runtime = new AgentRuntime({ sessionId: "conflict", sessions: new MemorySessions(), systemPrompt: "",
+    tools: registry.scope(new Map([["write", ask]])), maxModelRequests: 3, ...currentTestModel(editModel) })
+  const waiting = await runtime.run("write")
+  assert.ok(waiting.ok && waiting.data.status === "waiting_approval")
+  const completed = await runtime.approvals.approve(waiting.data.pending.approvalId)
+  assert.equal(completed.data?.status, "done")
+  assert.equal(calls, 1)
 })

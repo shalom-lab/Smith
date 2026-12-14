@@ -71,7 +71,7 @@ export interface ToolSpec { name: string; description: string; inputSchema: obje
 export interface ToolCall { id: string; name: string; args: unknown }
 /** 对话历史中的一条消息。role 决定它携带用户文字、系统指令、模型回复还是工具结果。 */
 export type Message =
-  | { role: "user"; content: string; steer?: true }
+  | { role: "user"; content: string; steer?: true; retry?: true }
   | { role: "system"; content: string }
   | { role: "assistant"; content: string; stopReason?: "complete" | "length"; calls?: ToolCall[]; continuation?: { scope: string; data: JsonValue } }
   | { role: "tool"; callId: string; result: Result<unknown> }

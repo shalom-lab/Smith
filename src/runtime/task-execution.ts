@@ -12,14 +12,14 @@ import { loadForUpdate, readRecent, saveSession } from "./session-io.js"
 import { emitRuntime, emitRuntimeEvent, executionScope, persistInterruptionWithServices, type RuntimeServices } from "./services.js"
 import { runToolBatch } from "./tool-batch.js"
 import { listBuiltinSpecs } from "./tool-builtins.js"
-import type { TurnAction } from "./types.js"
+import type { TaskAction } from "./types.js"
 import type { Result } from "../interfaces/result.js"
 import type { ModelBinding } from "../interfaces/model.js"
 import type { Session } from "../interfaces/session.js"
 import type { Outcome, RuntimeOptions } from "../interfaces/runtime.js"
 import { toolScopeSchema } from "../interfaces/tools.js"
 
-/** Executes one admitted action under the caller's session lease. Foreground and queued turns use the same engine. */
+/** Executes one admitted action under the caller's session lease. Direct and queued tasks use the same engine. */
 export class TaskExecution {
   readonly services: RuntimeServices
   private modelWait?: AbortController
@@ -43,7 +43,7 @@ export class TaskExecution {
     return success(undefined)
   }
 
-  async run(action: TurnAction, signal: AbortSignal): Promise<Result<Outcome>> {
+  async run(action: TaskAction, signal: AbortSignal): Promise<Result<Outcome>> {
     let result: Result<Outcome>
     try { result = await this.advance(action, signal) }
     catch (error) { result = failure(signal.aborted ? "执行已停止" : describe(error)) }
@@ -58,7 +58,7 @@ export class TaskExecution {
     return result
   }
 
-  private async advance(action: TurnAction, signal: AbortSignal): Promise<Result<Outcome>> {
+  private async advance(action: TaskAction, signal: AbortSignal): Promise<Result<Outcome>> {
     const { sessions, sessionId, systemPrompt, maxModelRequests } = this.options
     signal.throwIfAborted()
     if (!Number.isSafeInteger(maxModelRequests) || maxModelRequests < 1) return failure("模型请求预算无效")

@@ -70,6 +70,7 @@ test("update, delete and steer act on existing receipts while generation is bloc
     const results = await Promise.all([queue.steer(change.id, taskId), queue.steer(change.id, taskId)])
     assert.equal(results.filter(r => r.ok).length, 1)
     good(await first)
+    good(await queue.drain())
     assert.deepEqual(calls.map(c => c.text), [["first"], ["first", "shorter"], ["first", "shorter", "next"]])
     const state = good(await store().load("shared"))!
     assert.notEqual(state.taskId, taskId)

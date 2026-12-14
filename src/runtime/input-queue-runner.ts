@@ -1,11 +1,11 @@
-import { failure, success } from "../core/result.js"
+import { describe, failure, success } from "../core/result.js"
 import { emitSafely } from "../core/events.js"
 import type { Result } from "../interfaces/result.js"
 import type { Outcome } from "../interfaces/runtime.js"
 import type { Session } from "../interfaces/session.js"
 import { inputWithdrawn } from "./input-queue.js"
-import { persistInterruptionWithServices, type RuntimeServices } from "./services.js"
-import type { TurnAction } from "./types.js"
+import { emitRuntime, persistInterruptionWithServices, type RuntimeServices } from "./services.js"
+import type { TaskAction } from "./types.js"
 
 export class InputQueueRunner {
   private active?: Promise<Result<void>>
@@ -15,32 +15,83 @@ export class InputQueueRunner {
 
   wake() { this.wakeRequested = true }
 
-  run(consume: () => Promise<Result<void>>, signal?: AbortSignal) {
-    return this.active ??= this.consumeUntilIdle(consume, signal)
+  constructor(private readonly host: QueueHost) {}
+
+  run(): Promise<Result<void>> {
+    if (this.active) return this.active
+    const released = this.host.released()
+    if (released) return released.then(() => this.run())
+    if (!this.host.services().sessions.inputQueue) return Promise.resolve(failure("会话仓库未配置输入队列"))
+    this.active = this.consumeUntilIdle()
+    return this.active
   }
 
-  private async consumeUntilIdle(consume: () => Promise<Result<void>>, signal?: AbortSignal) {
+  // Inspect receipts without reacquiring the session lock behind another controller.
+  async hasPendingInput() {
+    if (this.wakeRequested) return true
+    const services = this.host.services()
+    const queue = services.sessions.inputQueue
+    if (!queue) return false
+    try {
+      const items = await queue.read(services.sessionId)
+      if (items.ok) return items.data.length > 0
+      emitRuntime(services, "error", items.msg)
+    } catch (error) { emitRuntime(services, "error", describe(error)) }
+    return false
+  }
+
+  handoff(pending: boolean) {
+    if (pending || this.wakeRequested) void this.run()
+  }
+
+  private async consumeOnce() {
+    const host = this.host
+    let firstFailure: Result<void> | undefined
+    const result = await host.withController(signal => drainQueuedInputs({
+      services: host.services(),
+      readRecent: host.readRecent,
+      executeAction: host.executeAction,
+      onTaskFailure: failure => {
+        firstFailure ??= failure
+        emitRuntime(host.services(), signal.aborted ? "stopped" : "error", failure.msg)
+      }
+    }, signal))
+    if (!result.ok) {
+      emitRuntime(host.services(), host.signal?.aborted ? "stopped" : "error", result.msg)
+      return result
+    }
+    return firstFailure ?? result
+  }
+
+  private async consumeUntilIdle() {
     let firstFailure: Result<void> | undefined
     try {
       do {
         this.wakeRequested = false
-        const result = await consume()
+        const result = await this.consumeOnce()
         if (!result.ok) firstFailure ??= result
-      } while (this.wakeRequested && !signal?.aborted)
+      } while (this.wakeRequested && !this.host.signal?.aborted)
       return firstFailure ?? success(undefined)
     } finally { this.active = undefined }
   }
 }
 
-export type DrainQueueHost = {
+type QueueHost = Pick<DrainQueueHost, "readRecent" | "executeAction"> & {
+  services(): RuntimeServices
+  released(): Promise<void> | undefined
+  withController(work: (signal: AbortSignal) => Promise<Result<void>>): Promise<Result<void>>
+  signal?: AbortSignal
+}
+
+type DrainQueueHost = {
   services: RuntimeServices
   readRecent: () => Promise<Result<Session | null>>
-  executeAction: (action: Extract<TurnAction, { kind: "input" | "recoverSteering" }>, signal: AbortSignal) => Promise<Result<Outcome>>
+  executeAction: (action: Extract<TaskAction, { kind: "input" | "recoverSteering" }>, signal: AbortSignal) => Promise<Result<Outcome>>
   onTaskFailure: (result: Extract<Result<never>, { ok: false }>) => void
 }
 
 /** Drain durable input queue items while holding the session controller. */
-export async function drainQueuedInputs(host: DrainQueueHost, signal: AbortSignal): Promise<Result<void>> {
+async function drainQueuedInputs(host: DrainQueueHost, signal: AbortSignal): Promise<Result<void>> {
   const { services } = host
   const { sessions, sessionId } = services
   if (!sessions.inputQueue) return failure("会话仓库未配置输入队列")

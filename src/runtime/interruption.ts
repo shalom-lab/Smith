@@ -8,7 +8,9 @@ export function closeInterrupted(state: Session): void {
   if (state.pending) state.history.push({ role: "tool", callId: state.pending.callId, result: skipped })
   if (state.approval) state.history.push({ role: "tool", callId: state.approval.call.id, result: skipped })
   if (state.inFlight) {
-    state.pendingOperations ??= []
+    // An interrupted replacement has its own operation ID to reconcile.
+    state.pendingOperations = (state.pendingOperations ?? []).filter(op =>
+      !(op.retryVerified && op.retryOperationId && op.retryOperationId === state.operationId))
     state.pendingOperations.push({
       operationId: state.operationId ?? crypto.randomUUID(),
       ...(state.taskId && { executionId: state.taskId }),

@@ -21,7 +21,7 @@ export interface McpCatalogOptions {
   categoryFor?: (remoteName: string) => ToolCategory | undefined
   /** 每条连接使用独立信号。连接结束时，撤下仍属于该连接的工具。 */
   connectionSignal?: AbortSignal
-  /** 需要审批的远端工具，由宿主提供只读预览，并在目标端把条件检查和提交作为一个原子操作。 */
+  /** 普通工具可直接确认调用参数。需要核对资源版本时，由宿主提供只读预览，并在目标端把条件检查和提交作为一个原子操作。 */
   guardFor?: (remoteName: string) => GuardedTool<Record<string, unknown>, unknown> | undefined
   maxPages?: number
   maxTools?: number
