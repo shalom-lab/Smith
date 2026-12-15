@@ -17,6 +17,7 @@ export const sessionMetaSchema = z.object({
   /** 删除已开始。失败后保留记录，供重试和清理关联。 */
   deleting: z.literal(true).optional(),
   archived: z.boolean().optional(),
+  pinned: z.boolean().optional(),
   defaultMountId: z.string().min(1).optional(),
   membershipVersion: toolScopeSchema.shape.membershipVersion,
   /** 只保存会话直接关联的目录。项目目录按 projectId 读取。 */
@@ -71,6 +72,7 @@ export interface SessionManager {
   archive(id: string): Promise<Result<void>>
   restore(id: string): Promise<Result<void>>
   rename(id: string, title: string): Promise<Result<void>>
+  setPinned(id: string, pinned: boolean): Promise<Result<void>>
   /** 传目标项目 ID 可加入或切换项目，传 null 可移出。保留历史和会话直接关联的工作区。 */
   setProject(id: string, projectId: string | null): Promise<Result<void>>
   delete(id: string): Promise<Result<void>>

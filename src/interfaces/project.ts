@@ -11,7 +11,7 @@ const version = z.number().int().positive()
 export const primaryWorkspaceInputSchema = workspaceMountInputSchema.extend({ mode: workspaceMountInputSchema.shape.mode.default("read-write") })
 
 export const projectSchema = z.object({
-  id: identity, name: projectNameSchema, version, archived: z.boolean(),
+  id: identity, name: projectNameSchema, version, archived: z.boolean(), pinned: z.boolean().optional(),
   /** 旧记录未指定时沿用原首项。未指定可用目录时回退到已启用的自带目录，否则返回 null。 */
   defaultMountId: identity.nullable().optional(),
   workspaces: z.array(workspaceMountSchema)
@@ -53,6 +53,7 @@ export interface ProjectManager {
   get(id: string): Promise<Result<Project>>
   list(includeArchived?: boolean): Promise<Result<Project[]>>
   rename(id: string, name: string): Promise<Result<Project>>
+  setPinned(id: string, pinned: boolean): Promise<Result<Project>>
   attach(id: string, mount: z.input<typeof workspaceMountInputSchema>): Promise<Result<Project>>
   updateMount(id: string, mountId: string, patch: z.input<typeof mountPatchSchema>): Promise<Result<Project>>
   detach(id: string, mountId: string): Promise<Result<Project>>

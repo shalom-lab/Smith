@@ -295,6 +295,19 @@ export class SessionManager implements Manager {
     })
   }
 
+  async setPinned(id: string, pinned: boolean): Promise<Result<void>> {
+    if (typeof pinned !== "boolean") return failure("置顶状态无效", 400)
+    return this.directory.edit(items => {
+      const item = items.find(entry => entry.id === id)
+      if (!item || item.deleting) return failure("会话不存在或正在删除", 404)
+      if (item.archived) return failure("对话已归档，请先恢复", 403)
+      if (pinned) item.pinned = true
+      else delete item.pinned
+      return success(undefined)
+    }, () => emitSafely(this.events, { type: "session_pin_changed", sessionId: id,
+      detail: pinned ? "对话已置顶" : "已取消置顶" }))
+  }
+
   async rename(id: string, title: string): Promise<Result<void>> {
     if (typeof title !== "string" || !title.trim()) return failure("会话标题不能为空")
     return this.directory.edit(items => {

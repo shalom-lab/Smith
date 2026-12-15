@@ -114,6 +114,15 @@ export class ProjectManager implements Manager {
     }))
   }
 
+  setPinned(id: string, pinned: boolean) {
+    return this.change(id, project => {
+      if (typeof pinned !== "boolean") return failure("置顶状态无效", 400)
+      if (pinned) project.pinned = true
+      else delete project.pinned
+      return success(undefined)
+    })
+  }
+
   rename(id: string, title: string) {
     return this.change(id, project => {
       const parsed = projectNameSchema.safeParse(title)
