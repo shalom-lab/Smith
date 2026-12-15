@@ -1,3 +1,4 @@
+import { StoredSessionDirectory } from "../session/store.js"
 import { withWorkspaceLinks } from "./ownership.js"
 import { z } from "zod"
 import { workspaceMountInputSchema } from "../interfaces/workspace.js"
@@ -49,6 +50,7 @@ export class ProjectManager implements Manager {
   private readonly store: ProjectStore
   private readonly events?: EventSink
   private readonly sessions?: Pick<SessionDirectoryStore, "read">
+  private readonly sessionLinks?: Pick<SessionDirectoryStore, "read">
 
   constructor(store: ProjectStore, events?: EventSink, sessions?: Pick<SessionDirectoryStore, "read">)
   constructor(storage: IStorage, owner?: SessionOwnership, events?: EventSink, sessions?: Pick<SessionDirectoryStore, "read">)
@@ -57,6 +59,8 @@ export class ProjectManager implements Manager {
       ownerOrEvents && "runExclusive" in ownerOrEvents ? ownerOrEvents : undefined)
     this.events = ownerOrEvents && "emit" in ownerOrEvents ? ownerOrEvents : eventsOrSessions && "emit" in eventsOrSessions ? eventsOrSessions : undefined
     this.sessions = eventsOrSessions && "read" in eventsOrSessions ? eventsOrSessions : sessions
+    // Fall back to the colocated index for link checks only. Deletion requires an explicit member directory.
+    this.sessionLinks = this.sessions ?? ("edit" in storage ? undefined : new StoredSessionDirectory(storage, this.store.ownership))
   }
 
   private async edit<T>(change: (projects: StoredProject[]) => Result<T>) {
@@ -92,7 +96,7 @@ export class ProjectManager implements Manager {
       workspaces.push({ ...input.data, id: crypto.randomUUID(), attachedAt: 1,
         writeGrantedAt: input.data.mode === "read-write" ? 1 : null })
     }
-    return withWorkspaceLinks(this.store.ownership, this.sessions, this, workspaces, () => this.edit(items => {
+    return withWorkspaceLinks(this.store.ownership, this.sessionLinks, this, workspaces, () => this.edit(items => {
       const project: StoredProject = { id: crypto.randomUUID(), name: name.data,
         workspaces, defaultMountId: workspaces[0]?.id ?? null, version: 1, archived: false }
       items.push(project)
@@ -122,7 +126,7 @@ export class ProjectManager implements Manager {
   attach(id: string, mount: z.input<typeof workspaceMountInputSchema>) {
     const input = workspaceMountInputSchema.safeParse(mount)
     if (!input.success) return Promise.resolve(failure("附加目录配置无效", 400))
-    return withWorkspaceLinks(this.store.ownership, this.sessions, this, [input.data], () => this.change(id, project => {
+    return withWorkspaceLinks(this.store.ownership, this.sessionLinks, this, [input.data], () => this.change(id, project => {
       if (input.data.builtIn && project.workspaces.some(m => m.builtIn)) return failure("项目已有自带工作区", 409)
       if (project.workspaces.some(r => r.workspaceId === input.data.workspaceId)) return failure("目录已加入这个项目", 409)
       project.version++
@@ -207,21 +211,17 @@ export class ProjectManager implements Manager {
     if (!project) return missing()
     const entries = await this.sessions.read()
     if (!entries.ok) return entries
-    const shared = new Set<string>()
-    const members = new Map<string, string | null>()
-    for (const row of entries.data) {
-      if (row.projectId === id) members.set(row.id, row.workspaces.find(m => m.builtIn)?.workspaceId ?? null)
-      else for (const mount of row.workspaces) shared.add(mount.workspaceId)
-    }
-    for (const other of projects.data) if (other.id !== id)
-      for (const mount of other.workspaces) shared.add(mount.workspaceId)
-    const sessionIds = [...members.keys()].sort()
-    const sessionRoots = Object.fromEntries(sessionIds.map(key => [key, members.get(key)!]))
-    const owned = new Set(project.workspaces.filter(m => m.builtIn).map(m => m.workspaceId))
-    for (const root of members.values()) if (root) owned.add(root)
-    const workspaceIds = [...owned].filter(root => !shared.has(root)).sort()
+    // Count direct links, including old links within this project. Inheritance adds no link.
+    const references = new Map<string, number>()
+    for (const row of [...projects.data, ...entries.data]) for (const { workspaceId } of row.workspaces)
+      references.set(workspaceId, (references.get(workspaceId) ?? 0) + 1)
+    const members = entries.data.filter(row => row.projectId === id)
+    const sessionIds = members.map(row => row.id).sort()
+    const sessionRoots = Object.fromEntries(members.map(row => [row.id, row.workspaces.find(m => m.builtIn)?.workspaceId ?? null]))
+    const exclusive = (mount: ProjectWorkspace) => !!mount.builtIn && references.get(mount.workspaceId) === 1
+    const workspaceIds = [project, ...members].flatMap(row => row.workspaces.filter(exclusive).map(m => m.workspaceId)).sort()
     return success({ id, name: project.name, version: project.version, sessionIds, sessionRoots,
-      workspaceIds, retained: project.workspaces.filter(m => !owned.has(m.workspaceId) || shared.has(m.workspaceId)).length })
+      workspaceIds, retained: project.workspaces.filter(m => !exclusive(m)).length })
   }
 
   /** Accept only the confirmed set. Never hold a project lock while acquiring member or file locks. */

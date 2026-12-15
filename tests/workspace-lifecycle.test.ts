@@ -277,3 +277,49 @@ test("competing project and session claims cannot make a private directory share
   assert.equal(results.filter(result => result.ok).length, 1)
   assert.equal(results.find(result => !result.ok)?.code, 409)
 })
+
+test("raw storage assembly checks the same private links as explicit store assembly", async () => {
+  const storage = new MemoryStorage(), sessions = new MemorySessions()
+  const projects = new ProjectManager(storage, sessions.ownership)
+  const chats = new SessionManager(storage, sessions)
+  const link = { workspaceId: "private", label: "Notes", mode: "read-only" as const }
+  value(await chats.create({ workspaces: [{ ...link, builtIn: "disabled" }] }))
+  assert.equal((await projects.create("Team", link)).code, 409)
+  value(await projects.create("Team", { ...link, workspaceId: "team", builtIn: "enabled" }))
+  const member = value(await chats.create())
+  assert.equal((await chats.workspaces.attach(member.id, { ...link, workspaceId: "team" })).code, 409)
+  assert.equal((await chats.create({ workspaces: [{ ...link, workspaceId: "team" }] })).code, 409)
+})
+
+test("deleting a project preserves legacy shared files even when all direct links are inside it", async () => {
+  const storage = new MemoryStorage(), sessions = new MemorySessions()
+  const directory = new StoredSessionDirectory(storage, sessions.ownership)
+  const projects = new ProjectManager(storage, sessions.ownership, undefined, directory)
+  const chats = new SessionManager(directory, sessions, undefined, [], undefined, projects)
+  const project = value(await projects.create("Book", { workspaceId: "shared", label: "Old", builtIn: "enabled" }))
+  value(await chats.create({ projectId: project.id }))
+  value(await directory.edit(rows => {
+    rows[0].workspaces.push({ id: "direct", workspaceId: "shared", label: "Legacy", mode: "read-only" })
+    return success(undefined)
+  }))
+  const scope = value(await projects.previewDeletion(project.id))
+  assert.deepEqual(scope.workspaceIds, [])
+  value(await projects.deleteWithContents(scope, chats, async () => assert.fail("shared data must stay")))
+})
+
+test("conversion keeps an effective default after the previously selected inherited mount disappears", async () => {
+  const storage = new MemoryStorage(), sessions = new MemorySessions()
+  const projects = new ProjectManager(storage, sessions.ownership)
+  const chats = new SessionManager(storage, sessions, undefined, [], undefined, projects)
+  const team = value(await projects.create("Team", { workspaceId: "other", label: "Old" }))
+  const chat = value(await chats.create({ projectId: team.id, workspaces: [
+    { workspaceId: "private", label: "Own", mode: "read-write", builtIn: "enabled" }
+  ] }))
+  const ws = chats.workspaces
+  value(await ws.setDefaultMount(chat.id, team.workspaces[0].id))
+  value(await projects.detach(team.id, team.workspaces[0].id))
+  const id = chat.workspaces[0].id
+  assert.equal(value(await ws.snapshot(chat.id)).defaultMountId, id)
+  value(await ws.update(chat.id, id, { makeIndependent: true }))
+  assert.equal(value(await ws.snapshot(chat.id)).defaultMountId, id)
+})

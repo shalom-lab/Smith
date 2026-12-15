@@ -21,9 +21,16 @@ function directMounts(session: SessionMeta, project?: Project) {
   return enabled.filter(mount => !inherited.has(mount.workspaceId))
 }
 
+function defaultMount(session: SessionMeta, project: Project | undefined, direct = directMounts(session, project)) {
+  const id = session.defaultMountId
+  if (id && (direct.some(m => m.id === id) || project?.workspaces.some(m => m.id === id && m.builtIn !== "disabled"))) return id
+  return project?.defaultMountId ?? direct.find(m => m.builtIn === "enabled")?.id ?? null
+}
+
 export class ManagedSessionWorkspaces implements SessionWorkspaces {
   constructor(private readonly directory: SessionDirectoryStore, private readonly owner?: SessionOwnership,
-    private readonly projects?: Pick<ProjectManager, "withActive" | "withProject" | "listMounts" | "list">, private readonly events?: EventSink) {}
+    private readonly projects?: Pick<ProjectManager, "withActive" | "withProject" | "listMounts" | "list">, private readonly events?: EventSink,
+    private readonly projectLinks: Pick<ProjectManager, "list"> | undefined = projects) {}
 
   private async access<T>(id: string, work: (session: SessionMeta, project?: Project) => Promise<Result<T>>, active = true): Promise<Result<T>> {
     if (!this.owner) return failure("会话工作区需要共享会话锁")
@@ -49,7 +56,7 @@ export class ManagedSessionWorkspaces implements SessionWorkspaces {
   async attach(id: string, input: z.input<typeof workspaceMountInputSchema>) {
     const parsed = workspaceMountInputSchema.safeParse(input)
     if (!parsed.success) return failure("会话工作区配置无效", 400)
-    return withWorkspaceLinks(this.owner, this.directory, this.projects, [parsed.data], () =>
+    return withWorkspaceLinks(this.owner, this.directory, this.projectLinks, [parsed.data], () =>
       this.access(id, async (session, project) => {
         if (parsed.data.builtIn && session.workspaces.some(m => m.builtIn)) return failure("会话已有自带工作区", 409)
         const matches = (mount: { workspaceId: string }) => mount.workspaceId === parsed.data.workspaceId
@@ -95,7 +102,7 @@ export class ManagedSessionWorkspaces implements SessionWorkspaces {
       if (parsed.data.makeIndependent) {
         if (mount.builtIn !== "enabled" || session.archived || project?.archived || parsed.data.enabled !== undefined)
           return failure("请先启用自带工作区", 409)
-        if (!entry.defaultMountId && !project?.defaultMountId) entry.defaultMountId = mount.id
+        if (defaultMount(entry, project) === mountId) entry.defaultMountId = mountId
         delete mount.builtIn
       }
       if (parsed.data.label !== undefined) mount.label = parsed.data.label
@@ -114,9 +121,7 @@ export class ManagedSessionWorkspaces implements SessionWorkspaces {
   snapshot(id: string) {
     return this.access(id, async (session, project) => {
       const direct = directMounts(session, project)
-      const available = [...(project?.workspaces ?? []).filter(m => m.builtIn !== "disabled"), ...direct]
-      const defaultMountId = available.find(m => m.id === session.defaultMountId)?.id
-        ?? project?.defaultMountId ?? direct.find(m => m.builtIn === "enabled")?.id ?? null
+      const defaultMountId = defaultMount(session, project, direct)
       return success({ id, version: project?.version ?? 0,
         ...(session.membershipVersion && { membershipVersion: session.membershipVersion }),
         sessionMounts: direct.map(mount => mount.id), defaultMountId })

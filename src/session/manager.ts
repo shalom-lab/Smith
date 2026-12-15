@@ -1,3 +1,4 @@
+import { StoredProjects } from "../workspace/project-store.js"
 import { withWorkspaceLinks } from "../workspace/ownership.js"
 import { z } from "zod"
 import { StoredSessionDirectory } from "./store.js"
@@ -49,13 +50,20 @@ export class SessionManager implements Manager {
   readonly requireExisting = true
   readonly workspaces: Manager["workspaces"]
   private readonly directory: SessionDirectoryStore
+  private readonly projectLinks?: Pick<ProjectManager, "list">
   private readonly unreadable = new Set<string>()
   constructor(metadata: SessionDirectoryStore | IStorage, private readonly sessions: ManagedSessionStore,
     private readonly prompts?: Pick<PromptManager, "get" | "getDefault"> & Partial<Pick<PromptManager, "kind">>,
     private readonly resources: readonly SessionResource[] = [], private readonly events?: EventSink,
     private readonly projects?: Pick<ProjectManager, "withActive" | "withProject" | "listMounts" | "list">) {
     this.directory = "edit" in metadata ? metadata : new StoredSessionDirectory(metadata, sessions.ownership)
-    this.workspaces = new ManagedSessionWorkspaces(this.directory, sessions.ownership, projects, events)
+    // The storage overload can inspect ownership without enabling project operations.
+    this.projectLinks = projects
+    if (!projects && !("edit" in metadata)) {
+      const store = new StoredProjects(metadata, sessions.ownership)
+      this.projectLinks = { list: () => store.read() }
+    }
+    this.workspaces = new ManagedSessionWorkspaces(this.directory, sessions.ownership, projects, events, this.projectLinks)
   }
 
   private async promptFor(input: NewSession): Promise<Result<string>> {
@@ -80,7 +88,7 @@ export class SessionManager implements Manager {
     if (direct.size !== (spec.workspaces?.length ?? 0)) return failure("会话工作区重复", 409)
     if (spec.defaultWorkspaceId && !spec.workspaces?.some(m => m.workspaceId === spec.defaultWorkspaceId && m.builtIn !== "disabled"))
       return failure("默认目录不可用", 400)
-    return withWorkspaceLinks(this.sessions.ownership, this.directory, this.projects, spec.workspaces ?? [], () => this.createLinked(spec, direct))
+    return withWorkspaceLinks(this.sessions.ownership, this.directory, this.projectLinks, spec.workspaces ?? [], () => this.createLinked(spec, direct))
   }
 
   private async createLinked(spec: NewSession, direct: Set<string>): Promise<Result<SessionMeta>> {
@@ -337,7 +345,7 @@ export class SessionManager implements Manager {
     if (!deleted.ok || !owned) return deleted
     const rows = await this.directory.read()
     if (!rows.ok) return rows
-    const catalog = await this.projects?.list(true)
+    const catalog = await this.projectLinks?.list(true)
     if (catalog && !catalog.ok) return catalog
     if ([...rows.data, ...(catalog?.data ?? [])].some(row => row.workspaces.some(m => m.workspaceId === owned))) return deleted
     const cleaned = await removeWorkspace(owned)
