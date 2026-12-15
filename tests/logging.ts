@@ -188,3 +188,13 @@ const opaqueWriters = [new StoredLogs(bridge()), new StoredLogs(bridge())]
 const bridged = await Promise.all(remote.slice(0, 16).map((entry, i) => opaqueWriters[i % 2].append(entry)))
 check(bridged.every(result => result.ok) && value(await opaqueWriters[0].list()).length === 16,
   "未标识底层介质的独立包装器仍须共用默认锁")
+
+const headers = "Cookie: sid=fixture-1; account=fixture-2\r\nSet-Cookie: session=fixture-3; Path=/\nAuthorization: Custom fixture-4\nHTTP 400"
+value(await logger.log("warn", headers, { traceId: "headers", data: {
+  raw: JSON.stringify({ cookie: "fixture-5", "set-cookie": "fixture-6", status: 400 })
+} }))
+const sanitized = value(await logs.exportJSON({ traceId: "headers" }))
+check(!sanitized.includes("fixture-") && sanitized.includes("HTTP 400") && sanitized.includes("status"),
+  "原始请求头和字符串中的 Cookie 必须脱敏，并保留后续诊断信息")
+const report = JSON.parse(JSON.parse(sanitized).entries[0].data.raw)
+check(report.cookie === "[REDACTED]" && report.status === 400, "脱敏后仍可解析 JSON 日志正文")

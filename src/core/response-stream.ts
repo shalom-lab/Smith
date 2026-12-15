@@ -1,9 +1,23 @@
+import { waitWithSignal } from "./abort.js"
+
+/** Stop waiting for custom transports that ignore cancellation and release any late body. */
+export function fetchWithSignal(request: typeof fetch, url: URL, signal: AbortSignal, init: RequestInit) {
+  return waitWithSignal(signal, async () => {
+    const response = await request(url, { ...init, signal, redirect: "error", credentials: "omit", referrerPolicy: "no-referrer" })
+    if (signal.aborted) {
+      void response.body?.cancel().catch(() => {})
+      signal.throwIfAborted()
+    }
+    return response
+  })
+}
+
 export class ResponseReadError extends Error {}
 
 async function* responseChunks(response: Response, signal: AbortSignal, remaining = Infinity) {
   if (!response.body) throw new ResponseReadError("缺少响应流")
   const reader = response.body.getReader()
-  const decoder = new TextDecoder()
+  const decoder = new TextDecoder("utf-8", { fatal: true })
   const cancel = () => { void reader.cancel().catch(() => {}) }
   signal.addEventListener("abort", cancel, { once: true })
   try {
@@ -13,7 +27,10 @@ async function* responseChunks(response: Response, signal: AbortSignal, remainin
       signal.throwIfAborted()
       remaining -= value?.byteLength ?? 0
       if (remaining < 0) throw new ResponseReadError("响应正文过大")
-      yield { text: decoder.decode(value, { stream: !done }), done }
+      let text: string
+      try { text = decoder.decode(value, { stream: !done }) }
+      catch { throw new ResponseReadError("响应正文包含无效的 UTF-8 数据") }
+      yield { text, done }
       if (done) return
     }
   } finally {

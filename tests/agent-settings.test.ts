@@ -80,6 +80,8 @@ test("HTTP MCP negotiates once, forwards the session, reads events and terminate
   } })
   assert.deepEqual(await client.listTools({}, { signal }), { tools: [] })
   await client.close?.()
+  await client.close?.()
+  await assert.rejects(async () => client.listTools({}, { signal }))
   assert.deepEqual(methods, ["initialize", "notifications/initialized", "tools/list", "close"])
 })
 
@@ -132,4 +134,28 @@ test("failed catalog installation rolls back every attached registry and release
   assert.equal(second.describe("mcp__demo__read")?.description, "existing")
   assert.deepEqual(connections.list(), [])
   assert.equal(closed, 1)
+})
+
+test("an already cancelled MCP connection never invokes the supplied transport", async () => {
+  let sent = 0
+  await assert.rejects(openMcpHttp("https://example.invalid/mcp", AbortSignal.abort(), {
+    fetch: async () => { sent++; return new Response("", { status: 503 }) }
+  }))
+  assert.equal(sent, 0)
+})
+
+test("MCP cancellation releases a late body even when the transport ignores abort", { timeout: 3000 }, async () => {
+  const controller = new AbortController()
+  let release!: (response: Response) => void
+  let cancelled = false
+  const connecting = openMcpHttp("https://example.invalid/mcp", controller.signal, {
+    fetch: () => new Promise<Response>(resolve => {
+      release = resolve
+      controller.abort()
+    })
+  })
+  await assert.rejects(connecting, { name: "AbortError" })
+  release(new Response(new ReadableStream({ cancel() { cancelled = true } })))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(cancelled, true)
 })

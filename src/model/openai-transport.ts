@@ -1,4 +1,4 @@
-import { ResponseReadError as ModelResponseError, readJson } from "../core/response-stream.js"
+import { fetchWithSignal, ResponseReadError as ModelResponseError, readJson } from "../core/response-stream.js"
 export { ResponseReadError as ModelResponseError, readJson, readSseData } from "../core/response-stream.js"
 import { z } from "zod"
 import { failure, success } from "../core/result.js"
@@ -138,17 +138,9 @@ export abstract class OpenAITransport implements ModelCatalogAdapter {
       if (key) headers.set("Authorization", "Bearer " + key)
       const url = new URL(this.options.baseUrl)
       url.pathname = url.pathname.replace(/\/+$/, "") + path
-      const init: RequestInit = { redirect: "error", credentials: "omit", referrerPolicy: "no-referrer",
-        ...(makeBody ? { method: "POST", body: makeBody() } : { method: "GET", cache: "no-store" }) }
+      const init: RequestInit = makeBody ? { method: "POST", body: makeBody() } : { method: "GET", cache: "no-store" }
       phase = "fetch"
-      const response = await waitWithSignal(signal, async () => {
-        const received = await (this.options.fetch ?? globalThis.fetch)(url, { ...init, signal, headers })
-        if (signal.aborted) {
-          void received.body?.cancel().catch(() => {})
-          signal.throwIfAborted()
-        }
-        return received
-      })
+      const response = await fetchWithSignal(this.options.fetch ?? globalThis.fetch, url, signal, { ...init, headers })
       phase = "response"
       if (!response.ok) {
         const diagnostic = await readProviderDiagnostic(response, signal)

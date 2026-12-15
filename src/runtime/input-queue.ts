@@ -166,7 +166,14 @@ export function createInputQueue(options: RuntimeOptions, host: Pick<InputQueue,
       const queue = options.sessions.inputQueue
       if (!queue) return failure("会话仓库未配置输入队列")
       const rows = await queue.read(options.sessionId)
-      return rows.ok ? success(rows.data.filter(row => row.taskId === null)) : rows
+      if (!rows.ok) return rows
+      const pending = rows.data.filter(row => row.taskId === null)
+      if (!pending.length) return success(pending)
+      // The checkpoint may be committed while its queue acknowledgement is still pending.
+      const loaded = await host.readRecent()
+      if (!loaded.ok) return loaded
+      const consumed = new Set(loaded.data?.consumedInputIds)
+      return success(consumed.size ? pending.filter(row => !consumed.has(row.id)) : pending)
     },
     update: (id, text) => typeof text === "string" && text.trim() ? changeQueued(id, { text })
       : Promise.resolve(failure("输入需要非空文本")),

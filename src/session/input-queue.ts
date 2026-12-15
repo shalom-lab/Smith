@@ -47,7 +47,11 @@ export class StoredSessionInputQueue implements SessionInputQueue {
       const changed = await change(entry)
       if (!changed.ok) return changed
       if (changed.data === null) read.data.splice(index, 1)
-      else read.data[index] = { ...entry, text: changed.data.text, taskId: changed.data.taskId }
+      else {
+        const { text, taskId } = changed.data
+        if (typeof text !== "string" || !text.trim()) return failure("排队输入需要非空文本", 400)
+        read.data[index] = { ...entry, text, taskId }
+      }
       const saved = await this.storage.set(this.key(id), read.data)
       return saved.ok ? success(true) : saved
     })
@@ -67,13 +71,11 @@ export class StoredSessionInputQueue implements SessionInputQueue {
   }
 
   append(id: string, text: string, taskId: string | null, validate?: () => Promise<Result<void>>) {
-    return this.update(id, items => [...items, { id: crypto.randomUUID(), text, taskId }], validate)
+    return this.appendEntries(id, [text], taskId, false, undefined, validate)
   }
 
   appendRouted(id: string, text: string, taskId: string | null, expectedModel: InputRoute, validate?: () => Promise<Result<void>>) {
-    const { providerId, modelName, routeKey } = expectedModel
-    const route = { providerId, modelName, ...(routeKey !== undefined && { routeKey }) }
-    return this.update(id, items => [...items, { id: crypto.randomUUID(), text, taskId, expectedModel: route }], validate)
+    return this.appendEntries(id, [text], taskId, false, expectedModel, validate)
   }
 
   /** Commit independent queued turns together, preserving their submission order. */

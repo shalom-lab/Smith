@@ -134,3 +134,29 @@ test("the original queued route survives a pending question and a fresh runtime 
   assert.equal(good(await open("A").resume("q", answers)).status, "done")
   assert.deepEqual(calls, ["A", "A"])
 })
+
+test("a committed receipt awaiting queue cleanup is neither pending nor replayed", async () => {
+  const { store, open, calls } = hosts()
+  const db = store(), session = open("A")
+  good(await db.inputQueue.append("shared", "already saved", null))
+  const [receipt] = good(await db.inputQueue.read("shared"))
+  good(await db.save("shared", { history: [{ role: "user", content: receipt.text }], consumedInputIds: [receipt.id],
+    active: false, prompt: "", pending: null, rounds: 0, remaining: [], expanded: [] }))
+  assert.deepEqual(good(await session.inputQueue.list()), [])
+  good(await session.inputQueue.drain())
+  assert.deepEqual(good(await db.inputQueue.read("shared")), [])
+  assert.deepEqual(calls, [])
+})
+
+test("all durable queue entry points reject empty text without damaging existing messages", async () => {
+  const { inputQueue } = hosts().store()
+  good(await inputQueue.append("s", "first", null))
+  const before = good(await inputQueue.read("s"))
+  const results = await Promise.all([
+    inputQueue.append("s", "   ", null),
+    inputQueue.appendRouted("s", "", null, route("A")),
+    inputQueue.updatePending("s", before[0].id, async () => success({ text: " ", taskId: null }))
+  ])
+  assert.deepEqual(results.map(row => row.ok), [false, false, false])
+  assert.deepEqual(good(await inputQueue.read("s")), before)
+})

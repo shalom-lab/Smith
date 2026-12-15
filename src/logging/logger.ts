@@ -209,15 +209,15 @@ export function attachLogger(bus: Pick<EventBus, "subscribe">, logger: Logger,
     const { agentId, sessionId, traceId, subTraceId, callId, timestamp, phase, type, content } = standard
     // A token stream may split credentials across arbitrary boundaries. The bus still serves
     // the raw stream to UI subscribers; diagnostics record the model_start/end boundary instead.
-    if (phase === "model_delta") return
+    if (phase === "model_delta") return undefined
     const failedTool = event.type === "tool_result" && event.code !== 0
     const level = type === "error" || failedTool ? "error" : "info"
     const data: JsonValue = event.type === "tool_result" ? { phase, type, code: event.code } : { phase, type }
     try {
       const message = redactText(eventMessage(phase, content))
       const result = logger.log(level, message, { agentId, sessionId, traceId, subTraceId, callId, timestamp, data })
-      if (result) return result.then(
-        logged => { if (!logged.ok) return onFailure?.(logged.msg) },
+      return result?.then(
+        logged => logged.ok ? undefined : onFailure?.(logged.msg),
         error => onFailure?.(describe(error))
       )
     } catch (error) { return onFailure?.(describe(error)) }

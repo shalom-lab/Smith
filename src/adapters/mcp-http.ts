@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { readJson, readSseData } from "../core/response-stream.js"
+import { fetchWithSignal, readJson, readSseData } from "../core/response-stream.js"
 import type { McpToolClient } from "../interfaces/mcp.js"
 
 const protocol = "2025-06-18"
@@ -19,14 +19,15 @@ export async function openMcpHttp(endpoint: string, signal: AbortSignal,
   const request = options.fetch ?? fetch
   const headers = new Headers({ Accept: "application/json, text/event-stream", "Content-Type": "application/json" })
   if (options.token) headers.set("Authorization", "Bearer " + options.token)
+  const lifetime = new AbortController()
   let sequence = 0
   async function post(method: string, params: object, caller: AbortSignal, notification = false) {
-    const active = AbortSignal.any([signal, caller, AbortSignal.timeout(60000)])
+    const active = AbortSignal.any([signal, caller, lifetime.signal, AbortSignal.timeout(60000)])
     const id = notification ? undefined : ++sequence
-    const response = await request(url, { method: "POST", headers, signal: active, redirect: "error", credentials: "omit",
+    const response = await fetchWithSignal(request, url, active, { method: "POST", headers,
       body: JSON.stringify({ jsonrpc: "2.0", id, method, params }) })
     if (!response.ok || notification) {
-      await response.body?.cancel()
+      void response.body?.cancel().catch(() => {})
       if (!response.ok) throw new Error("MCP 请求失败，HTTP " + response.status)
       return
     }
@@ -49,10 +50,11 @@ export async function openMcpHttp(endpoint: string, signal: AbortSignal,
     return result(await readJson(response, active, maxBytes))
   }
   async function close() {
+    if (lifetime.signal.aborted) return
+    lifetime.abort()
     if (!headers.has("Mcp-Session-Id")) return
-    const response = await request(url, { method: "DELETE", headers, credentials: "omit", redirect: "error",
-      signal: AbortSignal.timeout(5000) })
-    await response.body?.cancel()
+    const response = await fetchWithSignal(request, url, AbortSignal.timeout(5000), { method: "DELETE", headers })
+    void response.body?.cancel().catch(() => {})
     if (!response.ok && ![404, 405].includes(response.status)) throw new Error("无法结束远端 MCP 会话")
   }
   try {

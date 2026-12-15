@@ -3,11 +3,14 @@ import type { JsonValue } from "../interfaces/storage.js"
 const hidden = "[REDACTED]"
 const privateFields = new Set(["authorization", "proxyauthorization", "apikey", "xapikey", "accesstoken",
   "refreshtoken", "idtoken", "token", "password", "passwd", "secret", "clientsecret", "privatekey", "cookie", "setcookie"])
-const fieldValue = /(\b(?:authorization|proxy-authorization|x-api-key|api[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|token|password|passwd|secret|client[-_]?secret|private[-_]?key)\b["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&}"']+)/gi
+const fieldValue = /(\b(?:authorization|proxy-authorization|(?:set[-_]?)?cookie|x-api-key|api[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|token|password|passwd|secret|client[-_]?secret|private[-_]?key)\b["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&}"']+)/gi
 
 export function redactText(text: string): string {
-  return text.replace(/\b(Bearer|Basic)\s+[a-z0-9_.~+\/=-]+/gi, "$1 " + hidden)
-    .replace(fieldValue, (_match, prefix: string) => prefix + hidden)
+  // Header values can contain multiple cookies or a non-Bearer authorization scheme.
+  return text.replace(/(\b(?:(?:proxy-)?authorization|(?:set-)?cookie)[ \t]*:[ \t]*)[^\r\n]*/gi, "$1" + hidden)
+    .replace(/\b(Bearer|Basic)\s+[a-z0-9_.~+\/=-]+/gi, "$1 " + hidden)
+    .replace(fieldValue, (_match, prefix: string, value: string) =>
+      prefix + (value[0] === '"' || value[0] === "'" ? value[0] + hidden + value[0] : hidden))
     .replace(/\bsk-[a-zA-Z0-9_-]{12,}\b/g, hidden)
 }
 

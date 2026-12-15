@@ -199,3 +199,18 @@ test("chat tool context replays reasoning only to the originating model and conn
   await adapter.generate({ ...request, messages, tools: [] }, signal)
   check(!("reasoning_content" in sent!.messages[0]), "Text-only request included private reasoning")
 })
+
+test("malformed UTF-8 cannot silently change the response or streamed tool arguments", async () => {
+  for (const stream of [false, true]) {
+    const text = stream ? frame({ tool_calls: [{ index: 0, id: "a", function: {
+      name: "read", arguments: JSON.stringify({ path: "~" }) } }] }, "tool_calls") + "data: [DONE]\n\n"
+      : JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "~" } }] })
+    const bytes = new TextEncoder().encode(text)
+    bytes[bytes.indexOf(126)] = 255
+    const model = new OpenAICompatibleAdapter({ ...options, stream,
+      fetch: async () => new Response(bytes, { headers: { "Content-Type": stream ? "text/event-stream" : "application/json" } }) })
+    const result = await model.generate(request, signal)
+    assert.equal(result.ok, false)
+    assert.match(result.msg, /UTF-8/)
+  }
+})
