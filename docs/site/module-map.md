@@ -51,7 +51,7 @@
 - **model/**：adapter.ts 定义消息、工具调用、模型绑定及生成能力；context.ts 计算历史选择；context-budget.ts 处理预算计数；openai-compatible.ts 和 openai-responses.ts 实现协议映射；summary.ts 管理历史摘要；continuation.ts 隔离供应商续传数据。
 - **session/**：store.ts 定义会话快照仓库；manager.ts 管理会话目录；history-pages.ts 与 history-reader.ts 负责历史读取；input-queue.ts 存排队输入；ownership.ts 定义协作写锁。
 - **storage/**：storage.ts 定义 JSON 键值接口；indexeddb.ts 与 sqlite.ts 提供驱动；coordination.ts 描述共享后端的身份和协调。
-- **tools/**：registry.ts 管注册和授权作用域；其余文件为计划、文件、历史、笔记、MCP、提问及宿主服务注册功能。
+- **tools/**：registry.ts 管注册和授权作用域；其余文件为计划、文件、历史、记忆、MCP、提问及宿主服务注册功能。
 - **workspace/**：files.ts 定义宿主文件端口；projects.ts 定义目录成员和访问版本；node.ts、browser-directory.ts、tauri.ts 各实现相应文件能力。
 - **config/**：提供设置、提示词预设、Provider 目录、模型目录和配置变更事件。这些能力由需要保存连接配置的宿主组合根装配。
 - **orchestration/ 与 host/**：把子 Agent 委派协议、角色并发调度及 Worker 通信从单会话运行路径隔离。

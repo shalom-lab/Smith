@@ -25,7 +25,7 @@ export {
 // Only kernel registrations may use these names as a planning exemption.
 // The plan tool writes task-local progress, never workspace content.
 const planningBuiltins = new Set(["list_mounts", "list_files", "read_file", "search_history", "read_message",
-  "list_notes", "read_note", "list_prompt_presets", "read_prompt_preset", "read_diagnostics", "report_status", "plan"])
+  "search_memory", "list_prompt_presets", "read_prompt_preset", "read_diagnostics", "report_status", "plan"])
 
 export const STALE_APPROVAL = 409
 function snapshotExecution(execution?: ExecutionScope): Result<BoundExecutionScope | undefined> {

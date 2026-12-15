@@ -43,7 +43,7 @@ export function createSmith(
 }
 ```
 
-**`examples/` 是参考宿主，不是内核。** `npm run smith` 跑的 CLI 演示如何组装 Smith；产品代码应复制其装配思路，而不是依赖 `examples` 目录。当前 CLI 由 `SessionManager` 新建会话 ID，`MemorySessions` 保存对话，`SessionNotes` 和 `PlanStore` 使用进程内的 `MemoryStorage`，SQLite 保存跨进程复用的提示词预设。CLI 订阅当前会话的 `tool_progress` 并显示进度。离线演示的 `append_note` 只服务统计审批路径；正式宿主请用内核 `registerNoteTools` 的 `save_note` / `list_notes` / `read_note`。两者可共用同一 `SessionNotes` 实例，但不要再增加第三套笔记工具。诊断日志与多模型目录由需要它们的宿主装配。[CLI 宿主](examples/smith.ts) · [CLI 工具](examples/cli-tools.ts) · [预设存储](examples/cli-presets.ts)
+**`examples/` 是参考宿主，不是内核。** `npm run smith` 跑的 CLI 演示如何组装 Smith；产品代码应复制其装配思路，而不是依赖 `examples` 目录。当前 CLI 由 `SessionManager` 新建会话 ID，`MemorySessions` 保存对话，`SessionMemory` 和 `PlanStore` 使用进程内的 `MemoryStorage`，SQLite 保存跨进程复用的提示词预设。CLI 订阅当前会话的 `tool_progress` 并显示进度。离线演示与模型共用内核记忆工具。诊断日志与多模型目录由需要它们的宿主装配。[CLI 宿主](examples/smith.ts) · [CLI 工具](examples/cli-tools.ts) · [预设存储](examples/cli-presets.ts)
 
 ### 公共导出分层
 
@@ -82,7 +82,7 @@ Provider 测连与持久化分两步进行。保存前会再次核对同一个 P
 
 ## 一条消息如何跑完
 
-以离线演示中输入 `Smith` 为例，一次任务会依次经历选择统计方式、执行统计、批准写笔记和返回结果。用户在中途回答问题时，仍在同一次任务中。[可运行的 CLI 场景](tests/cli-chat.ts)
+以离线演示中输入 `Smith` 为例，一次任务会依次经历选择统计方式、执行统计、批准写记忆和返回结果。用户在中途回答问题时，仍在同一次任务中。[可运行的 CLI 场景](tests/cli-chat.ts)
 
 1. 宿主调用 `runtime.run(text)`。运行时读取会话，创建 `taskId`，保存用户输入。每次请求模型前，Smith 解析本次模型绑定，按其预算组装历史、系统指令和可见工具。接入 `sessionModels` 的宿主通过 `SessionManager.setModel` 保存单个聊天的模型选择，新建控制器或换标签页后仍可读取。默认每次任务最多请求模型 16 次，宿主可用 `maxModelRequests` 调整。[切换模型](docs/创建与运行Agent.md#在同一段聊天里切模型) · [上下文构建](src/model/context.ts)
 2. 模型可以给出最终文本，也可以返回工具调用。运行时按 `callId` 把工具结果写回对话，再请求模型。`ask_user` 能发起文本、单选、多选问题，选择题可以允许自填。等待问题或审批前先保存待办。[提问与答案校验](src/tools/questions.ts) · [问答恢复测试](tests/scenario.ts)
@@ -111,7 +111,7 @@ Responses 适配器使用 `store: false`，从 Smith 会话历史构造每次请
 
 ### 上下文构建与用量
 
-`src/model/context.ts` 提供可独立使用的构建策略；Runtime 为每次模型请求选定绑定、权限内的工具和本会话的历史，构建完毕再交给 `LLMAdapter.generate`。会话中保存的全部消息、笔记和文件，与此次实际入模的材料各有自己的生命周期。模型适配器负责供应商协议和私有续接数据。[上下文构建](src/model/context.ts) · [运行时](src/runtime/agent.ts)
+`src/model/context.ts` 提供可独立使用的构建策略；Runtime 为每次模型请求选定绑定、权限内的工具和本会话的历史，构建完毕再交给 `LLMAdapter.generate`。会话中保存的全部消息、记忆和文件，与此次实际入模的材料各有自己的生命周期。模型适配器负责供应商协议和私有续接数据。[上下文构建](src/model/context.ts) · [运行时](src/runtime/agent.ts)
 
 | 输入 | 默认选择与预算 |
 | --- | --- |
@@ -171,7 +171,7 @@ CLI 按最近轮次向前取页，并为模型输出预留空间。当前轮的�
 | 模块与注册入口 | 模型能做什么 | 范围 |
 | --- | --- | --- |
 | 会话 · `registerHistoryTools(registry, reader)` | `search_history` 按字面检索，`read_message` 按稳定 ID 分段读正文 | 当前会话中用户和助手的文本，含已裁出模型上下文的消息 |
-| 笔记 · `registerNoteTools(registry, notes)` | `save_note` 追加笔记，`list_notes` 翻页看标题，`read_note` 读取正文 | 当前会话，跨任务可读。保存支持逐次审批及按操作 ID 核实回执 |
+| 记忆 · `SmithOptions.memory` | `save_memory` 按键保存或更新，`search_memory` 检索，`delete_memory` 遗忘 | 限当前会话。允许检索时最多自动召回 3 条，变更默认需要审批 |
 | 工作区 · `registerFileTools(registry, files)` | `list_files` 按层列目录，`read_file` 分段读文本，`edit_file` 在指定版本上替换唯一匹配的原文，`write_file` 新建或替换全文 | 宿主绑定一个根目录并分别授权。CLI 与 Smith Web 默认对两种修改请求审批。列目录取决于驱动是否提供 `listDirectory`。 |
 | 会话 · `registerSessionFileTools(registry, chats.workspaces, sessionId, resolveWorkspace, binding?)` | 文件工具使用会话的有效目录 | 项目目录优先，会话直接关联可扩展范围。新任务调用 `chats.workspaces.snapshot(sessionId)`，文件访问时复查权限。 |
 | 项目 · `registerProjectFileTools(registry, projects, projectId, resolveWorkspace, binding?)` | 上述文件工具可选传 `mountId`，`list_mounts` 分页列出本任务可用的目录和权限 | 项目会话保存 `projectId`，宿主将获准根目录的 `workspaceId` 解析为 `WorkspaceFiles`。省略 `mountId` 时使用该项目的主目录。 |
@@ -183,9 +183,9 @@ CLI 按最近轮次向前取页，并为模型输出预留空间。当前轮的�
 
 文件工具与宿主编辑器可以共享 `withWorkspaceEvents(files, workspaceId, events)` 返回的端口。底层驱动成功提交后，端口发布 `workspace_files_changed`，其中的 `workspaceId` 标识实际文件空间。浏览器宿主把这个 ID 通知到同站点的其他标签页，各页面按当前授权重新读文件列表或正文。新建、局部编辑和整文替换都走同一个 `writeText` 提交点。[文件端口](src/workspace/files.ts) · [宿主示例](docs/创建与运行Agent.md#给-agent-一个工作区)
 
-CLI 默认装配了会话、笔记、进度、用户快捷提示词和计划。用户快捷提示词使用当前用户跨会话共享的目录，子 Agent 只有获得相应工具授权后才能读取。其他宿主可把笔记接到自己的 `IStorage`，把同一 `SessionNotes` 实例加入 `SessionManager` 的资源列表，删除会话时一起清理。[宿主接入示例](docs/创建与运行Agent.md#给-agent-开放会话历史与笔记)
+CLI 默认装配了会话、记忆、进度、用户快捷提示词和计划。用户快捷提示词使用当前用户跨会话共享的目录，子 Agent 只有获得相应工具授权后才能读取。其他宿主可把记忆接到自己的 `IStorage`，把同一 `SessionMemory` 实例加入 `SessionManager` 的资源列表，删除会话时一起清理。[宿主接入示例](docs/创建与运行Agent.md#给-agent-开放会话历史与记忆)
 
-工具目录按「功能分类 → 工具」组织，每个工具只有一个 `category`。例如 `file` 收录工作区读写，`history` 收录历史检索，`note` 收录会话笔记。宿主可以声明新的单层分类，旧注册默认归 `other`。`source.kind` 独立记录实现来源，包括 Smith 内置 `builtin`、宿主本地 `local` 和保留命名空间及原始工具名的 `mcp`。同一类可以包含多种来源。MCP 分类由宿主在安装时指定。[工具注册表](src/tools/registry.ts) · [MCP 注册](src/tools/mcp.ts)
+工具目录按「功能分类 → 工具」组织，每个工具只有一个 `category`。例如 `file` 收录工作区读写，`history` 收录历史检索，`memory` 收录会话记忆。宿主可以声明新的单层分类，旧注册默认归 `other`。`source.kind` 独立记录实现来源，包括 Smith 内置 `builtin`、宿主本地 `local` 和保留命名空间及原始工具名的 `mcp`。同一类可以包含多种来源。MCP 分类由宿主在安装时指定。[工具注册表](src/tools/registry.ts) · [MCP 注册](src/tools/mcp.ts)
 
 宿主用 `registry.list("file")` 查已安装的文件工具，用 `agent.listTools("file")` 查当前实例可发现的文件工具。模型用 `search_tools({ category: "file" })` 获取已授权的目录简卡，继续翻页时沿用分类和搜索词，选中具体工具后再展开参数。`createToolGrants` 能把类别规则和按名称的例外组合成实例或角色的授权；类别规则只覆盖创建授权时的注册实例。子 Agent 的实际可用范围仍取角色、父 Agent 与本次委派的交集。[按分类授权示例](docs/创建与运行Agent.md#按工具分类给角色授权)
 
@@ -199,7 +199,7 @@ CLI 默认装配了会话、笔记、进度、用户快捷提示词和计划。�
 | 字段 | 标识什么 | 什么时候用 |
 | --- | --- | --- |
 | `sessionId` | 一段可多轮续聊的会话 | 加载历史、查找当前待办 |
-| `projectId` | 多个对话共享的一组根目录与访问规则 | 项目会话关联同一份项目配置，仍各自保存历史和笔记 |
+| `projectId` | 多个对话共享的一组根目录与访问规则 | 项目会话关联同一份项目配置，仍各自保存历史和记忆 |
 | `mountId` / `workspaceId` | 一个目录在项目中的挂载标识 / 宿主给底层文件空间分配的标识 | 文件工具接受前者，宿主用后者找到 IndexedDB 空间、目录句柄或桌面文件驱动 |
 | `agentId` | 事件来源的 Agent，单 Agent 默认取 `sessionId`，子 Agent 取角色名 | 识别发言或执行的角色，同一角色可以有多个实例 |
 | `taskId` | 会话与工具共享的任务标识，旧工具仍可读取同值的 `executionId` | 补充输入、问答恢复、关联 Plan 步骤 |

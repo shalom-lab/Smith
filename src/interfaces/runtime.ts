@@ -1,3 +1,4 @@
+import type { MemoryStore } from "./memory.js"
 import type { EventBus } from "../core/events.js"
 import type { Delegation } from "./orchestration.js"
 import type { Result } from "./result.js"
@@ -99,6 +100,8 @@ export interface SmithOptions {
   sessions?: SessionStore
   events?: EventBus
   registry?: ToolRegistry
+  /** 省略时不装配记忆工具，也不向模型提供会话记忆。 */
+  memory?: { store: MemoryStore; approvalScope?: string }
   logger?: Logger
   onLogFailure?: (message: string) => void
 }

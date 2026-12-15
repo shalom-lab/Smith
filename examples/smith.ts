@@ -12,11 +12,12 @@ import { EventBus } from "../src/core/events.js"
 import { SessionManager } from "../src/session/manager.js"
 import { MemorySessions } from "../src/session/store.js"
 import { MemoryStorage } from "../src/storage/storage.js"
-import { SessionNotes } from "../src/session/notes.js"
+import { SessionMemory } from "../src/session/memory.js"
+import { memoryEntrySchema } from "../src/interfaces/memory.js"
 import { PlanStore } from "../src/tools/plan.js"
 import { NodeWorkspaceFiles } from "../src/workspace/node.js"
 import { withWorkspaceEvents } from "../src/workspace/files.js"
-import { installTools, metric, noteSchema } from "./cli-tools.js"
+import { installTools, metric } from "./cli-tools.js"
 import { cliCommands } from "./cli-commands.js"
 import { openCliPresets } from "./cli-presets.js"
 
@@ -50,12 +51,12 @@ const offlineAdapter: LLMAdapter = {
       }
       case "text_stats":
         return last.result.ok && typeof last.result.data === "string"
-          ? call("append_note", { note: last.result.data }) : failure(last.result.msg || "统计失败")
-      case "append_note": {
-        const note = noteSchema.safeParse(invoked.args)
-        if (!note.success) return failure("缺少统计结果")
-        const saved = last.result.ok ? String(last.result.data) : last.result.msg
-        return success({ role: "assistant", content: note.data.note + "。 " + saved })
+          ? call("save_memory", { key: "最近统计", value: last.result.data }) : failure(last.result.msg || "统计失败")
+      case "save_memory": {
+        const entry = memoryEntrySchema.safeParse(invoked.args)
+        if (!entry.success) return failure("缺少统计结果")
+        const saved = last.result.ok ? "已保存到会话记忆。" : last.result.msg
+        return success({ role: "assistant", content: entry.data.value + "。 " + saved })
       }
       default: return failure("离线演示遇到未知工具调用")
     }
@@ -149,12 +150,12 @@ async function main() {
   const events = new EventBus()
   const workspace = workspaceRoot ? withWorkspaceEvents(new NodeWorkspaceFiles(workspaceRoot), "cli-workspace", events) : undefined
   const sessions = new MemorySessions(events)
-  const smith = new Smith({ currentModel: () => binding, events, sessions })
   const presets = openCliPresets(events)
   const storage = new MemoryStorage()
-  const notes = new SessionNotes(storage, sessions.ownership, events)
+  const memory = new SessionMemory(storage, sessions.ownership, events)
+  const smith = new Smith({ currentModel: () => binding, events, sessions, memory: { store: memory } })
   const plans = new PlanStore(storage, sessions.ownership!)
-  const chats = new SessionManager(storage, sessions, presets.system, [notes, plans], events)
+  const chats = new SessionManager(storage, sessions, presets.system, [memory, plans], events)
   const input = createInterface({ input: process.stdin, output: process.stdout, crlfDelay: Infinity })
   const lines = input[Symbol.asyncIterator]()
   const controller = new AbortController()
@@ -174,10 +175,10 @@ async function main() {
   }
   try {
     const selected = unwrap(await presets.system.getDefault())
-    const systemPrompt = selected?.content ?? "你是 Smith CLI 助手。需要回顾历史、保存笔记、规划任务或使用用户快捷提示词时，先检索可用工具。"
+    const systemPrompt = selected?.content ?? "你是 Smith CLI 助手。需要回顾历史、保存记忆、规划任务或使用用户快捷提示词时，先检索可用工具。"
     const session = unwrap(await chats.create({ systemPrompt }))
     const runtime = smith.open({ sessionId: session.id, systemPrompt,
-      grants: unwrap(installTools(smith, notes, plans, presets.user, workspace)),
+      grants: unwrap(installTools(smith, plans, presets.user, workspace)),
       abortSignal: controller.signal })
     events.subscribe(event => {
       if (event.type === "tool_progress" && event.sessionId === session.id) console.log(event.detail)

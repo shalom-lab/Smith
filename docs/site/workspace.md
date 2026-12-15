@@ -68,7 +68,7 @@ interface WorkspaceFiles extends Partial<WorkspaceDirectoryListing> {
 
 自带工作区属于一个项目或对话。停用会撤销访问，文件仍然保留。需要共享时，先启用自带目录，通过 `projects.updateMount` 或 `chats.workspaces.update` 传入 `{ makeIndependent: true }`。转换保留原关联和文件，允许其他项目和对话直接关联。
 
-会话删除先检查运行状态和队列。队列允许移除后，保存 `deleting` 标记，再清理计划、笔记、消息及目录记录。中途失败的记录可以重试，读取会话列表时也会继续清理，避免留下看不到的工作区引用。
+会话删除先检查运行状态和队列。队列允许移除后，保存 `deleting` 标记，再清理计划、记忆、消息及目录记录。中途失败的记录可以重试，读取会话列表时也会继续清理，避免留下看不到的工作区引用。
 
 归档保留对话和文件。归档项目仍可通过 `detach()` 解除独立工作区关联，恢复后需要新任务取得授权。
 

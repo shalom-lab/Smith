@@ -38,8 +38,8 @@
 
 单进程演示可以用内存实现；浏览器持久化可以选 IndexedDB，Node 宿主可以选 SQLite。后端存储和并发协调是两个独立契约。[存储签名](https://github.com/shalom-lab/Smith/blob/83b3636/src/storage/storage.ts) · [会话所有权](https://github.com/shalom-lab/Smith/blob/83b3636/src/session/ownership.ts)
 
-## 历史、笔记与排队输入
+## 历史、记忆与排队输入
 
-> **通俗解释**：历史用来回看、搜索，笔记用来记住重要信息，输入队列用来暂存还没轮到处理的消息。
+> **通俗解释**：历史用来回看、搜索，记忆用来记住重要信息，输入队列用来暂存还没轮到处理的消息。
 
-`SessionHistoryReader` 按页搜索或读取历史消息，`SessionNotes` 按会话保存显式笔记。需补充当前任务的输入携带任务身份，排队输入等待后续任务。使用持久化输入队列时，要让消费回执和执行快照相互对应，重启后才能判断同一条输入是否已经消费。[输入队列](https://github.com/shalom-lab/Smith/blob/83b3636/src/session/inbox.ts) · [历史分页](https://github.com/shalom-lab/Smith/blob/83b3636/src/session/history-pages.ts) · [重启测试](https://github.com/shalom-lab/Smith/blob/83b3636/tests/sqlite-restart.ts)
+`SessionHistoryReader` 按页搜索或读取历史消息，`SessionMemory` 按会话保存显式记忆。需补充当前任务的输入携带任务身份，排队输入等待后续任务。使用持久化输入队列时，要让消费回执和执行快照相互对应，重启后才能判断同一条输入是否已经消费。[输入队列](https://github.com/shalom-lab/Smith/blob/83b3636/src/session/inbox.ts) · [历史分页](https://github.com/shalom-lab/Smith/blob/83b3636/src/session/history-pages.ts) · [重启测试](https://github.com/shalom-lab/Smith/blob/83b3636/tests/sqlite-restart.ts)

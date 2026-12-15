@@ -5,7 +5,7 @@ import { toolCategorySchema, askSchema } from "../interfaces/tools.js"
 
 export const searchToolsSchema = z.object({
   query: z.string().trim().min(1).optional(),
-  category: toolCategorySchema.optional().describe("Exact functional category, for example file, history or note."),
+  category: toolCategorySchema.optional().describe("Exact functional category, for example file, history or memory."),
   cursor: z.string().min(1).optional(),
   limit: z.number().int().min(1).max(32).optional()
 })

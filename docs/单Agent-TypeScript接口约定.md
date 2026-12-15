@@ -80,7 +80,7 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 | 本地工具 | `register(name, description, zodSchema, handler, preHook?, capabilities?)` |
 | 需要具体预览的写操作 | `registerGuarded(name, description, zodSchema, { revision?, prepare, executeApproved }, capabilities?)` |
 | 只读核实已派发的外部操作 | `registerOutcomeCheck(name, check)` |
-| 按模块安装内核工具 | `registerHistoryTools`、`registerNoteTools`、`registerStatusTool`、`registerDiagnosticsTool`、`registerModelCatalogTool`、`registerPromptPresetTools` 均返回 `Result<void>`。每组原子注册，来源为 `builtin`。[参数与作用域](../ARCHITECTURE.md#工具如何暴露校验与审批) |
+| 按模块安装内核工具 | `registerHistoryTools`、`registerStatusTool`、`registerDiagnosticsTool`、`registerModelCatalogTool`、`registerPromptPresetTools` 均返回 `Result<void>`。每组原子注册，来源为 `builtin`。[参数与作用域](../ARCHITECTURE.md#工具如何暴露校验与审批) |
 | 接入远程目录 | `registerMcpTools(registry, namespace, connectedClient, signal, options?)`，第五个参数兼容直接传入 `compileSchema` |
 | 分类与角色授权 | `registerBuiltinGroup(category, install)` 统一声明一组的类别；本地 `register`/`registerGuarded` 的能力选项支持 `{category, capabilities?}`。MCP 使用宿主的 `options.categoryFor(remoteName)`。`createToolGrants(registry, {categories, tools})` 可用于 `Smith.open` 与 `AgentRole.grants`。[用法](创建与运行Agent.md#按工具分类给角色授权) |
 | 向实例授予权限 | `registry.scope(grants, { allowNetwork, allowDelete })`，或将对应选项传给 `Smith.open` |

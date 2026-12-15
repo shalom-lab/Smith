@@ -20,10 +20,11 @@ export type {
 } from "./runtime.js"
 export type {
   SessionOwnership, Pending, PendingApproval, Session, SessionPending, HistoryPage, SessionInputQueue,
-  SessionManager, SessionDirectoryStore, ManagedSessionStore, SessionStore, PagedSessionStore, StoredMessage, SessionResource, SessionStatus, SessionNote,
-  SessionNotePage, HistoryMatch, HistorySearchPage, MessageExcerpt, NewSession, SessionMeta, SessionWorkspace, SessionWorkspaces, InputQueueEntry,
-  AgentMode, InputRoute, ContextUsageSnapshot, SessionNoteInput, SessionNoteSummary, HistorySearch, MessageRead
+  SessionManager, SessionDirectoryStore, ManagedSessionStore, SessionStore, PagedSessionStore, StoredMessage, SessionResource, SessionStatus,
+  HistoryMatch, HistorySearchPage, MessageExcerpt, NewSession, SessionMeta, SessionWorkspace, SessionWorkspaces, InputQueueEntry,
+  AgentMode, InputRoute, ContextUsageSnapshot, HistorySearch, MessageRead
 } from "./session.js"
+export type { MemoryEntry, MemoryQuery, MemoryPage, MemoryChange, MemoryStore } from "./memory.js"
 export type {
   JsonValue, StorageChange, IStorage, SQLiteDatabase, IndexedDBOptions, HostStorage
 } from "./storage.js"

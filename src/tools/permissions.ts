@@ -8,9 +8,9 @@ export const toolPermissions = ["allow", "ask", "deny"] as const
 export function standardToolGrants(): Map<string, Grant> {
   const defaults = new Map<string, Grant>()
   for (const name of ["list_mounts", "list_files", "read_file", "search_history", "read_message",
-    "list_notes", "read_note", "plan", "list_prompt_presets", "read_prompt_preset", "report_status", "read_diagnostics"])
+    "search_memory", "plan", "list_prompt_presets", "read_prompt_preset", "report_status", "read_diagnostics"])
     defaults.set(name, "discoverable")
-  for (const name of ["write_file", "edit_file", "save_note"])
+  for (const name of ["write_file", "edit_file", "save_memory", "delete_memory"])
     defaults.set(name, { visibility: "discoverable", permission: "ask" })
   return defaults
 }

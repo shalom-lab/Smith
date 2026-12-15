@@ -32,7 +32,6 @@ export { FileWriteReceipts, registerFileTools, registerProjectFileTools, registe
 export * from "./mcp.js"
 export { registerPlanTool, type PlanSnapshot, PlanStore } from "./tools/plan.js"
 export { registerHistoryTools } from "./tools/history.js"
-export { registerNoteTools } from "./tools/notes.js"
 export { registerStatusTool, registerDiagnosticsTool, registerModelCatalogTool } from "./tools/host-services.js"
 export { registerPromptPresetTools } from "./tools/prompt-presets.js"
 export * from "./orchestration.js"

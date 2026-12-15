@@ -116,31 +116,26 @@ if (last.ok && last.data) console.log(last.data.modelName, last.data.usage)
 
 每次实际模型请求的 `context_ready` 事件提供同一份统计。宿主重新打开会话时，可用 `getSessionContextUsage(smith.sessions, id)` 或 `agent.context.getUsage()` 读取最近快照。空会话或升级前从未记录用量的会话返回 `success(null)`。快照按会话保存；清空对话会清除它。回复预留与已用量分别计算，各分项百分比的分母均为该次请求的配置窗口。
 
-## 给 Agent 开放会话历史与笔记
+## 给 Agent 开放会话历史与记忆
 
-下面沿用前面已创建的 `smith`。同一份笔记可以从 UI 调用 `notes.list(sessionId)` 查看，也可以让 Agent 调用 `list_notes` 检索。把 `MemoryStorage` 换成已打开的 IndexedDB 或 SQLite 驱动，就能持久化笔记。跨标签页或进程使用同一驱动时，为 `SessionNotes` 注入对应宿主共享的锁。[存储与并发](../ARCHITECTURE.md)
+在内核创建时传入 `memory.store` 即可装配会话记忆。省略 `memory` 时不注册相关工具，也不读取会话记忆。模型绑定沿用上文的 `binding`，调用工具需要支持工具的模型。
 
 ```ts
-import { MemoryStorage, registerHistoryTools, registerNoteTools, SessionHistoryReader,
-  SessionNotes, type Grant } from "smith-agent-harness"
+import { Smith, MemoryStorage, SessionMemory, SessionHistoryReader,
+  registerHistoryTools, standardToolGrants } from "smith-agent-harness"
 
-const notes = new SessionNotes(new MemoryStorage(), undefined, smith.events)
-const reader = new SessionHistoryReader(smith.sessions)
-for (const registered of [registerHistoryTools(smith.registry, reader), registerNoteTools(smith.registry, notes)]) {
-  if (!registered.ok) throw new Error(registered.msg)
-}
-
-const grants = new Map<string, Grant>([
-  ["search_history", "discoverable"], ["read_message", "discoverable"],
-  ["list_notes", "discoverable"], ["read_note", "discoverable"],
-  ["save_note", { visibility: "discoverable", permission: "ask" }]
-])
-const notebookAgent = smith.open({ sessionId: "chat-001", systemPrompt: "你是 Smith。", grants })
+const memory = new SessionMemory(new MemoryStorage())
+const app = new Smith({ currentModel: () => binding, memory: { store: memory } })
+const registered = registerHistoryTools(app.registry, new SessionHistoryReader(app.sessions))
+if (!registered.ok) throw new Error(registered.msg)
+const agent = app.open({ sessionId: "chat-001", systemPrompt: "你是 Smith。", grants: standardToolGrants() })
 ```
 
-笔记提交成功后，UI 可以订阅该会话的 `notes_changed`，再调用 `notes.list(sessionId)` 刷新列表。保存和清理都走同一事件协议，事件只携带变更动作。
+`save_memory({ key, value })` 保存或更新一个键，`delete_memory({ key })` 遗忘一条。默认都需审批。键区分大小写，键和值去掉首尾空白后最多分别为 80 和 512 个 UTF-16 代码单元。`search_memory({ query, cursor, limit })` 对键和值做不区分大小写的子串匹配，省略 query 时按最近变更排序。每页默认 8 条，最多 16 条。
 
-内建的 `search_tools`、`expand_tool` 允许模型按需发现上述能力。运行时给会话工具传入真实的 `sessionId`，模型只需提供搜索词、消息 ID 或笔记内容。配置了 `ask` 的保存请求会产生 `waiting_approval`，宿主展示预览再提交决定。[CLI 工具注册与授权](../examples/cli-tools.ts) · [其他内核模块工具](../ARCHITECTURE.md#工具如何暴露校验与审批)
+允许模型直接检索时，内核在每次上下文预览和实际请求时最多取最近 3 条，作为可裁剪的参考资料。切到其他模型时，这些资料也会随请求发给新提供方。将检索改为询问、禁用或仅内部使用会关闭自动召回。Plan 只允许检索。清空历史保留记忆，删除记忆不会抹去历史消息中的原文。
+
+持久化宿主可使用 `new SessionMemory(storage, owner, events)`，把同一实例加入 `SessionManager` 的资源列表，以便删除会话时清理。多窗口使用共享锁。存储保留最近 64 次变更的操作标识和摘要，无法核实的旧操作返回 unknown。宿主可订阅 `memory_changed`，事件只携带会话标识和动作。
 
 ## 按工具分类给角色授权
 
@@ -186,7 +181,7 @@ const grants = new Map<string, Grant>([
 const editor = smith.open({ sessionId: "chat-001", systemPrompt: "你是项目助手。", grants })
 ```
 
-需要刷新后继续审批的宿主，可在注册文件或笔记工具时传入第三个参数 `{ approvalScope }`。标识须绑定实际数据库及工作区，更换目标时随之更改。内核还会核对工具修订、会话、执行、内容和文件版本。省略时，重建注册表后将重新预览。
+需要刷新后继续审批的宿主，可在注册文件工具时传入 `{ approvalScope }`，记忆使用 `memory.approvalScope`。标识须绑定实际数据库及工作区，更换目标时随之更改。内核还会核对工具修订、会话、执行、内容和文件版本。省略时，重建注册表后将重新预览。
 
 文件编辑器也应通过上例中的 `files.writeText` 保存。每次成功写入后，订阅 `smith.events.subscribe(...)` 的宿主可按 `event.type === "workspace_files_changed" && event.workspaceId === workspaceId` 刷新当前目录。事件只提示重新读取，文件内容和文件名留在工作区。在项目中，这里的 ID 取挂载记录的 `workspaceId`，模型选择目录时传挂载记录的 `id` 作为 `mountId`。
 
@@ -213,7 +208,7 @@ Tauri 的 capability 需要 `fs:allow-open`、`fs:allow-read`、`fs:allow-write`
 
 ## 让多个对话共用一个项目
 
-举个写作的例子。项目的主目录保存文稿，附加的资料目录只允许读取。两个项目对话都能看到同一份文稿，各自保留独立的消息、笔记和待审批操作。下面的函数接受宿主的模型绑定，在内存中组装完整的项目会话。
+举个写作的例子。项目的主目录保存文稿，附加的资料目录只允许读取。两个项目对话都能看到同一份文稿，各自保留独立的消息、记忆和待审批操作。下面的函数接受宿主的模型绑定，在内存中组装完整的项目会话。
 
 ```ts
 import { SessionManager, EventBus, MemoryOwnership, MemoryStorage, ProjectManager,

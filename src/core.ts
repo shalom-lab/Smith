@@ -58,4 +58,5 @@ export {
 } from "./session/input-queue.js"
 export { SessionHistoryReader, type HistorySearch, type MessageRead, type HistoryMatch,
   type HistorySearchPage, type MessageExcerpt } from "./session/history-reader.js"
-export { SessionNotes, type SessionNoteInput, type SessionNoteSummary, type SessionNote, type SessionNotePage } from "./session/notes.js"
+export { SessionMemory } from "./session/memory.js"
+export type { MemoryEntry, MemoryQuery, MemoryPage, MemoryChange, MemoryStore } from "./interfaces/memory.js"

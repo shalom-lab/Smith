@@ -139,23 +139,6 @@ export const contextUsageSnapshotSchema = z.object({
 /** 记录某种模型配置下估算的上下文占用和测量时间，供会话界面展示。 */
 export type ContextUsageSnapshot = z.infer<typeof contextUsageSnapshotSchema>
 
-export const noteIdSchema = z.string().min(1).max(512)
-
-export const noteInputSchema = z.strictObject({
-  title: z.string().trim().min(1).max(120),
-  body: z.string().min(1).max(4096).refine(text => text.trim().length > 0)
-})
-
-export const noteSummarySchema = z.strictObject({
-  id: noteIdSchema, sequence: z.number().int().positive(), title: noteInputSchema.shape.title,
-  createdAt: z.number().int().nonnegative()
-})
-
-/** 创建一条会话笔记所需的标题和正文。 */
-export type SessionNoteInput = z.infer<typeof noteInputSchema>
-/** 列表中一条笔记的摘要。包含 ID、顺序和标题，按 ID 可以另取正文。 */
-export type SessionNoteSummary = z.infer<typeof noteSummarySchema>
-
 /** 协调同一会话的写入者。需要独占修改时把操作交给 runExclusive，让它持有执行权直到操作完成。 */
 export interface SessionOwnership {
   runExclusive<T>(sessionId: string, action: () => Promise<Result<T>>): Promise<Result<T>>
@@ -298,12 +281,6 @@ export type SessionStatus = {
   | { status: "waiting_user_reply"; pending: Pending }
   | { status: "waiting_approval"; pending: Pick<PendingApproval, "approvalId" | "preview"> & { call: Pick<ToolCall, "id" | "name"> } }
 )
-
-/** 一条完整的会话笔记，在摘要字段之外包含正文。 */
-export interface SessionNote extends SessionNoteSummary { body: string }
-
-/** 一页笔记摘要。用 nextCursor 继续翻页，值为 null 时表示结束。 */
-export interface SessionNotePage { items: SessionNoteSummary[]; nextCursor: number | null }
 
 /** 搜索命中的一条历史消息，给出消息 ID、文字片段及片段起点，方便继续读原文。 */
 export interface HistoryMatch {

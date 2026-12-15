@@ -136,7 +136,7 @@ export type BudgetUnit = typeof budgetUnits[number]
 /** 标明材料来自宿主指令、记忆、计划还是工作区，供内核决定如何放入上下文。 */
 export type ContextSectionKind = "instructions" | "memory" | "plan" | "workspace"
 
-/** 宿主追加的一段材料。只有宿主指令进入系统指令位置，笔记、计划和文件按参考资料传给模型。 */
+/** 宿主追加的一段材料。只有宿主指令进入系统指令位置，记忆、计划和文件按参考资料传给模型。 */
 export interface ContextSection { readonly kind: ContextSectionKind; readonly content: string }
 
 /** 动态读取材料时传入的会话、任务及用途。mode 区分界面预览和实际发送请求。 */

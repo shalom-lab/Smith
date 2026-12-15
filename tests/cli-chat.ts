@@ -109,27 +109,27 @@ test("an initial CLI argument and later input share one model history until /exi
 
 test("stdin supplies the first turn, tool answers, approval, and another turn before EOF", async () => {
   const output = await runChat([], "\nSmith\n1\ny\nHi\n1\ny\n", true)
-  assert.match(output, /字符数（Unicode 码点）：5。 已写入本次运行的笔记本，第 1 条/)
-  assert.match(output, /字符数（Unicode 码点）：2。 已写入本次运行的笔记本，第 2 条/)
+  assert.match(output, /字符数（Unicode 码点）：5。 已保存到会话记忆/)
+  assert.match(output, /字符数（Unicode 码点）：2。 已保存到会话记忆/)
 })
 
-test("CLI discovers notebook tools, approves an append, reads the same note and prints progress", async () => {
-  function installNotebookModel() {
+test("CLI saves, searches and recalls session memory after approval", async () => {
+  function installMemoryModel() {
     let turn = 0
     globalThis.fetch = async (_url, init) => {
       const { messages, tools } = JSON.parse(String(init?.body))
       const last = messages.at(-1)
       const result = last.role === "tool" ? JSON.parse(last.content) : undefined
       const visible = tools.map((spec: { function: { name: string } }) => spec.function.name)
-      console.log("NOTEBOOK " + JSON.stringify({ visible, result }))
+      console.log("MEMORIES " + JSON.stringify({ visible, result }))
       const call = (name: string, args: object) => ({ name, arguments: JSON.stringify(args) })
       const calls = [
         [call("search_tools", { limit: 32 })],
-        ["list_notes", "read_note", "report_status"].map(name => call("expand_tool", { name })),
-        [call("append_note", { note: "批准保存的正文" })],
-        [call("list_notes", {})],
-        [call("read_note", { id: result?.data?.items?.[0]?.id })],
-        [call("report_status", { text: "笔记核对完毕" })]
+        ["search_memory", "delete_memory", "report_status"].map(name => call("expand_tool", { name })),
+        [call("save_memory", { key: "决定", value: "批准保存的正文" })],
+        [call("search_memory", {})],
+        [call("search_memory", { query: "保存" })],
+        [call("report_status", { text: "记忆核对完毕" })]
       ][turn++]
       const delta = calls ? { tool_calls: calls.map((fn, index) => ({
         index, id: "call-" + turn + "-" + index, type: "function", function: fn
@@ -140,32 +140,33 @@ test("CLI discovers notebook tools, approves an append, reads the same note and 
       })
     }
   }
-  const output = await runChat([], "/tools\n核对笔记\ny\n/exit\n", true, installNotebookModel)
+  const output = await runChat([], "/tools\n核对记忆\ny\n/exit\n", true, installMemoryModel)
   const lines = output.split(/\r?\n/)
-  const steps = lines.filter(line => line.startsWith("NOTEBOOK ")).map(line => JSON.parse(line.slice(9)))
+  const steps = lines.filter(line => line.startsWith("MEMORIES ")).map(line => JSON.parse(line.slice(9)))
   assert.equal(steps.length, 7)
   const [first, searched, expanded, appended, listed, read, reported] = steps
-  for (const name of ["list_notes", "read_note", "report_status"]) {
+  for (const name of ["search_memory", "delete_memory", "report_status"]) {
     assert.ok(lines.some(line => line.startsWith(name + " [builtin]")))
     assert.ok(!first.visible.includes(name) && !searched.visible.includes(name))
     assert.ok(searched.result.data.items.some((item: { name: string }) => item.name === name))
     assert.ok(expanded.visible.includes(name))
   }
-  assert.ok(lines.includes("将以下内容存入本次运行的笔记本：批准保存的正文"))
-  assert.match(appended.result.data, /第 1 条/)
-  const [note] = listed.result.data.items
+  assert.match(output, /保存当前会话记忆/)
+  assert.deepEqual(appended.result.data, { key: "决定", deleted: false })
+  const [entry] = listed.result.data.items
   assert.equal(listed.result.data.items.length, 1)
-  assert.deepEqual(read.result.data, { ...note, body: "批准保存的正文" })
+  assert.deepEqual(entry, { key: "决定", value: "批准保存的正文" })
+  assert.deepEqual(read.result.data.items, [entry])
   assert.ok(reported.result.ok)
-  assert.ok(lines.includes("笔记核对完毕") && lines.includes("验收完成"))
+  assert.ok(lines.includes("记忆核对完毕") && lines.includes("验收完成"))
 })
 
 test("a pending question or approval can end the chat normally", async () => {
   const duringQuestion = await runChat(["Smith"], "/exit\n", false)
   assert.match(duringQuestion, /想统计哪一项/)
   const duringApproval = await runChat(["Smith"], "1\n", true)
-  assert.match(duringApproval, /将以下内容存入本次运行的笔记本/)
-  assert.doesNotMatch(duringApproval, /已写入本次运行的笔记本/)
+  assert.match(duringApproval, /保存当前会话记忆/)
+  assert.doesNotMatch(duringApproval, /已保存到会话记忆/)
 })
 
 test("CLI workspace files require an explicit root, can be discovered, and edit the disk only upon approval", async () => {

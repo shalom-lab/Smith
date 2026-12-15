@@ -39,11 +39,11 @@
 | 工具组 | 状态与用途 |
 | --- | --- |
 | 计划 | `PlanStore` 按会话和执行 ID 保存带版本的步骤。步骤状态为 pending、in_progress、completed；更新已有计划时核对版本 |
-| 历史与笔记 | 历史工具查询已有消息，笔记工具显式存取当前会话的笔记 |
+| 历史与记忆 | 历史工具查询已有消息，记忆工具显式存取当前会话的记忆 |
 | 文件 | 单工作区工具绑定一个文件接口；项目工具还要核对任务可访问的目录与权限 |
 | MCP | 宿主装配 MCP 连接，将远端工具目录接入注册表，再经同一套授权与作用域调用 |
 
-[计划工具](https://github.com/shalom-lab/Smith/blob/83b3636/src/tools/plan.ts) · [历史](https://github.com/shalom-lab/Smith/blob/83b3636/src/tools/history.ts) · [笔记](https://github.com/shalom-lab/Smith/blob/83b3636/src/tools/notes.ts) · [MCP 接入](https://github.com/shalom-lab/Smith/blob/83b3636/src/tools/mcp-host.ts)
+[计划工具](https://github.com/shalom-lab/Smith/blob/83b3636/src/tools/plan.ts) · [历史](https://github.com/shalom-lab/Smith/blob/83b3636/src/tools/history.ts) · [记忆](https://github.com/shalom-lab/Smith/blob/main/src/tools/memory.ts) · [MCP 接入](https://github.com/shalom-lab/Smith/blob/83b3636/src/tools/mcp-host.ts)
 
 ### 计划怎样更新
 
@@ -64,11 +64,11 @@
 
 写入成功后版本变为 1。如果另一个执行者已更新同一计划，旧版本返回 409，需要重新读取再合并。计划步骤描述工作进度；外部文件是否真的写入，要核对文件工具的执行回执。
 
-### 什么时候读历史，什么时候存笔记
+### 什么时候读历史，什么时候存记忆
 
-> **通俗解释**：找以前说过什么就搜索历史；要长期记住一个确定的决定，就保存成笔记。
+> **通俗解释**：找以前说过什么就搜索历史；要长期记住一个确定的决定，就保存成记忆。
 
-要找「用户最早怎么描述这个需求」，先用 `search_history` 取匹配项，再将消息 ID 交给 `read_message`。要保留「这份报告统一使用哪个标题」这样的明确决定，可以通过 `save_note` 追加带标题的会话笔记。之后用 `list_notes` 分页找笔记 ID，再用 `read_note` 读取正文。在当前会话查不到该笔记会返回 404。
+要找「用户最早怎么描述这个需求」，先用 `search_history` 取匹配项，再将消息 ID 交给 `read_message`。要保留「这份报告统一使用哪个标题」这样的明确决定，可用 `save_memory` 以“报告标题”为键保存，后续同键更新。通过 `search_memory` 检索，用 `delete_memory` 删除。
 
 ### MCP 的两个方向
 
