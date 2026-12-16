@@ -36,3 +36,4 @@ export { registerStatusTool, registerDiagnosticsTool, registerModelCatalogTool }
 export { registerPromptPresetTools } from "./tools/prompt-presets.js"
 export * from "./orchestration.js"
 export * from "./host.js"
+export { OpenAICompatibleEmbeddings } from "./model/embeddings.js"

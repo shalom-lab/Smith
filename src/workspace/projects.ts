@@ -45,16 +45,22 @@ export type ProjectDeletion = {
   retained: number
 }
 
+interface ProjectResource { removeProject(id: string): Promise<Result<void>> }
+
 /** Stores only project membership and access policy. The host owns the underlying files and handles. */
 export class ProjectManager implements Manager {
+  private readonly resource?: ProjectResource
   private readonly store: ProjectStore
   private readonly events?: EventSink
   private readonly sessions?: Pick<SessionDirectoryStore, "read">
   private readonly sessionLinks?: Pick<SessionDirectoryStore, "read">
 
-  constructor(store: ProjectStore, events?: EventSink, sessions?: Pick<SessionDirectoryStore, "read">)
+  constructor(store: ProjectStore, events?: EventSink, sessions?: Pick<SessionDirectoryStore, "read">, resource?: ProjectResource)
   constructor(storage: IStorage, owner?: SessionOwnership, events?: EventSink, sessions?: Pick<SessionDirectoryStore, "read">)
-  constructor(storage: ProjectStore | IStorage, ownerOrEvents?: SessionOwnership | EventSink, eventsOrSessions?: EventSink | Pick<SessionDirectoryStore, "read">, sessions?: Pick<SessionDirectoryStore, "read">) {
+  constructor(storage: ProjectStore | IStorage, ownerOrEvents?: SessionOwnership | EventSink, eventsOrSessions?: EventSink | Pick<SessionDirectoryStore, "read">,
+    resource?: Pick<SessionDirectoryStore, "read"> | ProjectResource) {
+    if (resource && "removeProject" in resource) this.resource = resource
+    const sessions = resource && "read" in resource ? resource : undefined
     this.store = "edit" in storage ? storage : new StoredProjects(storage,
       ownerOrEvents && "runExclusive" in ownerOrEvents ? ownerOrEvents : undefined)
     this.events = ownerOrEvents && "emit" in ownerOrEvents ? ownerOrEvents : eventsOrSessions && "emit" in eventsOrSessions ? eventsOrSessions : undefined
@@ -271,6 +277,13 @@ export class ProjectManager implements Manager {
       const sessions = await this.sessions.read()
       if (!sessions.ok) return sessions
       if (sessions.data.some(s => s.projectId === id)) return failure("请先移出或删除项目中的会话", 409)
+      if (this.resource) {
+        const current = await this.record(id)
+        if (!current.ok) return current
+        if (expectedVersion !== undefined && current.data.version !== expectedVersion) return failure("项目已变化，请重新确认", 409)
+        const cleared = await this.resource.removeProject(id)
+        if (!cleared.ok) return cleared
+      }
       return this.edit(items => {
         const index = items.findIndex(p => p.id === id)
         if (expectedVersion !== undefined && items[index]?.version !== expectedVersion)

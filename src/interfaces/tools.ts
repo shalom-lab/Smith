@@ -105,6 +105,7 @@ export type BoundExecutionScope = ExecutionScope & { readonly taskId: string; re
 
 /** 工具执行时收到的上下文。operationId 用于核实操作结果，invoke 可调用获准的其他工具。 */
 export interface OperationContext {
+  readonly allowNetwork?: boolean
   /** 同一次操作在中断和恢复时使用的标识，供工具核实它是否已经执行。 */
   operationId: string
   readonly execution?: BoundExecutionScope

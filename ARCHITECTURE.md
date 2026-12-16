@@ -43,7 +43,7 @@ export function createSmith(
 }
 ```
 
-**`examples/` 是参考宿主，不是内核。** `npm run smith` 跑的 CLI 演示如何组装 Smith；产品代码应复制其装配思路，而不是依赖 `examples` 目录。当前 CLI 由 `SessionManager` 新建会话 ID，`MemorySessions` 保存对话，`SessionMemory` 和 `PlanStore` 使用进程内的 `MemoryStorage`，SQLite 保存跨进程复用的提示词预设。CLI 订阅当前会话的 `tool_progress` 并显示进度。离线演示与模型共用内核记忆工具。诊断日志与多模型目录由需要它们的宿主装配。[CLI 宿主](examples/smith.ts) · [CLI 工具](examples/cli-tools.ts) · [预设存储](examples/cli-presets.ts)
+**`examples/` 是参考宿主，不是内核。** `npm run smith` 跑的 CLI 演示如何组装 Smith；产品代码应复制其装配思路，而不是依赖 `examples` 目录。当前 CLI 由 `SessionManager` 新建会话 ID，`MemorySessions` 保存对话，`StoredMemory` 和 `PlanStore` 使用进程内的 `MemoryStorage`，SQLite 保存跨进程复用的提示词预设。CLI 订阅当前会话的 `tool_progress` 并显示进度。离线演示与模型共用内核记忆工具。诊断日志与多模型目录由需要它们的宿主装配。[CLI 宿主](examples/smith.ts) · [CLI 工具](examples/cli-tools.ts) · [预设存储](examples/cli-presets.ts)
 
 ### 公共导出分层
 
@@ -171,7 +171,7 @@ CLI 按最近轮次向前取页，并为模型输出预留空间。当前轮的�
 | 模块与注册入口 | 模型能做什么 | 范围 |
 | --- | --- | --- |
 | 会话 · `registerHistoryTools(registry, reader)` | `search_history` 按字面检索，`read_message` 按稳定 ID 分段读正文 | 当前会话中用户和助手的文本，含已裁出模型上下文的消息 |
-| 记忆 · `SmithOptions.memory` | `save_memory` 按键保存或更新，`search_memory` 检索，`delete_memory` 遗忘 | 限当前会话。允许检索时最多自动召回 3 条，变更默认需要审批 |
+| 记忆 · `SmithOptions.memory` | `save_memory` 按键保存或更新，`search_memory` 检索，`delete_memory` 遗忘 | 会话、项目、用户。允许检索时按相关性最多召回 3 条，变更默认需要审批 |
 | 工作区 · `registerFileTools(registry, files)` | `list_files` 按层列目录，`read_file` 分段读文本，`edit_file` 在指定版本上替换唯一匹配的原文，`write_file` 新建或替换全文 | 宿主绑定一个根目录并分别授权。CLI 与 Smith Web 默认对两种修改请求审批。列目录取决于驱动是否提供 `listDirectory`。 |
 | 会话 · `registerSessionFileTools(registry, chats.workspaces, sessionId, resolveWorkspace, binding?)` | 文件工具使用会话的有效目录 | 项目目录优先，会话直接关联可扩展范围。新任务调用 `chats.workspaces.snapshot(sessionId)`，文件访问时复查权限。 |
 | 项目 · `registerProjectFileTools(registry, projects, projectId, resolveWorkspace, binding?)` | 上述文件工具可选传 `mountId`，`list_mounts` 分页列出本任务可用的目录和权限 | 项目会话保存 `projectId`，宿主将获准根目录的 `workspaceId` 解析为 `WorkspaceFiles`。省略 `mountId` 时使用该项目的主目录。 |
@@ -183,7 +183,7 @@ CLI 按最近轮次向前取页，并为模型输出预留空间。当前轮的�
 
 文件工具与宿主编辑器可以共享 `withWorkspaceEvents(files, workspaceId, events)` 返回的端口。底层驱动成功提交后，端口发布 `workspace_files_changed`，其中的 `workspaceId` 标识实际文件空间。浏览器宿主把这个 ID 通知到同站点的其他标签页，各页面按当前授权重新读文件列表或正文。新建、局部编辑和整文替换都走同一个 `writeText` 提交点。[文件端口](src/workspace/files.ts) · [宿主示例](docs/创建与运行Agent.md#给-agent-一个工作区)
 
-CLI 默认装配了会话、记忆、进度、用户快捷提示词和计划。用户快捷提示词使用当前用户跨会话共享的目录，子 Agent 只有获得相应工具授权后才能读取。其他宿主可把记忆接到自己的 `IStorage`，把同一 `SessionMemory` 实例加入 `SessionManager` 的资源列表，删除会话时一起清理。[宿主接入示例](docs/创建与运行Agent.md#给-agent-开放会话历史与记忆)
+CLI 默认装配了会话、记忆、进度、用户快捷提示词和计划。用户快捷提示词使用当前用户跨会话共享的目录，子 Agent 只有获得相应工具授权后才能读取。其他宿主可把记忆接到自己的 `IStorage`，把同一 `StoredMemory` 实例加入 `SessionManager` 的资源列表，删除会话时一起清理。[宿主接入示例](docs/创建与运行Agent.md#给-agent-开放会话历史与记忆)
 
 工具目录按「功能分类 → 工具」组织，每个工具只有一个 `category`。例如 `file` 收录工作区读写，`history` 收录历史检索，`memory` 收录会话记忆。宿主可以声明新的单层分类，旧注册默认归 `other`。`source.kind` 独立记录实现来源，包括 Smith 内置 `builtin`、宿主本地 `local` 和保留命名空间及原始工具名的 `mcp`。同一类可以包含多种来源。MCP 分类由宿主在安装时指定。[工具注册表](src/tools/registry.ts) · [MCP 注册](src/tools/mcp.ts)
 

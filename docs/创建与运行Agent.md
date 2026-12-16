@@ -121,10 +121,10 @@ if (last.ok && last.data) console.log(last.data.modelName, last.data.usage)
 在内核创建时传入 `memory.store` 即可装配会话记忆。省略 `memory` 时不注册相关工具，也不读取会话记忆。模型绑定沿用上文的 `binding`，调用工具需要支持工具的模型。
 
 ```ts
-import { Smith, MemoryStorage, SessionMemory, SessionHistoryReader,
+import { Smith, MemoryStorage, StoredMemory, SessionHistoryReader,
   registerHistoryTools, standardToolGrants } from "smith-agent-harness"
 
-const memory = new SessionMemory(new MemoryStorage())
+const memory = new StoredMemory(new MemoryStorage())
 const app = new Smith({ currentModel: () => binding, memory: { store: memory } })
 const registered = registerHistoryTools(app.registry, new SessionHistoryReader(app.sessions))
 if (!registered.ok) throw new Error(registered.msg)
@@ -133,9 +133,9 @@ const agent = app.open({ sessionId: "chat-001", systemPrompt: "你是 Smith。",
 
 `save_memory({ key, value })` 保存或更新一个键，`delete_memory({ key })` 遗忘一条。默认都需审批。键区分大小写，键和值去掉首尾空白后最多分别为 80 和 512 个 UTF-16 代码单元。`search_memory({ query, cursor, limit })` 对键和值做不区分大小写的子串匹配，省略 query 时按最近变更排序。每页默认 8 条，最多 16 条。
 
-允许模型直接检索时，内核在每次上下文预览和实际请求时最多取最近 3 条，作为可裁剪的参考资料。切到其他模型时，这些资料也会随请求发给新提供方。将检索改为询问、禁用或仅内部使用会关闭自动召回。Plan 只允许检索。清空历史保留记忆，删除记忆不会抹去历史消息中的原文。
+允许模型直接检索时，内核从会话、项目和用户的授权范围内按相关性最多取 3 条，作为可裁剪的参考资料。切到其他模型时，这些资料也会随请求发给新提供方。将检索改为询问、禁用或仅内部使用会关闭自动召回。Plan 只允许检索。清空历史保留记忆，删除记忆不会抹去历史消息中的原文。
 
-持久化宿主可使用 `new SessionMemory(storage, owner, events)`，把同一实例加入 `SessionManager` 的资源列表，以便删除会话时清理。多窗口使用共享锁。存储保留最近 64 次变更的操作标识和摘要，无法核实的旧操作返回 unknown。宿主可订阅 `memory_changed`，事件只携带会话标识和动作。
+持久化宿主可使用 `new StoredMemory(storage, owner, events)`，把同一实例加入 `SessionManager` 的资源列表，以便删除会话时清理。多窗口使用共享锁。存储保留最近 64 次变更的操作标识和摘要，无法核实的旧操作返回 unknown。宿主可订阅 `memory_changed`，事件只携带范围标识和动作。
 
 ## 按工具分类给角色授权
 

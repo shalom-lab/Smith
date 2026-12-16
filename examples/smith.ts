@@ -12,7 +12,7 @@ import { EventBus } from "../src/core/events.js"
 import { SessionManager } from "../src/session/manager.js"
 import { MemorySessions } from "../src/session/store.js"
 import { MemoryStorage } from "../src/storage/storage.js"
-import { SessionMemory } from "../src/session/memory.js"
+import { StoredMemory } from "../src/session/memory.js"
 import { memoryEntrySchema } from "../src/interfaces/memory.js"
 import { PlanStore } from "../src/tools/plan.js"
 import { NodeWorkspaceFiles } from "../src/workspace/node.js"
@@ -152,7 +152,7 @@ async function main() {
   const sessions = new MemorySessions(events)
   const presets = openCliPresets(events)
   const storage = new MemoryStorage()
-  const memory = new SessionMemory(storage, sessions.ownership, events)
+  const memory = new StoredMemory(storage, sessions.ownership, events)
   const smith = new Smith({ currentModel: () => binding, events, sessions, memory: { store: memory } })
   const plans = new PlanStore(storage, sessions.ownership!)
   const chats = new SessionManager(storage, sessions, presets.system, [memory, plans], events)

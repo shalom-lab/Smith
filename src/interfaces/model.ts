@@ -141,6 +141,7 @@ export interface ContextSection { readonly kind: ContextSectionKind; readonly co
 
 /** 动态读取材料时传入的会话、任务及用途。mode 区分界面预览和实际发送请求。 */
 export interface ContextSectionScope {
+  readonly input: string
   readonly sessionId: string
   readonly taskId?: string
   readonly mode: "preview" | "request"

@@ -23,7 +23,7 @@
 │  ├─ 【内核侧】SessionManager + StoredSessions   管理会话目录，保存执行状态
 │  ├─ 【内核侧】ProjectManager            管理项目及其目录挂载
 │  ├─ 【Web 侧】WebWorkspaces             接入网页端的工作目录
-│  └─ 【内核侧】SessionMemory / PlanStore / PromptManager
+│  └─ 【内核侧】StoredMemory / PlanStore / PromptManager
 │                                      保存记忆、计划和提示词预设
 └─ 【Web 侧】smithFor(sessionId)                  网页端按会话缓存 Smith，删除会话时释放
    └─ 【内核侧】Smith                     Web 在此创建内核实例

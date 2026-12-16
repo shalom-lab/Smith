@@ -25,8 +25,15 @@ export async function modelContext(
   const prompt = options.mode === "plan"
     ? state.prompt + "\n\n[Plan] 当前为规划模式。只分析需求、读取资料、提问和制定计划。不得修改文件、执行外部变更或委派执行。可用 plan 记录本任务的步骤。最终回复列出可执行步骤和验证方式，等待用户切换到执行模式。"
     : state.prompt
+  let input = preview?.draft ?? ""
+  if (!preview && typeof contextSections === "function") {
+    for (let i = state.history.length - 1; i >= 0; i--) {
+      const row = state.history[i]
+      if (row.role === "user") { input = row.content; break }
+    }
+  }
   const materials = typeof contextSections === "function"
-    ? await contextSections({ sessionId, taskId: preview ? undefined : state.taskId, signal, mode: preview ? "preview" : "request" })
+    ? await contextSections({ sessionId, input, taskId: preview ? undefined : state.taskId, signal, mode: preview ? "preview" : "request" })
     : contextSections ?? []
   signal.throwIfAborted()
   const draft: Message[] = preview?.draft ? [{ role: "user", content: preview.draft }] : []

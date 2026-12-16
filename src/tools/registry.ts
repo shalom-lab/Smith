@@ -317,7 +317,7 @@ export class ToolRegistry {
       const stillAllowed = () => allowed() && (approvedToken !== undefined || permission(name) === "allow")
       let active = true
       let sequence = 0
-      const context: OperationContext = { operationId, execution, invoke(child, input) {
+      const context: OperationContext = { operationId, execution, allowNetwork: policy.allowNetwork, invoke(child, input) {
         return dispatch(child, input, expanded, signal, progress, operationId + "/" + (++sequence),
           [...path, name], () => active && stillAllowed(), undefined, execution)
       } }

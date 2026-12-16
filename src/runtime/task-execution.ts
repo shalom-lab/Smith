@@ -221,6 +221,7 @@ export class TaskExecution {
       if (!completed.ok) return completed
       if (completed.data === false) continue
       emitRuntime(services, round.data.status === "truncated" ? "output_truncated" : "done", round.data.text)
+      if (round.data.status === "done" && state.taskId) this.options.onTaskComplete?.(state.taskId, round.data.text)
       return success(round.data)
     }
   }

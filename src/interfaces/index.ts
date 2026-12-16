@@ -24,7 +24,7 @@ export type {
   HistoryMatch, HistorySearchPage, MessageExcerpt, NewSession, SessionMeta, SessionWorkspace, SessionWorkspaces, InputQueueEntry,
   AgentMode, InputRoute, ContextUsageSnapshot, HistorySearch, MessageRead
 } from "./session.js"
-export type { MemoryEntry, MemoryQuery, MemoryPage, MemoryChange, MemoryStore } from "./memory.js"
+export type { MemoryEntry, MemoryQuery, MemoryPage, MemoryChange, MemoryStore, MemoryOwner, MemoryScope, MemoryOptions, MemoryExtractor, EmbeddingProvider, VectorIndex, MemorySnapshot } from "./memory.js"
 export type {
   JsonValue, StorageChange, IStorage, SQLiteDatabase, IndexedDBOptions, HostStorage
 } from "./storage.js"

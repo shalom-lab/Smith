@@ -1,62 +1,88 @@
 import { failure, success } from "../core/result.js"
-import { memoryDeleteSchema, memoryEntrySchema, memoryQuerySchema,
-  type MemoryChange, type MemoryEntry, type MemoryStore } from "../interfaces/memory.js"
-import type { ContextSections } from "../interfaces/model.js"
-import type { BoundExecutionScope, GuardedTool, ScopedTools, OperationOutcome } from "../interfaces/tools.js"
+import { memoryDeleteSchema, memoryEntrySchema, memoryQuerySchema, memoryScopeSchema,
+  type MemoryChange, type MemoryEntry, type MemoryScope, type MemoryOptions } from "../interfaces/memory.js"
+import type { BoundExecutionScope, GuardedTool, OperationOutcome } from "../interfaces/tools.js"
 import type { Result } from "../interfaces/result.js"
+import { owners, rank } from "../memory/retrieval.js"
 import { smithToolCategories } from "./categories.js"
 import { boundGuardRevision, STALE_APPROVAL, type ToolRegistry } from "./registry.js"
 
-const unbound = () => failure("记忆工具需要绑定当前会话和任务")
-const bound = (scope?: BoundExecutionScope): scope is BoundExecutionScope => Boolean(scope?.sessionId && scope.taskId)
+const unavailable = () => failure("当前任务未获此记忆范围", 403)
 const receipt = (change: MemoryChange) => ({ key: change.key, deleted: change.value === null })
+const scope = memoryScopeSchema.optional().describe("默认 session，project 和 user 需由宿主开放")
+const saveSchema = memoryEntrySchema.extend({ scope })
+const deleteSchema = memoryDeleteSchema.extend({ scope })
+type Mutation = { key: string; scope?: MemoryScope } & Partial<MemoryEntry>
+function mutation({ scope: _scope, ...entry }: Mutation): MemoryChange {
+  return entry.value === undefined ? { key: entry.key, value: null } : { ...entry, value: entry.value }
+}
 
-export function registerMemoryTools(registry: ToolRegistry, store: MemoryStore, approvalScope?: string) {
+export function registerMemoryTools(registry: ToolRegistry, options: MemoryOptions) {
+  const { store, approvalScope } = options
   const binding = approvalScope === undefined ? undefined : { approvalScope }
+  async function resolve(execution?: BoundExecutionScope, scope: MemoryScope = "session") {
+    if (!execution?.sessionId || !execution.taskId) return
+    return (await owners(options, execution.sessionId)).find(o => o.scope === scope)
+  }
   return registry.registerBuiltinGroup(smithToolCategories.memory, group => {
-    const search = group.register("search_memory", "检索当前会话记忆。按键或内容匹配，省略 query 返回最近记忆，使用 nextCursor 翻页。",
-      memoryQuerySchema, async (query, _signal, _progress, { execution }) =>
-        bound(execution) ? store.search(execution.sessionId, query) : unbound(), undefined, { readOnly: true })
+    const search = group.register("search_memory", "检索记忆。按键、内容或语义匹配，省略 query 返回最近记忆，使用 nextCursor 翻页。",
+      memoryQuerySchema.extend({ scope }), async ({ scope, ...query }, signal, _progress, { execution, allowNetwork }) => {
+        const owner = await resolve(execution, scope)
+        if (!owner) return unavailable()
+        if (allowNetwork === false || !options.embedding || !query.query) return store.search(owner, query)
+        const result = await store.snapshot(owner)
+        if (!result.ok) return result
+        const ranked = await rank(options, result.data.items.map(item => ({ ...item, scope: owner.scope })), query.query, signal, false, true)
+        const current = await resolve(execution, scope)
+        if (!current || current.id !== owner.id) return unavailable()
+        const latest = await store.snapshot(current)
+        if (!latest.ok) return latest
+        if (latest.data.revision !== result.data.revision) return failure("记忆已更新，请重新检索", 409)
+        const { cursor = 0, limit = 8 } = query
+        return success({ items: ranked.slice(cursor, cursor + limit), nextCursor: cursor + limit < ranked.length ? cursor + limit : null })
+      }, undefined, { readOnly: true })
     if (!search.ok) return search
 
-    function guard<T extends { key: string }>(name: string, normalize: (args: T) => MemoryChange):
-      GuardedTool<T, ReturnType<typeof receipt>> {
+    function guard(name: string): GuardedTool<Mutation, ReturnType<typeof receipt>> {
       return {
-        revision: boundGuardRevision("smith." + name + "/1", binding),
+        revision: boundGuardRevision("smith." + name + "/2", binding),
         async prepare(args, _signal, execution) {
-          if (!bound(execution)) return unbound()
-          const current = await store.revision(execution.sessionId)
+          const target = await resolve(execution, args.scope)
+          if (!target) return unavailable()
+          const current = await store.snapshot(target)
           if (!current.ok) return current
-          const change = normalize(args)
-          const action = change.value === null ? "删除当前会话记忆" : "保存当前会话记忆，同名内容会被替换"
-          return success({ preview: action + "\n" + JSON.stringify(args, null, 2),
-            preconditionToken: JSON.stringify([current.data, change.key, change.value]) })
+          const change = mutation(args)
+          const label = { session: "当前会话", project: "当前项目", user: "用户" }[target.scope]
+          const action = change.value === null ? "删除" + label + "记忆" : "保存" + label + "记忆，同名内容会被替换"
+          return success({ preview: action + "\n" + JSON.stringify(change, null, 2),
+            preconditionToken: JSON.stringify([current.data.revision, target, change]) })
         },
         async executeApproved(args, token, signal, _progress, { execution, operationId }) {
-          if (!bound(execution)) return unbound()
-          const change = normalize(args)
-          const [revision, key, value] = JSON.parse(token)
-          if (typeof revision !== "string" || key !== change.key || value !== change.value)
-            return failure("记忆变更与审批内容不符", STALE_APPROVAL)
-          const saved = await store.change(execution.sessionId, change, { operationId, revision, signal })
+          const target = await resolve(execution, args.scope)
+          if (!target) return unavailable()
+          const change = mutation(args)
+          const [revision] = JSON.parse(token)
+          if (typeof revision !== "string" || token !== JSON.stringify([revision, target, change]))
+            return failure("记忆范围或变更与审批内容不符", STALE_APPROVAL)
+          const saved = await store.change(target, change, { operationId, revision, signal })
           return saved.ok ? success(receipt(change)) : saved
         }
       }
     }
-    const save = group.registerGuarded("save_memory", "保存当前会话记忆。用稳定的键记录简短事实或约定，同名即更新。",
-      memoryEntrySchema, guard("save_memory", (entry: MemoryEntry) => entry))
+    const save = group.registerGuarded("save_memory", "保存记忆。同一范围内按键更新，可指定类型和置顶。",
+      saveSchema, guard("save_memory"))
     if (!save.ok) return save
-    const forget = group.registerGuarded("delete_memory", "按键删除当前会话的一条记忆。",
-      memoryDeleteSchema, guard("delete_memory", ({ key }) => ({ key, value: null })), { capabilities: ["delete"] })
+    const forget = group.registerGuarded("delete_memory", "按范围和键删除一条记忆。",
+      deleteSchema, guard("delete_memory"), { capabilities: ["delete"] })
     if (!forget.ok) return forget
-
     for (const name of ["save_memory", "delete_memory"]) {
       const result = group.registerOutcomeCheck(name, async (args, operationId, _signal, execution): Promise<Result<OperationOutcome>> => {
-        if (!bound(execution)) return unbound()
-        const parsed = (name === "save_memory" ? memoryEntrySchema : memoryDeleteSchema).safeParse(args)
+        const parsed = (name === "save_memory" ? saveSchema : deleteSchema).safeParse(args)
         if (!parsed.success) return failure(parsed.error.message)
-        const change = { value: null, ...parsed.data }
-        const committed = await store.committed(execution.sessionId, operationId, change)
+        const owner = await resolve(execution, parsed.data.scope)
+        if (!owner) return unavailable()
+        const change = mutation(parsed.data)
+        const committed = await store.committed(owner, operationId, change)
         if (!committed.ok) return committed
         return success(committed.data ? { status: "completed", result: success(receipt(change)) } : { status: "unknown" })
       })
@@ -64,18 +90,4 @@ export function registerMemoryTools(registry: ToolRegistry, store: MemoryStore, 
     }
     return success(undefined)
   })
-}
-
-/** The same live read grant controls recall in requests and usage previews. */
-export function withMemory(store: MemoryStore, tools: ScopedTools, sections?: ContextSections): ContextSections {
-  const allowed = () => tools.has("search_memory") && tools.permission("search_memory") === "allow"
-  return async scope => {
-    const base = typeof sections === "function" ? await sections(scope) : sections ?? []
-    scope.signal.throwIfAborted()
-    if (!allowed()) return base
-    const recent = await store.search(scope.sessionId, { limit: 3 })
-    scope.signal.throwIfAborted()
-    if (!recent.ok || !recent.data.items.length || !allowed()) return base
-    return [...base, ...recent.data.items.map(item => ({ kind: "memory" as const, content: JSON.stringify(item) }))]
-  }
 }

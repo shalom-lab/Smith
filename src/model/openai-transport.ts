@@ -114,7 +114,7 @@ export abstract class OpenAITransport implements ModelCatalogAdapter {
     })
   }
 
-  protected async request<T>(path: "/chat/completions" | "/responses" | "/models", signal: AbortSignal,
+  protected async request<T>(path: "/chat/completions" | "/responses" | "/models" | "/embeddings", signal: AbortSignal,
     read: (response: Response, signal: AbortSignal) => Promise<Result<T>>, makeBody?: () => string): Promise<Result<T>> {
     let timeout: AbortSignal | undefined
     let phase: "setup" | "fetch" | "response" = "setup"

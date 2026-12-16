@@ -58,5 +58,7 @@ export {
 } from "./session/input-queue.js"
 export { SessionHistoryReader, type HistorySearch, type MessageRead, type HistoryMatch,
   type HistorySearchPage, type MessageExcerpt } from "./session/history-reader.js"
-export { SessionMemory } from "./session/memory.js"
-export type { MemoryEntry, MemoryQuery, MemoryPage, MemoryChange, MemoryStore } from "./interfaces/memory.js"
+export { localMemoryExtractor } from "./memory/extraction.js"
+export { CosineVectorIndex } from "./memory/retrieval.js"
+export { StoredMemory } from "./session/memory.js"
+export type { MemoryEntry, MemoryQuery, MemoryPage, MemoryChange, MemoryStore, MemoryOwner, MemoryScope, MemoryOptions, MemoryExtractor, EmbeddingProvider, VectorIndex, MemorySnapshot } from "./interfaces/memory.js"

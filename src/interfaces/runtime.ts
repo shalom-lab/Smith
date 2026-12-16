@@ -1,4 +1,4 @@
-import type { MemoryStore } from "./memory.js"
+import type { MemoryOptions } from "./memory.js"
 import type { EventBus } from "../core/events.js"
 import type { Delegation } from "./orchestration.js"
 import type { Result } from "./result.js"
@@ -73,6 +73,7 @@ interface CommonOptions {
 /** 创建运行时控制器所需的依赖和限制，包括会话仓库、已授权工具、模型来源和请求次数上限。 */
 export type RuntimeOptions = CommonOptions & ModelSource & {
   sessions: SessionStore
+  onTaskComplete?: (taskId: string, reply: string) => void
   tools: ScopedTools
   maxModelRequests: number
   events?: EventSink
@@ -101,7 +102,7 @@ export interface SmithOptions {
   events?: EventBus
   registry?: ToolRegistry
   /** 省略时不装配记忆工具，也不向模型提供会话记忆。 */
-  memory?: { store: MemoryStore; approvalScope?: string }
+  memory?: MemoryOptions
   logger?: Logger
   onLogFailure?: (message: string) => void
 }

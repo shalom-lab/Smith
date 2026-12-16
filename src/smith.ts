@@ -1,7 +1,9 @@
 import { EventBus } from "./core/events.js"
 import { AgentRuntime } from "./runtime/agent.js"
 import { MemorySessions } from "./session/store.js"
-import { registerMemoryTools, withMemory } from "./tools/memory.js"
+import { memoryContext } from "./memory/context.js"
+import { MemoryJobs } from "./memory/extraction.js"
+import { registerMemoryTools } from "./tools/memory.js"
 import { ToolRegistry } from "./tools/registry.js"
 import { attachLogger } from "./logging/logger.js"
 import { failure, success } from "./core/result.js"
@@ -15,6 +17,7 @@ export class Smith {
   readonly events: EventBus
   readonly sessions: SessionStore
   readonly registry: ToolRegistry
+  private readonly jobs = new MemoryJobs()
   private readonly detachLogger?: () => void
 
   constructor(private readonly options: SmithOptions) {
@@ -22,7 +25,7 @@ export class Smith {
     this.sessions = options.sessions ?? new MemorySessions(this.events)
     this.registry = options.registry ?? new ToolRegistry(this.events)
     if (options.memory) {
-      const installed = registerMemoryTools(this.registry, options.memory.store, options.memory.approvalScope)
+      const installed = registerMemoryTools(this.registry, options.memory)
       if (!installed.ok) throw new Error(installed.msg)
     }
     if (options.logger) this.detachLogger = attachLogger(this.events, options.logger, options.onLogFailure)
@@ -31,9 +34,11 @@ export class Smith {
   open({ grants = new Map(), currentModel, maxModelRequests = 16, allowNetwork, allowDelete, ...session }: SmithSessionOptions) {
     const models = this.options.sessionModels
     const tools = this.registry.scope(grants, { allowNetwork, allowDelete })
+    const memory = this.options.memory
     const runtime = { ...session, requireExisting: session.requireExisting ?? models?.directory.requireExisting,
       maxModelRequests, sessions: this.sessions, events: this.events, tools,
-      contextSections: this.options.memory ? withMemory(this.options.memory.store, tools, session.contextSections) : session.contextSections }
+      ...(memory && memoryContext(allowNetwork === false ? { ...memory, embedding: undefined, extractor: undefined } : memory,
+        this.jobs, this.sessions, session.sessionId, tools, session.contextSections, session.mode === "plan")) }
     if (!models || currentModel) return new AgentRuntime({ ...runtime, currentModel: currentModel ?? this.options.currentModel })
     return new AgentRuntime({ ...runtime, resolveModel: signal => this.resolveSessionModel(session.sessionId, signal) })
   }
@@ -54,5 +59,6 @@ export class Smith {
   }
 
   model() { return this.options.currentModel() }
-  close() { this.detachLogger?.() }
+  flushMemory() { return this.jobs.flush() }
+  close() { this.jobs.close(); this.detachLogger?.() }
 }
