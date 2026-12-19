@@ -1,5 +1,5 @@
 export type { AgentEvent, EventOrigin, AgentStandardEvent, EventSink } from "./events.js"
-export type { WorkerPort, SlashCommand, SlashOutcome, PromptKind, PromptInput, PromptTemplate } from "./host.js"
+export type { WorkerPort, PromptKind, PromptInput, PromptTemplate } from "./host.js"
 export type { LogPage, Logger, LogStore, LogEntry, LogLevel, LogContext, LogFilter } from "./logging.js"
 export type {
   McpToolClient, McpSchemaCompiler, McpCatalogOptions, McpSessionCapability, McpSessionHost

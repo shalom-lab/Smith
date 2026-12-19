@@ -1,6 +1,6 @@
 import { PromptManager, type PromptTemplate } from "../src/config/prompts.js"
 import { failure, success, type Result } from "../src/core/result.js"
-import { SlashCommandRegistry, splitCommand, type SlashOutcome } from "../src/host/slash.js"
+import { SlashCommandRegistry, splitCommand, type SlashOutcome } from "./cli-slash.js"
 import type { ToolInfo } from "../src/tools/registry.js"
 
 const display = (text: string): Result<SlashOutcome> => success({ kind: "display", text })

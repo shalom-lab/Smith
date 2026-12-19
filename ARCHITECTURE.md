@@ -55,7 +55,7 @@ export function createSmith(
 | Adapters | `smith-agent-harness/adapters/openai`、`.../adapters/storage`、`.../workspace/node` | 模型与平台驱动 |
 | MCP | `smith-agent-harness/mcp` | 客户端契约、目录注册、连接管理和 HTTP 适配器 |
 | 多 Agent | `smith-agent-harness/orchestration` | 角色、委派协议、编排器 |
-| 宿主辅助 | `smith-agent-harness/host` | Worker 通信、斜杠命令 |
+| 宿主辅助 | `smith-agent-harness/host` | Worker 通信 |
 
 配置、诊断日志、预置工具仍可从根入口取用。内核和可选模块使用具名导出，新增实现不会自动成为公共 API。
 
@@ -74,9 +74,9 @@ export function createSmith(
 | 应用设置 | `ConfigManager` 经宿主注入的 `IStorage` 读写 JSON，并发布配置变更事件 | CLI 的服务地址和密钥仍由环境配置提供 |
 | 系统预设 | `PromptManager` 的 system 目录 | 新会话复制默认预设的文本。`/preset apply` 显式更改当前空闲会话 |
 | 用户快捷提示词 | `PromptManager` 的 user 目录，有独立的增删改查、默认值和存储键 | `/prompt use` 读取模板，作为一条用户消息发送，可附加本次输入 |
-| 斜杠命令 | 宿主使用 `SlashCommandRegistry` 解析人类输入 | `/help`、`/tools` 直接显示信息，`/prompt use` 产生消息，`/exit` 退出 |
+| 斜杠命令 | CLI 示例在 `examples/` 内解析用户输入 | `/help`、`/tools` 直接显示信息，`/prompt use` 产生消息，`/exit` 退出 |
 
-普通文本直接进入会话。输入 `//help` 可以将字面量 `/help` 发给模型。模板展开后只发送一次，正文中的斜杠不会再次触发命令。未知命令向用户报告。等待回答或审批时，CLI 专门读取答案或批准选择。[命令协议](src/host/slash.ts) · [CLI 路由](examples/cli-commands.ts)
+普通文本直接进入会话。输入 `//help` 可以将字面量 `/help` 发给模型。模板展开后只发送一次，正文中的斜杠不会再次触发命令。未知命令向用户报告。等待回答或审批时，CLI 专门读取答案或批准选择。[CLI 命令解析](examples/cli-slash.ts) · [CLI 路由](examples/cli-commands.ts)
 
 Provider 测连与持久化分两步进行。保存前会再次核对同一个 Provider 的修订。在测连期间，若另一宿主已修改或删除了这项配置，保存返回 `409`，界面可以重新读取并展示当前配置。[配置管理](src/config/providers.ts)
 

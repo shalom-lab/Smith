@@ -99,9 +99,9 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 - **批准写入**　只读 `prepare` 产生预览和目标版本。注册表将目标版本与工具来源、注册身份和修订绑定，再持久化待审批项。宿主可声明稳定的 `revision` 以便重启后验证同一实现，行为改变时应更换修订。热替换、版本不匹配或缺少跨重启身份证据都需重新预览。实际写入由工具原子比较目标版本，变化时返回 `STALE_APPROVAL`。[工具注册表](../src/tools/registry.ts)
 - **MCP 接入**　`McpCatalogOptions.guardFor(remoteName)` 由可信宿主提供远程写操作的预览和条件提交。宿主可通过 `supportsApproval` 判断能否开放逐次审批。目录上限 `maxPages/maxTools` 默认为 64 页、1024 项。第四个参数 `signal` 管理本次目录发现，宿主可另传 `options.connectionSignal` 并在该连接关闭时取消它，让 Smith 移除这条连接仍持有的工具。每次重连使用新的信号。[MCP 接口](../src/tools/mcp.ts)
 
-## 宿主斜杠命令
+## CLI 示例中的斜杠命令
 
-`SlashCommandRegistry.register({name, description, run})` 注册人类输入的命令。`dispatch(input)` 返回 `Promise<Result<SlashOutcome>>`，宿主根据 `kind` 显示本地结果（`display`）、发送一条用户消息（`send`）或退出（`exit`）。普通文本直接发送，`//help` 发送字面量 `/help`。已展开模板的文本直接作为消息消费。CLI 用 `/preset` 管系统模板、用 `/prompt` 管用户快捷提示词，两个命令都调用同一套预设 CRUD。网页也可以将按钮接到这些管理接口。[命令接口](../src/host/slash.ts) · [CLI 命令实现](../examples/cli-commands.ts)
+斜杠命令仅供 CLI 示例使用，库不导出相关接口。`SlashCommandRegistry.register({name, description, run})` 注册人类输入的命令。`dispatch(input)` 返回 `Promise<Result<SlashOutcome>>`，宿主根据 `kind` 显示本地结果（`display`）、发送一条用户消息（`send`）或退出（`exit`）。普通文本直接发送，`//help` 发送字面量 `/help`。已展开模板的文本直接作为消息消费。CLI 用 `/preset` 管系统模板、用 `/prompt` 管用户快捷提示词，两个命令都调用同一套预设 CRUD。网页也可以将按钮接到这些管理接口。[命令接口](../examples/cli-slash.ts) · [CLI 命令实现](../examples/cli-commands.ts)
 
 ## 输入、问答、停止和恢复
 

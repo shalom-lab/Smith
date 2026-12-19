@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { SlashCommandRegistry, type SlashCommand } from "../src/host/slash.js"
+import { SlashCommandRegistry, type SlashCommand } from "../examples/cli-slash.js"
 import { success } from "../src/core/result.js"
 
 const cli = fileURLToPath(new URL("../examples/smith.js", import.meta.url))

@@ -18,7 +18,7 @@ export { StorageWorkspaceFiles } from "./workspace/storage.js"
 export { BrowserDirectoryWorkspaceFiles } from "./workspace/browser-directory.js"
 export { TauriWorkspaceFiles, type TauriWorkspaceFS } from "./workspace/tauri.js"
 
-// Host helpers — optional product wiring (slash commands, workers, config, orchestration)
+// Host helpers — optional product wiring (workers, config, orchestration)
 export {
   ConfigManager, type PromptTemplate, type PromptInput, type PromptKind, PromptManager,
   type ProviderSelection, type ProviderInput, type ProviderInfo, type CredentialResolver,

@@ -17,7 +17,7 @@ Smith 把模型、会话和工具装配成可嵌入的 Agent。宿主可以是�
 | `src/model/`、`src/config/` | 上下文预算、协议编码、供应商配置与模型选择 | [模型与上下文](./models) |
 | `src/tools/` | 工具注册、可见性与权限，文件、计划、笔记和 MCP 工具 | [工具契约](./tools) · [审批实作](./approval-walkthrough) |
 | `src/workspace/` | 项目目录策略、文件版本契约，以及 Node、浏览器和 Tauri 驱动 | [项目与工作区](./workspace) |
-| `src/orchestration/`、`src/host/` | 角色委派、并发调度，以及可选的 Worker 和命令接线 | [多 Agent 与 Worker](./orchestration) |
+| `src/orchestration/`、`src/host/` | 角色委派、并发调度，以及可选的 Worker 通信 | [多 Agent 与 Worker](./orchestration) |
 
 ## 从一次文件修改看模块分工
 

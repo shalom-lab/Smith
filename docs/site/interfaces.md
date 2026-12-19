@@ -49,7 +49,7 @@ import type { LLMAdapter, SessionStore, WorkspaceFiles } from 'smith-agent-harne
 | [事件](./host) | `AgentEvent`、`EventOrigin`、`EventSink` | 把生成、工具调用和等待状态告知订阅方。 |
 | [结果](./host) | `Result<T>` | 调用者根据 `ok` 决定读取数据还是处理失败。 |
 | [日志](./host) | `Logger`、`LogStore` | 宿主可以接收诊断消息，也可以保存下来供以后查询。 |
-| [宿主交互](./orchestration) | `WorkerPort`、`SlashCommand` | 让 Worker 收发消息，让宿主命令处理用户输入。 |
+| [宿主交互](./orchestration) | `WorkerPort` | 让 Worker 收发消息。 |
 
 ## 接口源码
 

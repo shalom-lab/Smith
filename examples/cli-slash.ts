@@ -1,9 +1,23 @@
-import { describe, failure, success } from "../core/result.js"
-import { createResultParser } from "../core/result-schema.js"
-import type { Result } from "../interfaces/result.js"
-import { slashOutcomeSchema, type SlashOutcome, type SlashCommand } from "../interfaces/host.js"
+import { z } from "zod"
+import { describe, failure, success } from "../src/core/result.js"
+import { createResultParser } from "../src/core/result-schema.js"
+import type { Result } from "../src/interfaces/result.js"
 
-export type { SlashOutcome, SlashCommand } from "../interfaces/host.js"
+const slashOutcomeSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("send"), text: z.string() }),
+  z.object({ kind: z.literal("display"), text: z.string() }),
+  z.object({ kind: z.literal("exit") })
+])
+
+/** CLI 执行斜杠命令后的决定。send 把文字作为用户消息发送，display 只显示文字，exit 表示退出。 */
+export type SlashOutcome = z.infer<typeof slashOutcomeSchema>
+
+/** CLI 注册的一条斜杠命令。run 接收命令名之后的文字，返回下一步如何处理。 */
+export interface SlashCommand {
+  name: string
+  description: string
+  run(args: string): Result<SlashOutcome> | Promise<Result<SlashOutcome>>
+}
 
 const parseOutcome = createResultParser(slashOutcomeSchema)
 
