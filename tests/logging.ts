@@ -1,7 +1,7 @@
-import { EventBus } from "../src/core/events.js"
-import { failure, type Result } from "../src/core/result.js"
-import { DiagnosticLogger, StoredLogs, attachLogger, type LogEntry } from "../src/logging/logger.js"
-import { MemoryStorage, type JsonValue } from "../src/storage/storage.js"
+import { EventBus } from "../src/kernel/events.js"
+import { failure, type Result } from "../src/kernel/result.js"
+import { DiagnosticLogger, StoredLogs, attachLogger, type LogEntry } from "../src/host/logging/logger.js"
+import { MemoryStorage, type JsonValue } from "../src/kernel/storage/storage.js"
 
 function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
@@ -182,7 +182,7 @@ try {
 
 const shared = new MemoryStorage()
 function bridge() {
-  return { get: shared.get.bind(shared), set: shared.set.bind(shared), remove: shared.remove.bind(shared) }
+  return { get: shared.get.bind(shared), set: shared.set.bind(shared), remove: shared.remove.bind(shared), applyBatch: shared.applyBatch.bind(shared) }
 }
 const opaqueWriters = [new StoredLogs(bridge()), new StoredLogs(bridge())]
 const bridged = await Promise.all(remote.slice(0, 16).map((entry, i) => opaqueWriters[i % 2].append(entry)))

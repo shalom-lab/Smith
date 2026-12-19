@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { workspaceMountSchema, workspaceMountInputSchema, type WorkspaceMount } from "./workspace.js"
 import type { Result } from "./result.js"
-import type { SessionOwnership } from "./session.js"
+import type { SessionLock } from "./persistence.js"
 
 export const projectNameSchema = z.string().trim().min(1)
 
@@ -40,9 +40,9 @@ export const storedProjectSchema = projectSchema.extend({
       : mount.writeGrantedAt !== null && mount.writeGrantedAt >= mount.attachedAt && mount.writeGrantedAt <= project.version))
 })
 export type StoredProject = z.infer<typeof storedProjectSchema>
-/** edit 在共享存储锁下提交，失败不写入。ownership 同时协调文件操作和权限变更。 */
+/** edit 在共享存储锁下提交，失败不写入。lock 同时协调文件操作和权限变更。 */
 export interface ProjectStore {
-  readonly ownership: SessionOwnership
+  readonly lock: SessionLock
   read(): Promise<Result<StoredProject[]>>
   edit<T>(change: (projects: StoredProject[]) => Result<T>): Promise<Result<T>>
 }

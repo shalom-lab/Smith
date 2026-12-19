@@ -1,13 +1,14 @@
-import { failure } from "../core/result.js"
+import type { SessionLock } from "../interfaces/persistence.js"
+import { failure } from "../kernel/result.js"
 import type { ProjectManager } from "../interfaces/project.js"
 import type { Result } from "../interfaces/result.js"
-import type { SessionDirectoryStore, SessionOwnership } from "../interfaces/session.js"
+import type { SessionDirectoryStore } from "../interfaces/session.js"
 import type { WorkspaceMount } from "../interfaces/workspace.js"
 
 type Link = Pick<WorkspaceMount, "workspaceId" | "builtIn">
 
 /** Serialize competing claims before entering project/session locks. Inheritance creates no link. */
-export async function withWorkspaceLinks<T>(owner: SessionOwnership | undefined,
+export async function withWorkspaceLinks<T>(owner: SessionLock | undefined,
   sessions: Pick<SessionDirectoryStore, "read"> | undefined, projects: Pick<ProjectManager, "list"> | undefined,
   inputs: readonly Link[], work: () => Promise<Result<T>>): Promise<Result<T>> {
   if (!inputs.length) return work()
@@ -15,7 +16,7 @@ export async function withWorkspaceLinks<T>(owner: SessionOwnership | undefined,
   const claims = new Map(inputs.map(m => [m.workspaceId, !!m.builtIn]))
   const ids = [...claims.keys()].sort()
   async function locked(i: number): Promise<Result<T>> {
-    if (i < ids.length) return owner!.runExclusive(JSON.stringify(["smith:workspace-link", ids[i]]), () => locked(i + 1))
+    if (i < ids.length) return owner!.run(JSON.stringify(["smith:workspace-link", ids[i]]), () => locked(i + 1))
     const rows = await sessions?.read()
     if (rows && !rows.ok) return rows
     const catalog = await projects?.list(true)

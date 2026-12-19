@@ -1,9 +1,9 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { failure, success } from "../src/core/result.js"
-import type { Message, ModelBinding, ModelRequest, ToolSpec } from "../src/model/adapter.js"
-import { buildContext } from "../src/model/context.js"
-import { createSummarizingContextBuilder } from "../src/model/summary.js"
+import { failure, success } from "../src/kernel/result.js"
+import type { Message, ModelBinding, ModelRequest, ToolSpec } from "../src/kernel/model/adapter.js"
+import { buildContext } from "../src/kernel/model/context.js"
+import { createSummarizingContextBuilder } from "../src/kernel/model/summary.js"
 import { budgetBinding } from "./fixtures/binding.js"
 
 const tools: ToolSpec[] = [{ name: "host-selected-tool", description: "only the model gets the active grants", inputSchema: {} }]

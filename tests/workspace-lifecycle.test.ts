@@ -6,7 +6,7 @@ function value<T>(result: Result<T>): T { assert.ok(result.ok, result.msg); retu
 
 test("failed final session cleanup stays visible and resumes without retaining a phantom reference", async () => {
   const storage = new MemoryStorage(), sessions = new MemorySessions()
-  const directory = new StoredSessionDirectory(storage, sessions.ownership)
+  const directory = new StoredSessionDirectory(storage, sessions.lock)
   const chats = new SessionManager(directory, sessions)
   const chat = value(await chats.create({ workspaces: [{ workspaceId: "notes", label: "Notes", mode: "read-write" }] }))
   const set = storage.set.bind(storage)
@@ -14,7 +14,7 @@ test("failed final session cleanup stays visible and resumes without retaining a
   storage.set = (key, data) => key === "smith:session-directory" && Array.isArray(data) && data.length === 0 && fail
     ? Promise.resolve(failure("directory unavailable")) : set(key, data)
   assert.equal((await chats.delete(chat.id)).ok, false)
-  assert.equal(value(await sessions.load(chat.id)), null)
+  assert.equal(value(await sessions.read(chat.id)), null)
   assert.equal(value(await chats.list())[0].deleting, true)
   fail = false
   assert.deepEqual(value(await chats.list()), [])
@@ -23,9 +23,9 @@ test("failed final session cleanup stays visible and resumes without retaining a
 
 test("projects can be empty, read-only, restored and deleted after their sessions are moved", async () => {
   const storage = new MemoryStorage(), sessions = new MemorySessions()
-  const directory = new StoredSessionDirectory(storage, sessions.ownership)
-  const projects = new ProjectManager(storage, sessions.ownership, undefined, directory)
-  const chats = new SessionManager(directory, sessions, undefined, [], undefined, projects)
+  const directory = new StoredSessionDirectory(storage, sessions.lock)
+  const projects = new ProjectManager(storage, { lock: sessions.lock, sessions: directory })
+  const chats = new SessionManager(directory, sessions, { projects })
   const project = value(await projects.create("Chat only"))
   assert.deepEqual(project.workspaces, [])
   assert.equal(project.defaultMountId, null)
@@ -65,8 +65,8 @@ test("changing defaults cannot redirect running tasks and removing a default lea
 })
 
 test("direct permission edits revoke old tasks, including upgrades, and archived sessions can release direct links", async () => {
-  const storage = new MemoryStorage(), sessions = new MemorySessions(), projects = new ProjectManager(storage, sessions.ownership)
-  const chats = new SessionManager(storage, sessions, undefined, [], undefined, projects)
+  const storage = new MemoryStorage(), sessions = new MemorySessions(), projects = new ProjectManager(storage, { lock: sessions.lock })
+  const chats = new SessionManager(storage, sessions, { projects })
   const project = value(await projects.create("Group"))
   const chat = value(await chats.create({ projectId: project.id, workspaces: [{ workspaceId: "notes", label: "Notes", mode: "read-only" }] }))
   const mount = chat.workspaces[0], old = value(await chats.workspaces.snapshot(chat.id))
@@ -84,8 +84,8 @@ test("direct permission edits revoke old tasks, including upgrades, and archived
 })
 
 test("built-in mounts retain files by identity but cannot revive an old task grant", async () => {
-  const storage = new MemoryStorage(), sessions = new MemorySessions(), projects = new ProjectManager(storage, sessions.ownership)
-  const chats = new SessionManager(storage, sessions, undefined, [], undefined, projects)
+  const storage = new MemoryStorage(), sessions = new MemorySessions(), projects = new ProjectManager(storage, { lock: sessions.lock })
+  const chats = new SessionManager(storage, sessions, { projects })
   const project = value(await projects.create("Team", { workspaceId: "shared", label: "Shared", builtIn: "enabled" }))
   const chat = value(await chats.create({ projectId: project.id }))
   const ws = chats.workspaces
@@ -107,8 +107,8 @@ test("built-in mounts retain files by identity but cannot revive an old task gra
 })
 
 test("archiving a session preserves history, revokes scopes and stays independent of the project", async () => {
-  const storage = new MemoryStorage(), sessions = new MemorySessions(), projects = new ProjectManager(storage, sessions.ownership)
-  const chats = new SessionManager(storage, sessions, undefined, [], undefined, projects)
+  const storage = new MemoryStorage(), sessions = new MemorySessions(), projects = new ProjectManager(storage, { lock: sessions.lock })
+  const chats = new SessionManager(storage, sessions, { projects })
   const project = value(await projects.create("Team"))
   const chat = value(await chats.create({ projectId: project.id }))
   value(await chats.addMessage(chat.id, { role: "user", content: "keep" }))
@@ -122,15 +122,15 @@ test("archiving a session preserves history, revokes scopes and stays independen
   value(await chats.restore(chat.id))
   assert.equal((await chats.workspaces.listMounts(scope)).code, 403)
   assert.equal(value(await chats.getHistory(chat.id)).length, 1)
-  value(await sessions.inputQueue.append(chat.id, "later", null))
+  value(await sessions.commit(chat.id, { enqueue: [{ id: crypto.randomUUID(), text: "later", taskId: null, createdAt: Date.now() }] }))
   assert.equal((await chats.archive(chat.id)).code, 409)
 })
 
 test("project deletion checks the confirmed scope and removes active and archived members, preserving shared directories", async () => {
   const storage = new MemoryStorage(), sessions = new MemorySessions()
-  const directory = new StoredSessionDirectory(storage, sessions.ownership)
-  const projects = new ProjectManager(storage, sessions.ownership, undefined, directory)
-  const chats = new SessionManager(directory, sessions, undefined, [], undefined, projects)
+  const directory = new StoredSessionDirectory(storage, sessions.lock)
+  const projects = new ProjectManager(storage, { lock: sessions.lock, sessions: directory })
+  const chats = new SessionManager(directory, sessions, { projects })
   const project = value(await projects.create("Book", { workspaceId: "private", label: "Private", builtIn: "enabled" }))
   value(await projects.attach(project.id, { workspaceId: "linked", label: "linked", mode: "read-only" }))
   const first = value(await chats.create({ projectId: project.id }))
@@ -163,23 +163,23 @@ test("project deletion checks the confirmed scope and removes active and archive
 
 test("queued work prevents deleting any project member", async () => {
   const storage = new MemoryStorage(), sessions = new MemorySessions()
-  const directory = new StoredSessionDirectory(storage, sessions.ownership)
-  const projects = new ProjectManager(storage, sessions.ownership, undefined, directory)
-  const chats = new SessionManager(directory, sessions, undefined, [], undefined, projects)
+  const directory = new StoredSessionDirectory(storage, sessions.lock)
+  const projects = new ProjectManager(storage, { lock: sessions.lock, sessions: directory })
+  const chats = new SessionManager(directory, sessions, { projects })
   const project = value(await projects.create("Team"))
   await chats.create({ projectId: project.id })
   await chats.create({ projectId: project.id })
   const preview = value(await projects.previewDeletion(project.id))
-  value(await sessions.inputQueue.append(preview.sessionIds[1], "still needed", null))
+  value(await sessions.commit(preview.sessionIds[1], { enqueue: [{ id: "q", text: "still needed", taskId: null, createdAt: Date.now() }] }))
   assert.equal((await projects.deleteWithContents(preview, chats, async () => success(undefined))).code, 409)
   assert.equal(value(await chats.list()).length, 2)
 })
 
 test("private roots require conversion before sharing and retain their identity and default", async () => {
   const storage = new MemoryStorage(), sessions = new MemorySessions()
-  const directory = new StoredSessionDirectory(storage, sessions.ownership)
-  const projects = new ProjectManager(storage, sessions.ownership, undefined, directory)
-  const chats = new SessionManager(directory, sessions, undefined, [], undefined, projects)
+  const directory = new StoredSessionDirectory(storage, sessions.lock)
+  const projects = new ProjectManager(storage, { lock: sessions.lock, sessions: directory })
+  const chats = new SessionManager(directory, sessions, { projects })
   const link = { workspaceId: "private", label: "Notes", mode: "read-only" as const }
   const owner = value(await chats.create({ workspaces: [{ ...link, builtIn: "enabled" }] }))
   const other = value(await chats.create())
@@ -203,9 +203,9 @@ test("private roots require conversion before sharing and retain their identity 
 
 test("default resolution never redirects a write to the last linked folder and cleanup includes disabled roots", async () => {
   const storage = new MemoryStorage(), sessions = new MemorySessions()
-  const directory = new StoredSessionDirectory(storage, sessions.ownership)
-  const projects = new ProjectManager(storage, sessions.ownership, undefined, directory)
-  const chats = new SessionManager(directory, sessions, undefined, [], undefined, projects)
+  const directory = new StoredSessionDirectory(storage, sessions.lock)
+  const projects = new ProjectManager(storage, { lock: sessions.lock, sessions: directory })
+  const chats = new SessionManager(directory, sessions, { projects })
   const project = value(await projects.create("Team", { workspaceId: "team", label: "Team", builtIn: "enabled" }))
   const chat = value(await chats.create({ projectId: project.id }))
   const ws = chats.workspaces
@@ -229,17 +229,17 @@ test("default resolution never redirects a write to the last linked folder and c
 
 test("a rejected chat deletion leaves no marker and cannot remove a moved chat", async () => {
   const storage = new MemoryStorage(), sessions = new MemorySessions()
-  const directory = new StoredSessionDirectory(storage, sessions.ownership)
-  const projects = new ProjectManager(storage, sessions.ownership, undefined, directory)
-  const chats = new SessionManager(directory, sessions, undefined, [], undefined, projects)
+  const directory = new StoredSessionDirectory(storage, sessions.lock)
+  const projects = new ProjectManager(storage, { lock: sessions.lock, sessions: directory })
+  const chats = new SessionManager(directory, sessions, { projects })
   const chat = value(await chats.create())
   const remove = () => chats.deleteWithContents(chat, async () => assert.fail("no directory should be deleted"))
-  value(await sessions.inputQueue.append(chat.id, "work", null))
+  value(await sessions.commit(chat.id, { enqueue: [{ id: crypto.randomUUID(), text: "work", taskId: null, createdAt: Date.now() }] }))
   assert.equal((await remove()).ok, false)
   assert.equal(value(await directory.read())[0].deleting, undefined)
   assert.equal(value(await chats.list())[0].unreadable, undefined)
-  const queued = value(await sessions.inputQueue.read(chat.id))
-  value(await sessions.inputQueue.acknowledge(chat.id, queued.map(item => item.id)))
+  const queued = value(await sessions.inputQueue.list(chat.id))
+  value(await sessions.commit(chat.id, { dequeue: queued.map(item => item.id) }))
   value(await chats.setProject(chat.id, value(await projects.create("Team")).id))
   assert.equal((await remove()).code, 409)
   assert.ok(value(await chats.get(chat.id)))
@@ -247,9 +247,9 @@ test("a rejected chat deletion leaves no marker and cannot remove a moved chat",
 
 test("project cleanup continues when one private directory is unavailable", async () => {
   const storage = new MemoryStorage(), sessions = new MemorySessions()
-  const directory = new StoredSessionDirectory(storage, sessions.ownership)
-  const projects = new ProjectManager(storage, sessions.ownership, undefined, directory)
-  const chats = new SessionManager(directory, sessions, undefined, [], undefined, projects)
+  const directory = new StoredSessionDirectory(storage, sessions.lock)
+  const projects = new ProjectManager(storage, { lock: sessions.lock, sessions: directory })
+  const chats = new SessionManager(directory, sessions, { projects })
   const project = value(await projects.create("Team", { workspaceId: "a", label: "Team", builtIn: "enabled" }))
   value(await chats.create({ projectId: project.id, workspaces: [
     { workspaceId: "b", label: "Notes", mode: "read-write", builtIn: "disabled" }
@@ -266,9 +266,9 @@ test("project cleanup continues when one private directory is unavailable", asyn
 
 test("competing project and session claims cannot make a private directory shared", async () => {
   const storage = new MemoryStorage(), sessions = new MemorySessions()
-  const directory = new StoredSessionDirectory(storage, sessions.ownership)
-  const projects = new ProjectManager(storage, sessions.ownership, undefined, directory)
-  const chats = new SessionManager(directory, sessions, undefined, [], undefined, projects)
+  const directory = new StoredSessionDirectory(storage, sessions.lock)
+  const projects = new ProjectManager(storage, { lock: sessions.lock, sessions: directory })
+  const chats = new SessionManager(directory, sessions, { projects })
   const link = { workspaceId: "race", label: "Concurrent", mode: "read-only" as const }
   const results = await Promise.all([
     projects.create("Team", { ...link, builtIn: "enabled" }),
@@ -280,7 +280,7 @@ test("competing project and session claims cannot make a private directory share
 
 test("raw storage assembly checks the same private links as explicit store assembly", async () => {
   const storage = new MemoryStorage(), sessions = new MemorySessions()
-  const projects = new ProjectManager(storage, sessions.ownership)
+  const projects = new ProjectManager(storage, { lock: sessions.lock })
   const chats = new SessionManager(storage, sessions)
   const link = { workspaceId: "private", label: "Notes", mode: "read-only" as const }
   value(await chats.create({ workspaces: [{ ...link, builtIn: "disabled" }] }))
@@ -293,9 +293,9 @@ test("raw storage assembly checks the same private links as explicit store assem
 
 test("deleting a project preserves legacy shared files even when all direct links are inside it", async () => {
   const storage = new MemoryStorage(), sessions = new MemorySessions()
-  const directory = new StoredSessionDirectory(storage, sessions.ownership)
-  const projects = new ProjectManager(storage, sessions.ownership, undefined, directory)
-  const chats = new SessionManager(directory, sessions, undefined, [], undefined, projects)
+  const directory = new StoredSessionDirectory(storage, sessions.lock)
+  const projects = new ProjectManager(storage, { lock: sessions.lock, sessions: directory })
+  const chats = new SessionManager(directory, sessions, { projects })
   const project = value(await projects.create("Book", { workspaceId: "shared", label: "Old", builtIn: "enabled" }))
   value(await chats.create({ projectId: project.id }))
   value(await directory.edit(rows => {
@@ -309,8 +309,8 @@ test("deleting a project preserves legacy shared files even when all direct link
 
 test("conversion keeps an effective default after the previously selected inherited mount disappears", async () => {
   const storage = new MemoryStorage(), sessions = new MemorySessions()
-  const projects = new ProjectManager(storage, sessions.ownership)
-  const chats = new SessionManager(storage, sessions, undefined, [], undefined, projects)
+  const projects = new ProjectManager(storage, { lock: sessions.lock })
+  const chats = new SessionManager(storage, sessions, { projects })
   const team = value(await projects.create("Team", { workspaceId: "other", label: "Old" }))
   const chat = value(await chats.create({ projectId: team.id, workspaces: [
     { workspaceId: "private", label: "Own", mode: "read-write", builtIn: "enabled" }
@@ -326,8 +326,8 @@ test("conversion keeps an effective default after the previously selected inheri
 
 test("pins survive reopening and archiving without changing grants or conversation activity", async () => {
   const storage = new MemoryStorage(), sessions = new MemorySessions()
-  const projects = new ProjectManager(storage, sessions.ownership)
-  const chats = new SessionManager(storage, sessions, undefined, [], undefined, projects)
+  const projects = new ProjectManager(storage, { lock: sessions.lock })
+  const chats = new SessionManager(storage, sessions, { projects })
   const project = value(await projects.create("Pinned"))
   const chat = value(await chats.create({ projectId: project.id }))
   const before = value(await chats.workspaces.snapshot(chat.id))

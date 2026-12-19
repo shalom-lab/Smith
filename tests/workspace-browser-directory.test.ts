@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import type { Result } from "../src/core/result.js"
-import { MemoryOwnership } from "../src/session/ownership.js"
-import { BrowserDirectoryWorkspaceFiles } from "../src/workspace/browser-directory.js"
+import type { Result } from "../src/kernel/result.js"
+import { MemoryLock } from "../src/kernel/session/lock.js"
+import { BrowserDirectoryWorkspaceFiles } from "../src/adapters/browser/directory.js"
 import { MAX_WORKSPACE_BYTES } from "../src/workspace/files.js"
 
 const signal = new AbortController().signal
@@ -53,7 +53,7 @@ class Directory {
     return entry
   }
 }
-function mount(dir: Directory, owner = new MemoryOwnership(), id = "project-A") {
+function mount(dir: Directory, owner = new MemoryLock(), id = "project-A") {
   return new BrowserDirectoryWorkspaceFiles(dir as unknown as FileSystemDirectoryHandle, id, owner)
 }
 
@@ -79,7 +79,7 @@ test("a browser mount lists just direct children, skips native protected paths a
 })
 
 test("directory writes preserve bytes, serialize other Smith writers, and reject an intervening external edit, replacement or cancellation", async () => {
-  const root = new Directory("project"), owner = new MemoryOwnership()
+  const root = new Directory("project"), owner = new MemoryLock()
   const a = mount(root, owner), b = mount(root, owner), path = "文稿.md"
   const text = "\ufeff第一行 🎄\r\n"
   const created = value(await a.writeText(path, text, null, signal))

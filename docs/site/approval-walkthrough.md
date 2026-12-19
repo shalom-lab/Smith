@@ -34,7 +34,7 @@ node examples/approval-walkthrough.js
 
 > **通俗解释**：工具自己定义写入前要检查什么。预览出来后如果文件变了，就不接受过期确认。
 
-`prepare` 读取当前标题和版本。用户批准后，`executeApproved` 在同一个同步代码段里比较版本并写入。若后端是数据库，要在事务或条件更新中完成比较与写入。
+`prepare` 只读地取当前标题，把版本号作为 `token` 返回。用户批准后，`commit` 在同一个同步代码段里比较 `token` 并写入；版本对不上就返回 `TOOL_ERRORS.stalePreview`（409）。若后端是数据库，要在事务或条件更新中完成比较与写入。改名重复执行效果相同，所以声明 `idempotent`。
 
 <<< ../../examples/approval-walkthrough.js#guard
 
@@ -42,7 +42,7 @@ node examples/approval-walkthrough.js
 
 > **通俗解释**：内核把要确认的操作交给界面，界面展示给用户，再把用户的选择传回来。
 
-审批的结果仍可能是 `waiting_approval`。下面的断言验证旧审批没有覆盖「会议记录」，同时验证新预览得到新的审批 ID。实际界面每次都应展示最新预览，等待用户决定。
+宿主用 `registry.access` 把 `rename_draft` 授权为「询问」，任务因此挂起为 `{ status: "suspended", suspension: { reason: "approval", callId, preview } }`。用户确认后宿主发送 `{ kind: "approve", callId }`。批准的结果仍可能是挂起：提交返回 409 时，分发器重新预览，同一个 `callId` 带着新预览再次等待审批。下面的断言验证旧审批没有覆盖「会议记录」。实际界面每次都应展示最新预览，等待用户决定。
 
 <<< ../../examples/approval-walkthrough.js#host
 

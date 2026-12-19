@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { fetchWithSignal, readJson, readSseData } from "../core/response-stream.js"
+import { fetchWithSignal, readJson, readSseData } from "../kernel/response-stream.js"
 import type { McpToolClient } from "../interfaces/mcp.js"
 
 const protocol = "2025-06-18"

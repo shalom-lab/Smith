@@ -2,11 +2,11 @@ import { IDBFactory as TestIDBFactory } from "fake-indexeddb"
 import { existsSync, mkdtempSync, rmSync, rmdirSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { IndexedDBStorage } from "../src/storage/indexeddb.js"
-import { SQLiteStorage, type SQLiteDatabase } from "../src/storage/sqlite.js"
-import type { IStorage, JsonValue } from "../src/storage/storage.js"
-import { openHostStorage } from "../src/storage/host.js"
-import { StoredLogs } from "../src/logging/logger.js"
+import { IndexedDBStorage } from "../src/adapters/browser/indexeddb.js"
+import { SQLiteStorage, type SQLiteDatabase } from "../src/adapters/sqlite.js"
+import type { IStorage, JsonValue } from "../src/kernel/storage/storage.js"
+import { openHostStorage } from "../src/adapters/open-storage.js"
+import { StoredLogs } from "../src/host/logging/logger.js"
 
 function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)

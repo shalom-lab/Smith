@@ -1,4 +1,4 @@
-import { startsTurn } from "../model/adapter.js"
+import { startsTurn } from "../kernel/model/adapter.js"
 import type { Message } from "../interfaces/model.js"
 
 /** Conversation totals over the saved transcript, independent of the current task's request budget. */

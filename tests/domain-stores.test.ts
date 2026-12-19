@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { MemorySessions, MemoryStorage, ProjectManager, SessionManager, StoredProjects,
-  StoredSessionDirectory, StoredWorkspaces, WorkspaceManager, type Result } from "../src/core.js"
+  StoredSessionDirectory, StoredWorkspaces, WorkspaceManager, type Result } from "../src/index.js"
 
 function value<T>(result: Result<T>): T { assert.ok(result.ok, result.msg); return result.data }
 
@@ -34,8 +34,8 @@ test("session and project managers use injected stores; archiving a project pres
   value(await workspaces.add({ id: "drafts", name: "草稿", binding: "drafts" }))
   const projects = new ProjectManager(new StoredProjects(storage))
   const project = value(await projects.create("书", { workspaceId: "drafts", label: "书稿" }))
-  const directory = new StoredSessionDirectory(storage, sessions.ownership)
-  const chats = new SessionManager(directory, sessions, undefined, [], undefined, projects)
+  const directory = new StoredSessionDirectory(storage, sessions.lock)
+  const chats = new SessionManager(directory, sessions, { projects })
   const chat = value(await chats.create({ projectId: project.id }))
   value(await projects.archive(project.id))
   assert.equal((await chats.create({ projectId: project.id })).code, 403)

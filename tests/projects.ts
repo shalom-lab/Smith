@@ -1,9 +1,9 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { EventBus } from "../src/core/events.js"
-import { success, type Result } from "../src/core/result.js"
-import { MemoryStorage } from "../src/storage/storage.js"
-import { ProjectManager } from "../src/workspace/projects.js"
+import { EventBus } from "../src/kernel/events.js"
+import { success, type Result } from "../src/kernel/result.js"
+import { MemoryStorage } from "../src/kernel/storage/storage.js"
+import { ProjectManager } from "../src/project/manager.js"
 
 function value<T>(result: Result<T>): T {
   assert.ok(result.ok, result.msg)
@@ -65,7 +65,7 @@ test("previously saved project bindings reopen in order and the next edit persis
 })
 
 test("project changes serialize with authorized IO per project; archive preserves records and file data", async () => {
-  const storage = new MemoryStorage(), events = new EventBus(), projects = new ProjectManager(storage, undefined, events)
+  const storage = new MemoryStorage(), events = new EventBus(), projects = new ProjectManager(storage, { events })
   let changes = 0
   events.subscribe(event => { if (event.type === "projects_changed") changes++ })
   const create = (name: string) => projects.create(name, { workspaceId: name, label: name })

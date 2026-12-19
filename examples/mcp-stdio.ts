@@ -1,9 +1,9 @@
 import process from "node:process"
 import { createInterface } from "node:readline"
 import { z } from "zod"
-import { success } from "../src/core/result.js"
+import { success } from "../src/kernel/result.js"
 import { Smith } from "../src/smith.js"
-import { createMcpSessionTools } from "../src/tools/mcp-host.js"
+import { createMcpSessionTools } from "../src/adapters/mcp/server.js"
 
 // Local MCP stdio example. Only the tools capability is negotiated.
 const supportedVersion = "2025-11-25"
@@ -16,8 +16,10 @@ const smith = new Smith({ currentModel: () => ({
     return success({ role: "assistant", content: last?.role === "user" ? last.content : "" })
   } }
 }) })
-const api = createMcpSessionTools({ capabilities: ["run"],
-  open: abortSignal => smith.open({ sessionId: "mcp-demo", systemPrompt: "Echo the user's text.", allowAskUser: false, abortSignal }) })
+const api = createMcpSessionTools({ capabilities: ["send"], open: abortSignal => {
+  const runtime = smith.open({ sessionId: "mcp-demo", systemPrompt: "Echo the user's text.", allowAskUser: false, abortSignal })
+  return { send: text => runtime.send(text), answer: (callId, answers) => runtime.command({ kind: "answer", callId, answers }) }
+} })
 const exposed = new Set(api.listTools().tools.map(tool => tool.name))
 const idType = z.union([z.string(), z.number().int()])
 type Id = z.infer<typeof idType>

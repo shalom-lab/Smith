@@ -1,9 +1,9 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import type { Message, ModelBinding, ModelRequest } from "../src/model/adapter.js"
-import { buildContext, type Budget } from "../src/model/context.js"
-import { contextUsageSchema, measureContextUsage, type ContextSectionKind } from "../src/model/context-usage.js"
-import { success, type Result } from "../src/core/result.js"
+import type { Message, ModelBinding, ModelRequest } from "../src/kernel/model/adapter.js"
+import { buildContext, type Budget } from "../src/kernel/model/context.js"
+import { contextUsageSchema, measureContextUsage, type ContextSectionKind } from "../src/kernel/model/context-usage.js"
+import { success, type Result } from "../src/kernel/result.js"
 
 function data<T>(result: Result<T>): T {
   assert.ok(result.ok, result.msg)

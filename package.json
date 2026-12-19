@@ -6,10 +6,13 @@
     "./mcp": "./dist/src/mcp.js",
     "./orchestration": "./dist/src/orchestration.js",
     "./host": "./dist/src/host.js",
+    "./kernel": "./dist/src/kernel/index.js",
     "./interfaces": "./dist/src/interfaces/index.js",
-    "./adapters/openai": "./dist/src/adapters/openai.js",
+    "./adapters/openai": "./dist/src/adapters/openai/index.js",
     "./adapters/storage": "./dist/src/adapters/storage.js",
-    "./workspace/node": "./dist/src/workspace/node.js"
+    "./adapters/browser": "./dist/src/adapters/browser/index.js",
+    "./adapters/node": "./dist/src/adapters/node/workspace.js",
+    "./adapters/tauri": "./dist/src/adapters/tauri/workspace.js"
   }, "types": "./dist/src/index.d.ts",
   "scripts": {
     "build": "tsc -p tsconfig.json",

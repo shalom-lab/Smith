@@ -9,7 +9,7 @@ import test from "node:test"
 import { fileURLToPath } from "node:url"
 
 // Set SMITH_TEST_CHROMIUM to a Chrome/Edge executable to include this real two-tab test.
-test("real browser tabs restore a question and use the saved model selection under a shared Web Lock", {
+test("real browser tabs restore a question under a shared Web Lock, finish it on its bound model and apply the saved selection to the next task", {
   skip: !process.env.SMITH_TEST_CHROMIUM
 }, async () => {
   const root = fileURLToPath(new URL("../../", import.meta.url))

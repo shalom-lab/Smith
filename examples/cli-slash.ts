@@ -1,6 +1,6 @@
 import { z } from "zod"
-import { describe, failure, success } from "../src/core/result.js"
-import { createResultParser } from "../src/core/result-schema.js"
+import { describe, failure, success } from "../src/kernel/result.js"
+import { createResultParser } from "../src/kernel/result-schema.js"
 import type { Result } from "../src/interfaces/result.js"
 
 const slashOutcomeSchema = z.discriminatedUnion("kind", [

@@ -1,7 +1,7 @@
-import { ConfigManager, PromptManager, ProviderManager } from "../src/config/index.js"
-import { EventBus, type AgentStandardEvent } from "../src/core/events.js"
-import { failure, success, type Result } from "../src/core/result.js"
-import { MemoryStorage, type JsonValue } from "../src/storage/storage.js"
+import { ConfigManager, PromptManager, ProviderManager } from "../src/host/config/index.js"
+import { EventBus, type AgentStandardEvent } from "../src/kernel/events.js"
+import { failure, success, type Result } from "../src/kernel/result.js"
+import { MemoryStorage, type JsonValue } from "../src/kernel/storage/storage.js"
 
 function assert(value: unknown, message: string): asserts value { if (!value) throw new Error(message) }
 function data<T>(result: Result<T>) { if (!result.ok) throw new Error(result.msg); return result.data }

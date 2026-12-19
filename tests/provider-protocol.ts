@@ -1,10 +1,10 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { ProviderManager } from "../src/config/providers.js"
-import { OPENAI_COMPATIBLE_PRESETS } from "../src/config/provider-presets.js"
-import { failure, success } from "../src/core/result.js"
-import { testModel } from "../src/model/test-model.js"
-import { MemoryStorage } from "../src/storage/storage.js"
+import { ProviderManager } from "../src/host/config/providers.js"
+import { OPENAI_COMPATIBLE_PRESETS } from "../src/host/config/provider-presets.js"
+import { failure, success } from "../src/kernel/result.js"
+import { testModel } from "../src/kernel/model/test-model.js"
+import { MemoryStorage } from "../src/kernel/storage/storage.js"
 
 const signal = new AbortController().signal
 

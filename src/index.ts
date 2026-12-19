@@ -1,39 +1,16 @@
-// Compatibility entry for existing hosts. New hosts can import the kernel from ./core.
 export * from "./core.js"
 
-// Adapters — platform / provider drivers (also available via subpath exports)
-export { type OpenAICompatibleOptions, OpenAICompatibleAdapter } from "./model/openai-compatible.js"
-export { resolveOpenAIProtocol, createOpenAIAdapter, OPENAI_PROTOCOLS, type OpenAIProtocol } from "./model/openai-protocol.js"
-export { OpenAIResponsesAdapter } from "./model/openai-responses.js"
-export { testModel } from "./model/test-model.js"
-export { type IndexedDBOptions, IndexedDBStorage } from "./storage/indexeddb.js"
-export { type SQLiteDatabase, SQLiteStorage } from "./storage/sqlite.js"
-export { openHostStorage, type HostStorage } from "./storage/host.js"
-export {
-  withWorkspaceEvents, validateWorkspacePath, validateWorkspaceText, type WorkspaceText,
-  type WorkspaceWrite, type WorkspaceEntry, type WorkspaceDirectoryListing, type WorkspaceFiles,
-  MAX_WORKSPACE_BYTES
-} from "./workspace/files.js"
-export { StorageWorkspaceFiles } from "./workspace/storage.js"
-export { BrowserDirectoryWorkspaceFiles } from "./workspace/browser-directory.js"
-export { TauriWorkspaceFiles, type TauriWorkspaceFS } from "./workspace/tauri.js"
-
-// Host helpers — optional product wiring (workers, config, orchestration)
-export {
-  ConfigManager, type PromptTemplate, type PromptInput, type PromptKind, PromptManager,
-  type ProviderSelection, type ProviderInput, type ProviderInfo, type CredentialResolver,
-  type ConnectionProbe, ProviderManager, OPENAI_COMPATIBLE_PRESETS
-} from "./config/index.js"
-export {
-  attachLogger, type LogEntry, type LogLevel, type LogContext, type LogFilter, type LogPage,
-  type Logger, type LogStore, StoredLogs, DiagnosticLogger
-} from "./logging/logger.js"
-export { FileWriteReceipts, registerFileTools, registerProjectFileTools, registerSessionFileTools } from "./tools/workspace.js"
+// Adapters: model providers, storage drivers, platform file systems and MCP.
+export * from "./adapters/openai/index.js"
+export * from "./adapters/storage.js"
+export * from "./adapters/browser/index.js"
+export * from "./adapters/tauri/workspace.js"
 export * from "./mcp.js"
-export { registerPlanTool, type PlanSnapshot, PlanStore } from "./tools/plan.js"
-export { registerHistoryTools } from "./tools/history.js"
-export { registerNoteTools } from "./tools/notes.js"
-export { registerStatusTool, registerDiagnosticsTool, registerModelCatalogTool } from "./tools/host-services.js"
-export { registerPromptPresetTools } from "./tools/prompt-presets.js"
+
+// Host: configuration, diagnostics, workers and orchestration.
+export * from "./host/config/index.js"
+export { modelCatalogTool, promptPresetTools } from "./host/config/tools.js"
+export * from "./host/logging/logger.js"
+export { diagnosticsTool } from "./host/logging/tools.js"
 export * from "./orchestration.js"
 export * from "./host.js"

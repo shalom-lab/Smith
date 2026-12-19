@@ -1,40 +1,43 @@
-export type { AgentEvent, EventOrigin, AgentStandardEvent, EventSink } from "./events.js"
-export type { WorkerPort, PromptKind, PromptInput, PromptTemplate } from "./host.js"
+export type { AgentEvent, KernelEvent, HostEvent, EventOrigin, AgentStandardEvent, EventSink } from "./events.js"
+export type { WorkerPort } from "./host.js"
+export type {
+  OpenAIProtocol, ProviderInput, ProviderInfo, CredentialResolver, ConnectionProbe,
+  PromptKind, PromptInput, PromptTemplate, PromptSource
+} from "./config.js"
 export type { LogPage, Logger, LogStore, LogEntry, LogLevel, LogContext, LogFilter } from "./logging.js"
 export type {
-  McpToolClient, McpSchemaCompiler, McpCatalogOptions, McpSessionCapability, McpSessionHost
+  McpToolClient, McpSchemaCompiler, McpCatalogOptions, McpApproval, McpSessionCapability, McpSessionHost
 } from "./mcp.js"
 export type {
   ToolSpec, ToolCall, Message, TokenUsage, Reply, ModelConfig, ModelRequest, LLMAdapter,
   DiscoveredModel, ModelCatalogAdapter, ModelBinding, Budget, ContextBuilder, BudgetUnit,
   ContextSectionKind, ContextSection, ContextSectionScope, ContextSections, HistorySummarizer,
-  CredentialResolver, ConnectionProbe, OpenAICompatibleOptions, ContextUsage, ContextUsageCategory,
-  ProviderInfo, ProviderInput, ProviderSelection, OpenAIProtocol
+  ContextUsage, ContextUsageCategory, ProviderSelection
 } from "./model.js"
-export type {
-  CallerPermissions, AgentReport, Delegation, AgentRole, OrchestratorOptions, SpawnRequest
-} from "./orchestration.js"
+export type { AgentReport, Delegation, DelegationContext, AgentRole, SpawnRequest } from "./orchestration.js"
 export type { NotifyType, Result } from "./result.js"
+export type { AgentContext, RuntimeOptions, ModelSource, SessionModels, RuntimeSessionOptions } from "./runtime.js"
 export type {
-  AgentApprovals, AgentContext, AgentInputQueue, InputQueue, AgentOperations, Outcome, RuntimeOptions, ModelSource, SessionModels, SmithOptions, SmithSessionOptions
-} from "./runtime.js"
-export type {
-  SessionOwnership, Pending, PendingApproval, Session, SessionPending, HistoryPage, SessionInputQueue,
-  SessionManager, SessionDirectoryStore, ManagedSessionStore, SessionStore, PagedSessionStore, StoredMessage, SessionResource, SessionStatus, SessionNote,
-  SessionNotePage, HistoryMatch, HistorySearchPage, MessageExcerpt, NewSession, SessionMeta, SessionWorkspace, SessionWorkspaces, InputQueueEntry,
-  AgentMode, InputRoute, ContextUsageSnapshot, SessionNoteInput, SessionNoteSummary, HistorySearch, MessageRead
+  SessionDirectoryStore, SessionResource, SessionStatus, SessionNote,
+  SessionNotePage, HistoryMatch, HistorySearchPage, MessageExcerpt, NewSession, SessionMeta, SessionWorkspace, SessionWorkspaces,
+  ContextUsageSnapshot, SessionNoteInput, SessionNoteSummary, HistorySearch, MessageRead, PlanSnapshot
 } from "./session.js"
 export type {
-  JsonValue, StorageChange, IStorage, SQLiteDatabase, IndexedDBOptions, HostStorage
-} from "./storage.js"
+  SessionLock, QueuedMessage, InputQueue, SessionChange, SessionRecord, HistoryPage, SessionStore, ManagedSessionStore
+} from "./persistence.js"
 export type {
-  Visibility, Permission, ToolCapability, ToolSource, ToolInfo, ToolSearchPage, ToolPolicy, Grant,
-  ToolGrants, ExecutionScope, BoundExecutionScope, OperationContext, OperationOutcome, ToolPreview, ApprovalBinding,
-  GuardedTool, ToolRegistrationOptions, ScopedTools, ToolGrantRules, ToolCategory, Ask, Answer,
-  ToolScope, PlanSnapshot
+  SuspendReason, ModelRoute, Suspension, PlannedCall, TaskCheckpoint, UnverifiedOperation, StoredMessage,
+  ConversationState, SessionSnapshot, TaskState, TaskCommand, TaskOutcome, TaskControl
+} from "./task.js"
+export type { JsonValue, StorageChange, IStorage } from "./storage.js"
+export type {
+  ToolCategory, ToolScope, Ask, Answer, ToolCapability, ToolSource, OperationOutcome, TaskScope, ToolContext,
+  ToolSuspend, ToolResult, ToolPreview, DirectTool, ApprovableTool, ToolDefinition, ToolRegistration, ToolInfo,
+  ToolSearchPage, Visibility, Permission, ToolGrant, GrantRule, ToolGrantRules, ToolPolicy, ToolAccess, ApprovalRule, ToolCatalog,
+  DispatchContext, DispatchResult, DescribedTool, ToolDispatcher, ToolErrorCode
 } from "./tools.js"
 export type {
   WorkspaceText, WorkspaceWrite, WorkspaceEntry, WorkspaceDirectoryListing, WorkspaceFiles,
-  TauriWorkspaceFS, Workspace, WorkspaceMount, WorkspaceRecord, WorkspaceStore, WorkspaceManager
+  Workspace, WorkspaceMount, WorkspaceRecord, WorkspaceStore
 } from "./workspace.js"
-export type { ProjectAccessSnapshot, Project, ProjectWorkspace, ProjectWorkspaceMode, StoredProject, ProjectManager, ProjectStore } from "./project.js"
+export type { ProjectAccessSnapshot, Project, ProjectWorkspace, ProjectWorkspaceMode, StoredProject, ProjectStore } from "./project.js"

@@ -1,28 +1,38 @@
+import { must } from "./fixtures/runtime.js"
+import type { ToolDispatcher } from "../src/index.js"
+
+function invoke(dispatcher: ToolDispatcher, name: string) {
+  return dispatcher.dispatch({ name, id: "call", args: {} }, { task: { sessionId: "s", taskId: "t" },
+    signal: new AbortController().signal, operationId: "op", expanded: [name], approvalRules: [], progress() {}, expand() {} })
+}
 import assert from "node:assert/strict"
 import test from "node:test"
 import { z } from "zod"
-import { AgentTeam, Smith, McpConnections, openMcpHttp, ToolPermissions, ToolRegistry, standardToolGrants, success, type Grant } from "../src/index.js"
+import { AgentTeam, Smith, McpConnections, openMcpHttp, ToolPermissions, ToolRegistry, standardToolGrants, success, defineTool, liveAccess, type GrantRule as Grant } from "../src/index.js"
 
 test("live tool permissions preserve visibility, recheck after asynchronous preparation and respect host revocation", async () => {
   const registry = new ToolRegistry()
   const defaults = standardToolGrants()
   const grants = new ToolPermissions(defaults)
-  const scoped = registry.scope(grants)
   let calls = 0
-  assert.ok(registry.register("read_file", "read", z.object({}), async () => success(++calls),
-    async () => { grants.set("read_file", "deny"); return success(true) }).ok)
-  assert.equal(scoped.permission("read_file"), "allow")
-  assert.equal((await scoped.execute("read_file", {}, ["read_file"], new AbortController().signal)).ok, false)
+  must(registry.register(defineTool({ name: "read_file", description: "read", input: z.object({}), readOnly: true,
+    async prepare() { grants.set("read_file", "deny"); return success({ token: "t", preview: "read" }) },
+    async commit() { return success(++calls) } })))
+  const access = liveAccess(registry, grants)
+  const scoped = must(registry.dispatcher(access))
+  assert.equal(access.tools.read_file.permission, "allow")
+  const reply = await invoke(scoped, "read_file")
+  assert.ok(reply.kind === "done" && !reply.result.ok)
   assert.equal(calls, 0)
-  assert.equal(scoped.has("read_file"), false)
+  assert.equal(!!access.tools.read_file, false)
   assert.ok(grants.set("read_file", "ask").ok)
-  assert.equal(scoped.permission("read_file"), "ask")
-  assert.deepEqual(scoped.visible([]), [])
+  assert.equal(access.tools.read_file?.permission ?? "deny", "ask")
+  assert.deepEqual(scoped.describe([]).filter(t => t.spec.name === "read_file"), [])
   assert.ok(grants.set("read_file", null).ok)
-  assert.equal(scoped.permission("read_file"), "allow")
+  assert.equal(access.tools.read_file?.permission ?? "deny", "allow")
   assert.ok(grants.set("read_file", "allow").ok)
   defaults.delete("read_file")
-  assert.equal(scoped.permission("read_file"), "deny")
+  assert.equal(access.tools.read_file?.permission ?? "deny", "deny")
   assert.equal(grants.set("unregistered", "allow").ok, false)
   const blocked = new Map<string, Grant>([["read_file", { visibility: "resident", permission: "deny" }]])
   assert.equal(new ToolPermissions(blocked).set("read_file", "allow").ok, false)
@@ -46,20 +56,22 @@ test("MCP discovery is shared, disconnect cancels a call and reconnect resets gr
   assert.equal((await connections.connect("docs", open)).ok, false)
   assert.ok(connections.attach(second).ok)
   assert.equal(lists, 1)
-  const tools = first.scope(connections.grantsFor(first, new Map()))
-  assert.equal(tools.permission(name), "ask")
+  const tools = liveAccess(first, connections.grantsFor(first, new Map()))
+  assert.equal(connections.permissions("docs")?.get(name) && tools.tools[name]?.permission, "ask")
   connections.permissions("docs")!.set(name, "allow")
-  const pending = tools.execute(name, {}, [name], new AbortController().signal)
+  const pending = invoke(must(first.dispatcher(tools)), name)
   await entered
   await connections.disconnect("docs")
-  assert.equal((await pending).ok, false)
-  assert.equal(second.describe(name), undefined)
+  const reply = await pending
+  assert.ok(reply.kind === "done" && !reply.result.ok)
+  assert.equal(second.info(name), undefined)
   assert.equal(closed, 1)
   await connections.connect("docs", open)
-  assert.equal(tools.permission(name), "ask")
+  assert.equal(tools.tools[name], undefined)
+  assert.equal(liveAccess(first, connections.grantsFor(first, new Map())).tools[name].permission, "ask")
   connections.detach(first)
-  assert.equal(first.describe(name), undefined)
-  assert.ok(second.describe(name))
+  assert.equal(first.info(name), undefined)
+  assert.ok(second.info(name))
   await connections.close()
   assert.equal(closed, 2)
 })
@@ -105,12 +117,12 @@ test("configured roles use the selected parent model, respect live revocation an
     }
   })
   const origin = { agentId: "parent", sessionId: "chat", traceId: "trace" }
-  const delegation = team.delegation(smith, "chat", new ToolPermissions(standardToolGrants()), route)
-  const spawn = () => delegation.spawn!({ role: "review", task: "check" }, origin, new AbortController().signal)
+  const delegation = team.delegation(smith, "chat", route)
+  const spawn = () => delegation.spawn!({ role: "review", task: "check" }, { origin, signal: new AbortController().signal, childSessionId: "child", access: must(smith.registry.access({})) })
   const report = await spawn()
   assert.ok(report.ok, report.msg)
   assert.equal(report.data.text, "report")
-  assert.equal((await smith.sessions.load(report.data.sessionId)).data, null)
+  assert.equal((await smith.sessions.read(report.data.sessionId)).data, null)
   team.remove("review")
   assert.equal((await spawn()).ok, false)
   assert.ok(team.save(profile).ok)
@@ -120,7 +132,7 @@ test("configured roles use the selected parent model, respect live revocation an
 test("failed catalog installation rolls back every attached registry and releases the transport", async () => {
   const connections = new McpConnections()
   const first = new ToolRegistry(), second = new ToolRegistry()
-  assert.ok(second.register("mcp__demo__read", "existing", z.object({}), async () => success(null)).ok)
+  assert.ok(second.register(defineTool({ name: "mcp__demo__read", description: "existing", readOnly: true, input: z.object({}), run: async () => success(null) })).ok)
   connections.attach(first)
   connections.attach(second)
   let closed = 0
@@ -130,8 +142,8 @@ test("failed catalog installation rolls back every attached registry and release
     close() { closed++ }
   }))
   assert.equal(result.ok, false)
-  assert.equal(first.describe("mcp__demo__read"), undefined)
-  assert.equal(second.describe("mcp__demo__read")?.description, "existing")
+  assert.equal(first.info("mcp__demo__read"), undefined)
+  assert.equal(second.info("mcp__demo__read")?.description, "existing")
   assert.deepEqual(connections.list(), [])
   assert.equal(closed, 1)
 })

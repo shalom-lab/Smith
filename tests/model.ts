@@ -1,6 +1,6 @@
-import { buildContext } from "../src/model/context.js"
-import type { Message, ModelBinding, ToolSpec } from "../src/model/adapter.js"
-import { success } from "../src/core/result.js"
+import { buildContext } from "../src/kernel/model/context.js"
+import type { Message, ModelBinding, ToolSpec } from "../src/kernel/model/adapter.js"
+import { success } from "../src/kernel/result.js"
 import { budgetBinding } from "./fixtures/binding.js"
 
 function assert(condition: unknown, message: string): asserts condition {

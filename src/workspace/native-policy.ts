@@ -1,4 +1,4 @@
-import { failure } from "../core/result.js"
+import { failure } from "../kernel/result.js"
 import { validateWorkspacePath } from "./files.js"
 import type { Result } from "../interfaces/result.js"
 
