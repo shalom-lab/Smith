@@ -8,7 +8,7 @@
 
 > **通俗解释**：同一段对话可能选了不同服务和模型。任务开始时确定这个任务实际用谁，整个任务都不换。
 
-`ModelBinding` 将 `model`（提供方和模型名）、`adapter`、`supportsTools` 和 `budget` 绑定在一起。`routeKey` 可区分相同模型名指向的不同连接，内容应排除密钥。`ModelCatalogAdapter.listModels(signal)` 是独立的可选能力，适合宿主的模型选择器。任务开始时运行时解析一次绑定，把 `{ providerId, modelName, routeKey? }` 记为任务的 `route`；之后每一步用 `resolveModel(signal, route)` 取回同一个模型，会话改选的模型从下一个任务开始生效。
+`ModelBinding` 将 `model`（提供方和模型名）、`adapter`、`capabilities.tools` 和 `budget` 绑定在一起。`routeKey` 可区分相同模型名指向的不同连接，内容应排除密钥。`ModelCatalogAdapter.listModels(signal)` 是独立的可选能力，适合宿主的模型选择器。任务开始时运行时解析一次绑定，把 `{ providerId, modelId, routeKey? }` 记为任务的 `route`；之后每一步用 `resolveModel(signal, route)` 取回同一个模型，会话改选的模型从下一个任务开始生效。
 
 ## 请求构建与预算
 

@@ -38,7 +38,7 @@ export async function modelStep(env: RuntimeEnv, record: SessionRecord, task: Ta
   const binding = await selectModel(env.options, signal, task.route)
   if (!binding.ok) return binding
   const visible = env.tools.describe(task.expanded).map(tool => tool.spec)
-  const tools = binding.data.supportsTools ? visible : []
+  const tools = binding.data.capabilities.tools ? visible : []
   const request = await buildRequest(env, record, tools, binding.data, signal)
   if (!request.ok) return request
   const interrupt = control.interruption()
@@ -62,9 +62,9 @@ export async function modelStep(env: RuntimeEnv, record: SessionRecord, task: Ta
   if (new Set(calls.map(call => call.id)).size !== calls.length) return failure("模型返回了重复的调用 ID")
   const used = usedCallIds(record.snapshot.conversation.messages)
   calls = calls.map(call => used.has(call.id) ? { ...call, id: crypto.randomUUID() } : call)
-  const scope = binding.data.supportsTools ? binding.data.adapter.continuationScope?.(request.data.model) : undefined
+  const scope = binding.data.capabilities.tools ? binding.data.adapter.continuationScope?.(request.data.model) : undefined
   const message: StoredMessage = {
-    id: crypto.randomUUID(), role: "assistant", content, ...(calls.length && { calls }),
+    id: crypto.randomUUID(), role: "assistant", content, ...(reply.structured && { structured: reply.structured }), ...(calls.length && { calls }),
     ...(truncated && { stopReason: "length" as const }),
     ...(!truncated && reply.continuation && reply.continuation.scope === scope && { continuation: reply.continuation })
   }

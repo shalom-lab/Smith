@@ -1,3 +1,4 @@
+import { queuedInput } from "../model/input.js"
 import { success } from "../result.js"
 import { emit } from "./events.js"
 import { closeCalls, historyEnd, messagesFor } from "./records.js"
@@ -13,7 +14,7 @@ export const STOP_GRACE_MS = 2_000
  * 调用方须持有会话锁。没有任务时视为已经停止。
  */
 export async function closeStopped(env: RuntimeEnv, partial = ""): Promise<Result<TaskOutcome>> {
-  let drafts: string[] = []
+  let drafts: ReturnType<typeof queuedInput>[] = []
   const committed = await env.options.sessions.commit(env.sessionId, current => {
     const task = current.snapshot.task
     drafts = []
@@ -23,7 +24,7 @@ export async function closeStopped(env: RuntimeEnv, partial = ""): Promise<Resul
     const closed = closeCalls(task.pending, task.taskId, task.toolScope, historyEnd(current) + append.length)
     append.push(...closed.append)
     const queued = messagesFor(current, task.taskId)
-    drafts = queued.map(item => item.text)
+    drafts = queued.map(queuedInput)
     return success({ append, task: null, unverified: [...current.snapshot.unverified.filter(op => !closed.unverified.some(x => x.operationId === op.operationId)), ...closed.unverified],
       ...(queued.length && { dequeue: queued.map(item => item.id) }) })
   })

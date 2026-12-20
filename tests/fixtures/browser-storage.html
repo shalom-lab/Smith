@@ -22,19 +22,19 @@
     const fileStore = value(await IndexedDBStorage.open({ name: "smith-browser-workspace" }))
     const files = new StorageWorkspaceFiles(fileStore, "shared project", lock)
     const signal = new AbortController().signal
-    const binding = modelName => ({
-      model: { providerId: "fixture", modelName }, supportsTools: true,
+    const binding = modelId => ({
+      model: { providerId: "fixture", modelId }, capabilities: { tools: true, vision: false },
       budget: { window: 16000, reserve: 128, monotonic: true, count: r => JSON.stringify(r).length },
       adapter: { async generate({ messages }) {
         const last = messages.at(-1)
-        if (last?.role === "tool") return success({ role: "assistant", content: "answered by " + modelName })
-        if (last?.role === "user" && last.content === "again") return success({ role: "assistant", content: "replied by " + modelName })
+        if (last?.role === "tool") return success({ role: "assistant", content: "answered by " + modelId })
+        if (last?.role === "user" && last.content === "again") return success({ role: "assistant", content: "replied by " + modelId })
         return success({ role: "assistant", content: "", calls: [{ id: "q", name: "ask_user",
           args: { questions: [{ kind: "text", id: "message", prompt: "Continue?" }] } }] })
       } }
     })
     const runtime = new Smith({ sessions, currentModel: () => binding("first"),
-      sessionModels: { directory: chats, resolve: selected => success(binding(selected.modelName)) }
+      sessionModels: { directory: chats, resolve: selected => success(binding(selected.modelId)) }
     }).open({ sessionId: id, systemPrompt: "test" })
 
     if (!resumeId) {
@@ -61,7 +61,7 @@
         value(await storage.keys("\uffff")).length !== 1) throw Error("IndexedDB prefix range is incorrect")
       const result = value(await runtime.send("ask"))
       if (result.status !== "suspended" || result.suspension.reason !== "question") throw Error("Expected a durable pending question")
-      value(await chats.setModel(id, { providerId: "fixture", modelName: "second" }))
+      value(await chats.setModel(id, { providerId: "fixture", modelId: "second" }))
       storage.close()
       const { revision } = value(await files.writeText("report.md", "first version", null, signal))
       value(await lock.run(id, async () => {

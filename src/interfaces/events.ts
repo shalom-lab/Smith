@@ -7,7 +7,7 @@ export type KernelEvent =
   | { sessionId: string; type: "context_ready"; detail: string; contextUsage?: ContextUsageSnapshot | null }
   | { sessionId: string; type: "model_end"; detail: string; usage?: TokenUsage }
   | { sessionId: string; type: "task_started" | "suspended" | "done" | "output_truncated" | "model_start" | "model_delta" | "error" | "stopped"; detail: string }
-  | { sessionId: string; type: "tool_call" | "tool_progress"; callId: string; detail: string }
+  | { sessionId: string; type: "tool_call" | "tool_start" | "tool_progress"; callId: string; detail: string }
   | { sessionId: string; type: "tool_result"; callId: string; detail: string; code: number }
 
 /** 目录和会话管理的通知。运行时不根据这些事件做决定。 */
@@ -16,7 +16,7 @@ export type HostEvent =
   | { type: "config_changed" | "prompts_changed" | "providers_changed" | "default_model_changed" | "projects_changed"; detail: string }
   | { sessionId: string; type: "session_saved" | "session_error" | "session_model_changed" | "input_queue_changed"
       | "session_project_changed" | "session_workspaces_changed" | "session_pin_changed" | "session_archive_changed" | "session_created" | "session_renamed" | "session_cleared" | "session_deleted"; detail: string }
-  | { sessionId: string; type: "notes_changed"; detail: "saved" | "cleared" }
+  | { owner: import("./memory.js").MemoryOwner; type: "memory_changed"; detail: "saved" | "deleted" | "cleared" }
 
 /** 总线上的一条通知，是内核事件和宿主事件的并集。先看 type，再读这个事件携带的字段。 */
 export type AgentEvent = KernelEvent | HostEvent

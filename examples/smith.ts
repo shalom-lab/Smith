@@ -13,7 +13,7 @@ import { EventBus } from "../src/kernel/events.js"
 import { SessionManager } from "../src/session/manager.js"
 import { MemorySessions } from "../src/session/store.js"
 import { MemoryStorage } from "../src/kernel/storage/storage.js"
-import { SessionNotes } from "../src/session/notes.js"
+import { StoredMemory } from "../src/session/memory.js"
 import { PlanStore } from "../src/session/plan.js"
 import { NodeWorkspaceFiles } from "../src/adapters/node/workspace.js"
 import { withWorkspaceEvents } from "../src/workspace/files.js"
@@ -51,11 +51,11 @@ const offlineAdapter: LLMAdapter = {
       }
       case "text_stats":
         return last.result.ok && typeof last.result.data === "string"
-          ? call("save_note", { title: "文本统计", body: last.result.data }) : failure(last.result.msg || "统计失败")
-      case "save_note": {
-        const note = z.object({ body: z.string() }).safeParse(invoked.args)
-        if (!note.success) return failure("缺少统计结果")
-        return success({ role: "assistant", content: note.data.body + "。 " + (last.result.ok ? "已存入本会话笔记。" : last.result.msg) })
+          ? call("save_memory", { key: "文本统计", value: last.result.data }) : failure(last.result.msg || "统计失败")
+      case "save_memory": {
+        const saved = z.object({ value: z.string() }).safeParse(invoked.args)
+        if (!saved.success) return failure("缺少统计结果")
+        return success({ role: "assistant", content: saved.data.value + "。 " + (last.result.ok ? "已存入本会话记忆。" : last.result.msg) })
       }
       default: return failure("离线演示遇到未知工具调用")
     }
@@ -67,20 +67,20 @@ function chooseModel(): ModelBinding {
   // This demo budgets one unit per serialized UTF-8 byte. Hosts can inject the model's tokenizer.
   const budget: ModelBinding["budget"] = { window: 16000, reserve: 1024, unit: "bytes", monotonic: true,
     count: request => new TextEncoder().encode(JSON.stringify({ ...request, messages: request.messages.map(modelMessage) })).length }
-  if (mode === "offline") return { model: { providerId: "local", modelName: "offline-text-stats" },
-    adapter: offlineAdapter, supportsTools: true, budget }
+  if (mode === "offline") return { model: { providerId: "local", modelId: "offline-text-stats" },
+    adapter: offlineAdapter, capabilities: { tools: true, vision: false }, budget }
   if (mode !== "openai-compatible") throw new Error("SMITH_MODEL_MODE 仅支持 offline 或 openai-compatible")
-  const modelName = process.env.SMITH_MODEL_NAME?.trim()
+  const modelId = process.env.SMITH_MODEL_NAME?.trim()
   const baseUrl = process.env.SMITH_BASE_URL?.trim()
-  if (!modelName || !baseUrl) throw new Error("远程模式需要设置 SMITH_MODEL_NAME 与 SMITH_BASE_URL")
+  if (!modelId || !baseUrl) throw new Error("远程模式需要设置 SMITH_MODEL_NAME 与 SMITH_BASE_URL")
   if (new URL(baseUrl).hostname === "api.openai.com" && !process.env.SMITH_API_KEY?.trim()) {
     throw new Error("请在项目根目录 .env 的 SMITH_API_KEY 中填写 OpenAI API Key。")
   }
   const protocol = z.enum(OPENAI_PROTOCOLS).optional().safeParse(process.env.SMITH_API_PROTOCOL?.trim() || undefined)
   if (!protocol.success) throw new Error("SMITH_API_PROTOCOL 仅支持 " + OPENAI_PROTOCOLS.join(" 或 "))
-  return { model: { providerId: "openai-compatible", modelName, maxTokens: 1024 },
+  return { model: { providerId: "openai-compatible", modelId, maxTokens: 1024 },
     adapter: createOpenAIAdapter({ baseUrl, getApiKey: () => process.env.SMITH_API_KEY }, protocol.data),
-    supportsTools: true, budget }
+    capabilities: { tools: true, vision: false }, budget }
 }
 
 type ReadLine = (prompt: string) => Promise<string>
@@ -152,12 +152,12 @@ async function main() {
   const events = new EventBus()
   const workspace = workspaceRoot ? withWorkspaceEvents(new NodeWorkspaceFiles(workspaceRoot), "cli-workspace", events) : undefined
   const sessions = new MemorySessions(events)
-  const smith = new Smith({ currentModel: () => binding, events, sessions })
-  const presets = openCliPresets(events)
   const storage = new MemoryStorage()
-  const notes = new SessionNotes(storage, sessions.lock, events)
+  const memory = new StoredMemory(storage, sessions.lock, events)
+  const smith = new Smith({ currentModel: () => binding, events, sessions, memory: { store: memory } })
+  const presets = openCliPresets(events)
   const plans = new PlanStore(storage, sessions.lock)
-  const chats = new SessionManager(storage, sessions, { prompts: presets.system, resources: [notes, plans], events })
+  const chats = new SessionManager(storage, sessions, { prompts: presets.system, resources: [memory, plans], events })
   const input = createInterface({ input: process.stdin, output: process.stdout, crlfDelay: Infinity })
   const lines = input[Symbol.asyncIterator]()
   const controller = new AbortController()
@@ -177,21 +177,21 @@ async function main() {
   }
   try {
     const selected = unwrap(await presets.system.getDefault())
-    const systemPrompt = selected?.content ?? "你是 Smith CLI 助手。需要回顾历史、保存笔记、规划任务或使用用户快捷提示词时，先检索可用工具。"
+    const systemPrompt = selected?.content ?? "你是 Smith CLI 助手。需要回顾历史、保存记忆、规划任务或使用用户快捷提示词时，先检索可用工具。"
     const session = unwrap(await chats.create({ systemPrompt }))
-    const tools = unwrap(installTools(smith, notes, plans, presets.user, workspace))
+    const tools = unwrap(installTools(smith, plans, presets.user, workspace))
     const runtime = smith.open({ sessionId: session.id, systemPrompt, tools, abortSignal: controller.signal })
     events.subscribe(event => {
       if (event.type === "tool_progress" && event.sessionId === session.id) console.log(event.detail)
     })
-    const commands = cliCommands(presets.system, presets.user, id => chats.applyPrompt(session.id, id), () => Object.keys(tools.tools).flatMap(name => smith.registry.info(name) ?? []))
+    const commands = cliCommands(presets.system, presets.user, id => chats.applyPrompt(session.id, id), () => Object.keys(tools.tools).flatMap(name => smith.registry.describe(name) ?? []))
     const readAnswer = async (prompt: string) => {
       const answer = await read(prompt)
       if (answer.trim() === "/exit") throw endOfChat
       if (answer.trim() === "//exit") return answer.replace("//exit", "/exit")
       return answer
     }
-    console.log("Smith · " + binding.model.modelName)
+    console.log("Smith · " + binding.model.modelId)
     if (workspaceRoot) console.log("工作区 " + workspaceRoot)
     if (process.stdin.isTTY) console.log("输入 /help 查看命令，/exit 结束对话。")
     let firstMessage: string | undefined = args.join(" ") || undefined

@@ -14,7 +14,7 @@ export const planCommandSchema = z.strictObject({
 const planKey = (sessionId: string, taskId: string) => JSON.stringify(["smith:plan", sessionId, taskId])
 const indexKey = (sessionId: string) => JSON.stringify(["smith:plan-index", sessionId])
 
-/** Owns per-execution plans and cleanup, including the original per-execution storage keys. */
+/** 按任务保存计划，按会话清理计划和索引。 */
 export class PlanStore {
   constructor(private readonly storage: IStorage, private readonly lock: SessionLock) {}
 
@@ -56,12 +56,11 @@ export class PlanStore {
     })
   }
 
-  removeSession(sessionId: string, lastExecution?: string): Promise<Result<void>> {
+  removeSession(sessionId: string): Promise<Result<void>> {
     return this.lock.run(indexKey(sessionId), async () => {
       const ids = await this.index(sessionId)
       if (!ids.ok) return ids
       const keys = new Set(ids.data.map(id => planKey(sessionId, id)))
-      if (lastExecution) keys.add(planKey(sessionId, lastExecution))
       if (this.storage.keys) {
         const prefix = JSON.stringify(["smith:plan", sessionId]).slice(0, -1) + ","
         const existing = await this.storage.keys(prefix)

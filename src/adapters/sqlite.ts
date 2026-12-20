@@ -98,6 +98,28 @@ export class SQLiteStorage implements IStorage {
     return this.applyBatch([{ key, value }])
   }
 
+  /** One conditional write across independent database connections. No lock is held during a network probe. */
+  async compareAndSet(key: string, expected: JsonValue, value: JsonValue): Promise<Result<void>> {
+    const before = toJsonValue(expected)
+    if (!before.ok) return before
+    const after = toJsonValue(value)
+    if (!after.ok) return after
+    try {
+      const params = bindKey(key)
+      const json = JSON.stringify(after.data)
+      // A missing row must not be recreated by an update with a non-null expectation.
+      const row = before.data === null
+        ? await this.database.prepare(`INSERT INTO smith_kv (key, value) VALUES (${keyParameter}, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE smith_kv.value = 'null' RETURNING 'ok' AS saved`)
+          .get(...params, json)
+        : await this.database.prepare(`UPDATE smith_kv SET value = ? WHERE key = ${keyParameter} AND value = ? RETURNING 'ok' AS saved`)
+          .get(json, ...params, JSON.stringify(before.data))
+      if (row == null) return failure("配置已被其他窗口修改，请重新读取", 409)
+      return typeof row === "object" && "saved" in row && row.saved === "ok"
+        ? success(undefined) : failure("SQLite 未能确认条件写入")
+    } catch (error) { return failure(describe(error)) }
+  }
+
   async remove(key: string): Promise<Result<void>> {
     return this.applyBatch([{ key, remove: true }])
   }

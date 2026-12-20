@@ -10,10 +10,10 @@ export const workspaceMountSchema = workspaceMountInputSchema.extend({ id: z.str
 /** 项目或会话对一个工作区的关联。id 标识关联，workspaceId 标识文件空间。 */
 export type WorkspaceMount = z.infer<typeof workspaceMountSchema>
 
-/** 一份工作区登记记录。binding 是宿主重开目录所需的定位信息，权限在打开时检查。 */
+/** 登记记录的 id 是 workspaceId，挂载时引用它。binding 是宿主重开目录所需的定位信息，权限在打开时检查。 */
 export interface WorkspaceRecord<Binding> { id: string; name: string; binding: Binding }
 
-/** 打开后的工作区。connected 表示本次检查能否访问，写入时仍须核对写权限。 */
+/** 打开后的工作区沿用登记记录的 workspaceId。connected 表示本次检查能否访问，写入时仍须核对写权限。 */
 export interface Workspace {
   readonly id: string
   readonly name: string
@@ -22,13 +22,13 @@ export interface Workspace {
 }
 export interface WorkspaceStore<Binding> {
   list(): Promise<Result<WorkspaceRecord<Binding>[]>>
-  get(id: string): Promise<Result<WorkspaceRecord<Binding> | null>>
+  get(workspaceId: string): Promise<Result<WorkspaceRecord<Binding> | null>>
   /** 首次登记，ID 冲突时返回 409。 */
   add(record: WorkspaceRecord<Binding>): Promise<Result<void>>
   /** 原子更新登记名称，保留 ID 和目录绑定。缺少记录时返回 404。 */
-  update(id: string, patch: { name: string }): Promise<Result<void>>
+  update(workspaceId: string, patch: { name: string }): Promise<Result<void>>
   /** 仅移除登记记录。缺少记录时返回 404。 */
-  delete(id: string): Promise<Result<void>>
+  delete(workspaceId: string): Promise<Result<void>>
 }
 /** 管理工作区清单。get 读取一份完整记录，list 只列名称和 ID，两者都不访问目录。 */
 export interface WorkspaceManager<Binding> extends Omit<WorkspaceStore<Binding>, "list"> {

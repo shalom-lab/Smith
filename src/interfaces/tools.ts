@@ -75,14 +75,17 @@ export interface TaskScope {
   readonly origin?: EventOrigin
 }
 
-/** 工具执行时能拿到的全部东西。工具不能调用别的工具，也不能直接改任务状态。 */
-export interface ToolContext {
+/** 工具执行时的任务范围和取消信号。 */
+export interface ToolPreviewContext {
   readonly signal: AbortSignal
   /** 本次调用的操作 ID。重试同一调用时不变，用于幂等和核实。 */
   readonly operationId: string
   readonly task: TaskScope
-  /** 报告进度，宿主可以展示。 */
-  progress(text: string): void
+}
+
+export interface ToolContext extends ToolPreviewContext {
+  readonly allowNetwork: boolean
+  reportProgress(text: string): void
 }
 
 /** 工具请求等用户回答。运行时据此把任务挂起。 */
@@ -92,14 +95,19 @@ export interface ToolSuspend { readonly suspend: Ask }
 export type ToolResult<R> = Result<R> | ToolSuspend
 
 /** 审批前的预览。token 描述预览时看到的状态，提交时状态变了就返回"需重新预览"。 */
-export interface ToolPreview { readonly preview: string; readonly token: string }
+export interface ToolPreview { readonly preview: string; readonly preconditionToken: string }
 
-interface ToolMeta<A, R = unknown> {
+type Returned<T> = T | Promise<T>
+
+/** 工具只有一份定义。执行方式由实现决定，是否询问由授权决定。 */
+export type ToolDefinition<A = unknown, R = unknown> = {
+  readonly title?: string
+  readonly outputSchema?: z.ZodType<unknown, R>
   readonly name: string
   readonly description: string
-  readonly input: z.ZodType<A>
-  /** 给模型看的参数 JSON Schema，默认由 input 生成。远端工具用它原样转交对方声明的格式。 */
-  readonly inputSchema?: object
+  readonly inputSchema: z.ZodType<A>
+  /** 给模型看的参数 JSON Schema，默认由 inputSchema 生成。远端工具用它原样转交对方声明的格式。 */
+  readonly wireSchema?: object
   readonly category?: ToolCategory
   readonly capabilities?: readonly ToolCapability[]
   /** 不改变任何外部状态。只读调用可以并行，执行前不记账，停止时不需要核实。 */
@@ -117,31 +125,18 @@ interface ToolMeta<A, R = unknown> {
    * 返回空或 undefined 时，内核只留工具名、成败和错误码。当前任务的调用和结果始终完整，不会用到它。
    */
   receipt?(args: A, result: Result<R>): string | undefined
-}
-
-/** 直接执行的工具。不能被授权为"询问"，构建授权时检查。 */
-export type DirectTool<A = unknown, R = unknown> = ToolMeta<A, R> & {
-  run(args: A, ctx: ToolContext): Promise<ToolResult<R>>
+  /** 指定稳定版本时，同一实现和资源可跨重启复核。未指定时仅对本次注册有效。 */
+  readonly revision?: string
+} & ({
+  execute(args: A, ctx: ToolContext): Returned<ToolResult<R>>
   readonly prepare?: never
-  readonly commit?: never
-  readonly approvalId?: never
-}
-
-/** 先预览、后提交的工具。授权为"允许"时同样先预览再提交，只是不等用户确认。 */
-export type ApprovableTool<A = unknown, R = unknown> = ToolMeta<A, R> & {
-  prepare(args: A, ctx: ToolContext): Promise<Result<ToolPreview>>
-  /** 提交时把核对 token 和写入作为一个原子操作。状态已变时返回 TOOL_ERRORS.stalePreview。 */
-  commit(args: A, token: string, ctx: ToolContext): Promise<Result<R>>
-  /**
-   * 审批绑定的工具版本。工具行为或写入目标变化时更换它，未完成的审批随之失效。
-   * 不提供时审批绑定到本次注册，重启后旧审批失效。
-   */
-  readonly approvalId?: string
-  readonly run?: never
-}
-
-/** 一个工具就是一份定义。两种执行方式互斥，由类型保证。 */
-export type ToolDefinition<A = unknown, R = unknown> = DirectTool<A, R> | ApprovableTool<A, R>
+  readonly executeApproved?: never
+} | {
+  readonly execute?: never
+  prepare(args: A, ctx: ToolPreviewContext): Returned<Result<ToolPreview>>
+  /** 在目标端原子核对预览条件并执行。条件不符时返回 TOOL_ERRORS.stalePreview。 */
+  executeApproved(args: A, token: string, ctx: ToolContext): Returned<Result<R>>
+})
 
 /** 同一批工具共享的注册信息。 */
 export interface ToolRegistration {
@@ -151,13 +146,15 @@ export interface ToolRegistration {
   readonly connection?: AbortSignal
 }
 
-/** 工具目录中的一个条目。界面可以显示用途、来源及是否支持审批。 */
+/** 工具目录中的一个条目。界面可以显示用途、来源及审批时展示的内容。 */
 export interface ToolInfo {
+  title?: string
+  capabilities: readonly ToolCapability[]
+  approvalKind: "invocation" | "conditional"
   name: string
   description: string
   category: ToolCategory
   source: ToolSource
-  supportsApproval: boolean
   readOnly: boolean
 }
 
@@ -191,6 +188,7 @@ export interface ToolPolicy { readonly allowNetwork?: boolean; readonly allowDel
  * registrationId 把授权绑定到构建时的那次注册，工具撤销或重注册后授权自动失效。
  */
 export interface ToolAccess {
+  readonly allowToolDiscovery?: boolean
   readonly planOnly?: boolean
   readonly tools: Readonly<Record<string, ToolGrant & { readonly registrationId: string }>>
   readonly allowNetwork: boolean
@@ -203,6 +201,7 @@ export interface ToolAccess {
  */
 export const approvalRuleSchema = z.strictObject({
   tool: id,
+  binding: id,
   /** 限定的工作区挂载点。缺省表示默认目录，即调用没有指定 mountId。 */
   mountId: id.optional(),
   scope: z.strictObject({ id, version: z.int().nonnegative(), membershipVersion: z.int().nonnegative().optional() }).optional()
@@ -216,8 +215,11 @@ export interface DispatchContext {
   readonly task: TaskScope
   readonly expanded: readonly string[]
   readonly approvalRules: readonly ApprovalRule[]
-  /** 用户批准后再次分发时带上预览的 token，分发器直接提交。 */
+  /** 用户批准后再次分发时带上预览的 token，分发器复核通过后执行。 */
   readonly approvedToken?: string
+  readonly remember?: boolean
+  readonly denied?: readonly string[]
+  onStart?(): void
   progress(text: string): void
   /** 分发器确认可以展开后，由运行时记到任务上。 */
   expand(name: string): void
@@ -225,9 +227,9 @@ export interface DispatchContext {
 
 /** 分发的结果：调用已经结束、工具请求等回答，或需要用户审批。 */
 export type DispatchResult =
-  | { readonly kind: "done"; readonly result: Result<unknown> }
+  | { readonly kind: "done"; readonly result: Result<unknown>; readonly approvalRule?: ApprovalRule }
   | { readonly kind: "suspend"; readonly ask: Ask }
-  | { readonly kind: "approval"; readonly preview: ToolPreview }
+  | { readonly kind: "approval"; readonly preview: { preview: string; token: string; inputKey: string } }
 
 /** 运行时需要知道的工具信息：给模型的说明，以及能否并行。 */
 export interface DescribedTool { readonly spec: ToolSpec; readonly readOnly: boolean }

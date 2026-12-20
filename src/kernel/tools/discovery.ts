@@ -23,16 +23,16 @@ const searchArgs = z.strictObject({
 
 export function searchTool(registry: ToolRegistry, access: ToolAccess): ToolDefinition {
   return defineTool({
-    name: "search_tools", category: smithToolCategories.discovery, readOnly: true, input: searchArgs,
+    name: "search_tools", category: smithToolCategories.discovery, readOnly: true, inputSchema: searchArgs,
     description: "Search the tools granted to this task by name or description. Use expand_tool to load a discoverable tool before calling it.",
-    async run({ query = "", category, cursor, limit = 8 }) {
+    async execute({ query = "", category, cursor, limit = 8 }) {
       const needle = query.trim().toLowerCase()
       const items: ToolInfo[] = []
       for (const name of Object.keys(access.tools).sort()) {
         const found = granted(registry, access, name)
         if (!found || (cursor !== undefined && name <= cursor)) continue
         if (category !== undefined && found.tool.category !== category) continue
-        if (needle && !(name + " " + found.tool.def.description).toLowerCase().includes(needle)) continue
+        if (needle && !(name + " " + (found.tool.def.title ?? "") + " " + found.tool.def.description).toLowerCase().includes(needle)) continue
         if (items.length === limit) return success<ToolSearchPage>({ items, hasMore: true, nextCursor: items[limit - 1].name })
         items.push(toolInfo(found.tool))
       }
@@ -45,9 +45,9 @@ export function searchTool(registry: ToolRegistry, access: ToolAccess): ToolDefi
 export function expandTool(registry: ToolRegistry, access: ToolAccess, expand: (name: string) => void): ToolDefinition {
   return defineTool({
     name: "expand_tool", category: smithToolCategories.discovery, idempotent: true,
-    input: z.strictObject({ name: z.string().min(1) }),
+    inputSchema: z.strictObject({ name: z.string().min(1) }),
     description: "Load a discoverable tool found by search_tools so it can be called from the next step.",
-    async run({ name }) {
+    async execute({ name }) {
       const found = granted(registry, access, name)
       if (!found) return failure("工具未开放：" + name, 404)
       if (found.grant.visibility === "discoverable") expand(name)

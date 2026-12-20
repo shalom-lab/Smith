@@ -52,10 +52,11 @@ export class StoredSessions implements ManagedSessionStore {
         return head.ok ? success(structuredClone(head.data?.queue ?? [])) : head
       },
       edit: async (id, messageId, text) => {
-        if (typeof text !== "string" || !text.trim()) return failure("消息不能为空", 400)
+        if (typeof text !== "string") return failure("消息不能为空", 400)
         const done = await this.mutate(id, async head => {
           const item = head.queue.find(entry => entry.id === messageId)
           if (!item) return failure("消息已被取走或撤回", 404)
+          if (!text.trim() && !item.images) return failure("消息不能为空", 400)
           item.text = text
           return success([])
         })

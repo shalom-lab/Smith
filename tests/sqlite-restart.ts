@@ -23,7 +23,7 @@ async function runPhase(mode: string, file: string) {
     const transcript = async () => (await read()).snapshot.conversation.messages
       .map(message => [message.role, message.role === "tool" ? message.callId : message.content])
     const binding: ModelBinding = {
-      model: { providerId: "test", modelName: "fixture" }, supportsTools: true,
+      model: { providerId: "test", modelId: "fixture" }, capabilities: { tools: true, vision: false },
       budget: { window: 16000, reserve: 256, monotonic: true, count: r => JSON.stringify(r).length },
       adapter: { async generate(request) {
         if (mode.startsWith("crash-")) {

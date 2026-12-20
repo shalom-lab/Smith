@@ -7,7 +7,7 @@ import {
   OpenAIResponsesAdapter, resolveOpenAIProtocol, Smith, success, type Message, type ModelBinding
 } from "../src/index.js"
 
-const model = { providerId: "fixture", modelName: "reasoner" }
+const model = { providerId: "fixture", modelId: "reasoner" }
 const signal = new AbortController().signal
 const baseUrl = "https://api.openai.com/v1/"
 const message = (text: string) => ({ type: "message", role: "assistant", status: "completed",
@@ -16,7 +16,7 @@ const encrypted = "fixture-opaque-reasoning-state"
 const reasoning = { type: "reasoning", id: "rs_1", summary: [], encrypted_content: encrypted }
 const fn = { type: "function_call", call_id: "call_1", name: "echo", arguments: '{"text":"hello"}', status: "completed" }
 const completed = (output: object[]) => ({ id: "resp_1", object: "response", status: "completed", output })
-const binding = (adapter: ModelBinding["adapter"]): ModelBinding => ({ adapter, model, supportsTools: true,
+const binding = (adapter: ModelBinding["adapter"]): ModelBinding => ({ adapter, model, capabilities: { tools: true, vision: false },
   budget: { window: 64000, reserve: 500, count: req => JSON.stringify(req).length } })
 
 test("official, custom and explicitly overridden providers choose their own wire protocol", () => {
@@ -41,7 +41,7 @@ test("a real Smith turn replays encrypted reasoning and tool outputs with no ser
   const smith = new Smith({ sessions, currentModel: () => binding(adapter) })
   let executions = 0
   const tool = smith.registry.register(defineTool({ name: "echo", description: "Echo text", readOnly: true,
-    input: z.object({ text: z.string().optional() }), async run({ text }) {
+    inputSchema: z.object({ text: z.string().optional() }), async execute({ text }) {
       executions++
       return success(text)
     } }))
@@ -79,7 +79,7 @@ test("private continuation stays out of text-only projections, other models and 
       continuation: { scope, data: encrypted } }, { role: "tool", callId: "call", result: success("visible") },
     { role: "assistant", content: "old reply" }, { role: "user", content: "next" }
   ]
-  for (const selection of [{ ...current, supportsTools: false }, { ...current, model: { ...model, providerId: "other" } }]) {
+  for (const selection of [{ ...current, capabilities: { tools: false, vision: false } }, { ...current, model: { ...model, providerId: "other" } }]) {
     const request = buildContext("", history, [], selection)
     assert.ok(request.ok)
     assert.ok(!JSON.stringify(request.data).includes(encrypted))

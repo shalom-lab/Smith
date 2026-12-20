@@ -1,7 +1,7 @@
 import { emitKernel } from "../events.js"
 import { failure, success } from "../result.js"
-import { inspectDefinition, isApprovable } from "./definition.js"
-import { buildAccess } from "./access.js"
+import { inspectDefinition } from "./definition.js"
+import { buildAccess, permitsTool } from "./access.js"
 import { createDispatcher } from "./dispatch.js"
 import { smithToolCategories } from "./categories.js"
 import type { EventSink } from "../../interfaces/events.js"
@@ -31,37 +31,45 @@ export class ToolRegistry implements ToolCatalog {
   constructor(private readonly events?: EventSink) {}
 
   register(def: ToolDefinition, registration?: ToolRegistration): Result<void> {
-    return this.registerAll([def], registration)
+    return this.install([def], registration)
   }
 
   /** 整批注册：任何一项不合格时一项都不注册。 */
-  registerAll(defs: readonly ToolDefinition[], registration: ToolRegistration = {}): Result<void> {
+  registerGroup({ tools, ...registration }: ToolRegistration & { tools: readonly ToolDefinition[] }): Result<{ dispose(): void }> {
+    if (!Array.isArray(tools) || !tools.length) return failure("工具组不能为空", 400)
+    const owner = new AbortController()
+    const connection = registration.connection ? AbortSignal.any([owner.signal, registration.connection]) : owner.signal
+    const result = this.install(tools, { ...registration, connection })
+    return result.ok ? success({ dispose: () => owner.abort() }) : result
+  }
+
+  private install(defs: readonly ToolDefinition[], registration: ToolRegistration = {}): Result<void> {
     const { connection } = registration
     if (connection?.aborted) return failure("工具所属连接已关闭")
     const names = new Set(this.entries.keys())
     const installed: RegisteredTool[] = []
     for (const def of defs) {
-      if (RESERVED_TOOL_NAMES.has(def.name) || names.has(def.name)) return failure("工具名称重复或已保留：" + def.name)
       const spec = inspectDefinition(def)
       if (!spec.ok) return spec
+      if (RESERVED_TOOL_NAMES.has(def.name) || names.has(def.name)) return failure("工具名称重复或已保留：" + def.name)
+      if (def.category && registration.category && def.category !== registration.category)
+        return failure("工具与工具组的分类不一致：" + def.name, 400)
       const category = def.category ?? registration.category ?? smithToolCategories.other
       if (!toolCategorySchema.safeParse(category).success) return failure("工具分类无效：" + def.name, 400)
       names.add(def.name)
-      installed.push({ def, category, spec: spec.data, registrationId: crypto.randomUUID(),
+      installed.push({ def: Object.freeze({ ...def, ...(def.capabilities && { capabilities: Object.freeze([...def.capabilities]) }) }), category, spec: spec.data, registrationId: crypto.randomUUID(),
         source: structuredClone(registration.source ?? { kind: "local" }), ...(connection && { connection }) })
     }
     if (connection && !this.connections.has(connection)) {
       this.connections.add(connection)
       connection.addEventListener("abort", () => {
-        for (const tool of [...this.entries.values()]) {
-          if (tool.connection !== connection) continue
-          this.entries.delete(tool.def.name)
-          emitKernel(this.events, { type: "tool_unregistered", detail: tool.def.name })
-        }
+        const expired = [...this.entries.values()].filter(tool => tool.connection === connection)
+        for (const tool of expired) this.entries.delete(tool.def.name)
+        for (const tool of expired) emitKernel(this.events, { type: "tool_unregistered", detail: tool.def.name })
       }, { once: true })
     }
     for (const tool of installed) this.entries.set(tool.def.name, tool)
-    for (const tool of installed) emitKernel(this.events, { type: "tool_registered", detail: tool.def.name })
+    for (const tool of installed) if (this.entries.get(tool.def.name) === tool) emitKernel(this.events, { type: "tool_registered", detail: tool.def.name })
     return success(undefined)
   }
 
@@ -77,7 +85,7 @@ export class ToolRegistry implements ToolCatalog {
     return [...this.entries.values()].filter(tool => category === undefined || tool.category === category).map(toolInfo)
   }
 
-  info(name: string): ToolInfo | undefined {
+  describe(name: string): ToolInfo | undefined {
     const tool = this.entries.get(name)
     return tool && toolInfo(tool)
   }
@@ -89,14 +97,13 @@ export class ToolRegistry implements ToolCatalog {
 
   /** 一个任务的工具入口。local 是运行时按会话提供的工具，默认常驻并允许。 */
   dispatcher(access: ToolAccess, local: readonly ToolDefinition[] = []): Result<ToolDispatcher> {
-    if (access.planOnly) {
+    if (access.planOnly || !access.allowNetwork || !access.allowDelete) {
       const original = access.tools
       const tools = Object.create(null)
       for (const name of Object.keys(access.tools)) {
         const entry = this.get(name)
-        if (!entry || entry.def.capabilities?.includes("delete")) continue
-        const safe = entry.source.kind === "mcp" ? entry.def.planSafe : entry.def.readOnly || entry.def.planSafe
-        if (safe) Object.defineProperty(tools, name, { enumerable: true, get: () => original[name] })
+        if (!entry || !permitsTool(entry, access)) continue
+        Object.defineProperty(tools, name, { enumerable: true, get: () => original[name] })
       }
       access = { ...access, tools: Object.freeze(tools) }
     }
@@ -106,5 +113,6 @@ export class ToolRegistry implements ToolCatalog {
 
 export function toolInfo(tool: RegisteredTool): ToolInfo {
   return { name: tool.def.name, description: tool.def.description, category: tool.category,
-    source: structuredClone(tool.source), supportsApproval: isApprovable(tool.def), readOnly: tool.def.readOnly === true }
+    source: structuredClone(tool.source), ...(tool.def.title && { title: tool.def.title }),
+    capabilities: tool.def.capabilities?.slice() ?? [], approvalKind: tool.def.prepare ? "conditional" : "invocation", readOnly: tool.def.readOnly === true }
 }

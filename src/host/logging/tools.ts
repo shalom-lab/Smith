@@ -13,7 +13,7 @@ const page = {
 }
 
 const diagnosticPhases: ReadonlySet<string> = new Set<AgentEvent["type"]>([
-  "session_saved", "session_model_changed", "session_project_changed", "session_workspaces_changed", "session_error", "notes_changed",
+  "session_saved", "session_model_changed", "session_project_changed", "session_workspaces_changed", "session_error", "memory_changed",
   "context_ready", "model_start", "model_end", "task_started",
   "suspended", "tool_call", "tool_progress", "tool_result", "error", "stopped", "done", "output_truncated"
 ])
@@ -31,8 +31,8 @@ export function diagnosticsTool(logs: Required<Pick<LogStore, "listPage">>): Too
   return defineTool({
     name: "read_diagnostics", category: smithToolCategories.diagnostics, readOnly: true,
     description: "查看当前会话的诊断摘要，按记录顺序分页。默认查询 error 级别。用 nextCursor 继续读取。",
-    input: z.strictObject({ ...page, level: z.enum(["debug", "info", "warn", "error"]).optional() }),
-    async run({ cursor = 0, limit = 10, level = "error" }, { signal, task }) {
+    inputSchema: z.strictObject({ ...page, level: z.enum(["debug", "info", "warn", "error"]).optional() }),
+    async execute({ cursor = 0, limit = 10, level = "error" }, { signal, task }) {
       const { sessionId } = task
       try {
         const result = await waitWithSignal(signal, () => logs.listPage({ sessionId, level }, cursor, limit))

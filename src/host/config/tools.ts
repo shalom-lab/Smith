@@ -26,9 +26,9 @@ export function promptPresetTools(prompts: Pick<PromptManager, "kind" | "list" |
   if (prompts.kind !== "user") return failure("提示词工具需要用户快捷提示词目录")
   return success([
     defineTool({
-      name: "list_prompt_presets", category: smithToolCategories.prompt, readOnly: true, input: listInput,
+      name: "list_prompt_presets", category: smithToolCategories.prompt, readOnly: true, inputSchema: listInput,
       description: "查找用户快捷提示词预设。Find shortcuts by name or description. Returns IDs and summaries. Continue with nextCursor.",
-      async run({ query, cursor, limit }, { signal }) {
+      async execute({ query, cursor, limit }, { signal }) {
         const loaded = await waitWithSignal(signal, () => prompts.list())
         if (!loaded.ok) return loaded
         const term = query?.toLowerCase()
@@ -41,9 +41,9 @@ export function promptPresetTools(prompts: Pick<PromptManager, "kind" | "list" |
       }
     }),
     defineTool({
-      name: "read_prompt_preset", category: smithToolCategories.prompt, readOnly: true, input: readInput,
+      name: "read_prompt_preset", category: smithToolCategories.prompt, readOnly: true, inputSchema: readInput,
       description: "读取用户快捷提示词预设。Read a shortcut as text. Omit id for the default. Continue with nextOffset.",
-      async run({ id, offset, length }, { signal }) {
+      async execute({ id, offset, length }, { signal }) {
         const loaded = await waitWithSignal(signal, () => id === undefined ? prompts.getDefault() : prompts.get(id))
         if (!loaded.ok) return loaded
         const preset = loaded.data
@@ -69,15 +69,15 @@ function displayName(value: string) {
 }
 
 interface ModelCatalogPage {
-  items: { providerId: string; providerName: string; modelName: string }[]
+  items: { providerId: string; providerName: string; modelId: string; modelName: string }[]
   nextCursor: number | null
 }
 
 export function modelCatalogTool(providers: Pick<ProviderManager, "list">): ToolDefinition {
   return defineTool({
-    name: "list_models", category: smithToolCategories.model, readOnly: true, input: z.strictObject(modelPage),
+    name: "list_models", category: smithToolCategories.model, readOnly: true, inputSchema: z.strictObject(modelPage),
     description: "列出宿主配置的 Provider 和模型名称。每行一个模型，超过 256 字符的名称以省略号结尾。用 nextCursor 继续读取。",
-    async run({ cursor = 0, limit = 10 }, { signal }): Promise<Result<ModelCatalogPage>> {
+    async execute({ cursor = 0, limit = 10 }, { signal }): Promise<Result<ModelCatalogPage>> {
       try {
         const result = await waitWithSignal(signal, () => providers.list())
         if (!result.ok) return failure("读取模型目录失败")
@@ -90,7 +90,7 @@ export function modelCatalogTool(providers: Pick<ProviderManager, "list">): Tool
           }
           for (let index = offset; index < models.length; index++) {
             if (items.length === limit) return success({ items, nextCursor: cursor + items.length })
-            items.push({ providerId: displayName(id), providerName: displayName(name), modelName: displayName(models[index]) })
+            items.push({ providerId: displayName(id), providerName: displayName(name), modelId: models[index].id, modelName: displayName(models[index].name || models[index].id) })
           }
           offset = 0
         }

@@ -14,8 +14,8 @@ test("plan restricts discovery and direct calls even with a forged approval", as
   let writes = 0
   const registry = new ToolRegistry()
   for (const name of ["read_file", "safe", "erase"]) must(registry.register(defineTool({
-    name, description: name, input: z.object({}), readOnly: name !== "read_file", idempotent: true,
-    capabilities: name === "erase" ? ["delete"] : [], run: async () => success(++writes)
+    name, description: name, inputSchema: z.object({}), readOnly: name !== "read_file", idempotent: true,
+    capabilities: name === "erase" ? ["delete"] : [], execute: async () => success(++writes)
   })))
   const access = must(registry.access({ tools: { read_file: "resident", safe: "resident", erase: "resident" } }))
   const plan = must(registry.dispatcher({ ...access, planOnly: true }))
@@ -45,8 +45,8 @@ test("planning prompt and restrictions survive restart and cannot consume an exe
   const storage = new MemoryStorage(), owner = new MemoryLock()
   let writes = 0
   const registry = new ToolRegistry()
-  must(registry.register(defineTool({ name: "write", description: "write", idempotent: true, input: z.object({}),
-    prepare: async () => success({ preview: "write", token: "t" }), commit: async () => success(++writes) })))
+  must(registry.register(defineTool({ name: "write", description: "write", idempotent: true, inputSchema: z.object({}),
+    prepare: async () => success({ preview: "write", preconditionToken: "t" }), executeApproved: async () => success(++writes) })))
   const tools = must(registry.access({ tools: { write: ask } }))
   const currentModel = () => testBinding({ async generate(request) {
     requests.push(request)

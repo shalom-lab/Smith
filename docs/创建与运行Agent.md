@@ -10,8 +10,8 @@
 import { Smith, success, type ModelBinding } from "smith-agent-harness"
 
 const binding: ModelBinding = {
-  model: { providerId: "local", modelName: "echo" },
-  supportsTools: false,
+  model: { providerId: "local", modelId: "echo" },
+  capabilities: { tools: false, vision: false },
   budget: {
     window: 16000,
     reserve: 1024,
@@ -45,7 +45,7 @@ if (result.data.status === "done") console.log(result.data.text)
 
 | 参数 | 用途和默认行为 |
 | --- | --- |
-| **`currentModel`** | 提供默认的 `ModelBinding`。`model` 指定 `providerId`、`modelName` 和可选采样参数，`adapter`、`supportsTools`、`budget` 指定调用实现、工具支持情况和上下文预算。 |
+| **`currentModel`** | 提供默认的 `ModelBinding`。`model` 指定 `providerId`、`modelId` 和可选采样参数，`adapter`、`capabilities.tools`、`budget` 指定调用实现、工具支持情况和上下文预算。 |
 | `sessionModels` | 可选。通过 `directory` 读取每段聊天保存的模型选择，通过 `resolve` 把该选择变成可调用的模型绑定。 |
 | `sessions` | 会话仓库，默认是 `MemorySessions`。要跨重启续聊，把 IndexedDB 或 SQLite 驱动交给 `StoredSessions`，再将这个仓库传给 Smith。 |
 | `registry` | 工具注册表。省略时 Smith 创建一个，可通过 `smith.registry` 注册工具。每个 Agent 能用哪些工具由下面的 `tools` 决定。 |
@@ -107,36 +107,68 @@ if (preview.ok) {
 
 await agent.send("请核对刚才那篇文章的引用")
 const last = await agent.context.getUsage()
-if (last.ok && last.data) console.log(last.data.modelName, last.data.usage)
+if (last.ok && last.data) console.log(last.data.modelId, last.data.usage)
 ```
 
 草稿预估从当前模型绑定、可见工具及会话历史重新选取材料，只在内存中计算。动态材料函数会收到 `{ sessionId, taskId, mode, signal }`，请让预览分支只读取本地材料，并响应取消。
 
 每次模型回复提交时，这次请求的用量随回复一起写进会话快照：度量不了时清为空，模型出错时保留上一次的值。运行中订阅 `context_ready` 事件得到实时值；重新打开会话后用 `agent.context.getUsage()` 读取，从未记录过时返回 `success(null)`。回复预留与已用量分别计算，各分项百分比的分母均为该次请求的配置窗口。
 
-## 给 Agent 开放会话历史与笔记
+## 自定义工具
 
-下面沿用前面已创建的 `smith`。同一份笔记可以从 UI 调用 `notes.list(sessionId)` 查看，也可以让 Agent 调用 `list_notes` 检索。把 `MemoryStorage` 换成已打开的 IndexedDB 或 SQLite 驱动，就能持久化笔记；跨标签页或进程使用同一驱动时，为 `SessionNotes` 注入宿主共享的锁。
+工具作者提供定义，宿主安装并授权。示例沿用前面的 `smith`，实际调用时请选择支持工具的模型。
 
 ```ts
-import { MemoryStorage, SessionHistoryReader, SessionNotes, historyTools, noteTools } from "smith-agent-harness"
+import { z } from "zod"
+import { defineTool } from "smith-agent-harness"
 
-const notes = new SessionNotes(new MemoryStorage(), undefined, smith.events)
-const reader = new SessionHistoryReader(smith.sessions)
-const registered = smith.registry.registerAll([...historyTools(reader), ...noteTools(notes)], { source: { kind: "builtin" } })
-if (!registered.ok) throw new Error(registered.msg)
-
-const tools = smith.registry.access({
-  categories: { history: "discoverable", note: "discoverable" },
-  tools: { save_note: { visibility: "discoverable", permission: "ask" } },
+const lookup = defineTool({
+  name: "lookup_word", title: "查询单词", description: "查询单词释义",
+  readOnly: true,
+  inputSchema: z.object({ word: z.string().trim().min(1) }),
+  outputSchema: z.object({ meaning: z.string().nullable() }),
+  execute({ word }, ctx) {
+    ctx.signal.throwIfAborted()
+    return success({ meaning: word === "book" ? "书" : null })
+  }
 })
-if (!tools.ok) throw new Error(tools.msg)
-const notebookAgent = smith.open({ sessionId: "chat-001", systemPrompt: "你是 Smith。", tools: tools.data })
+const installed = smith.registry.registerGroup({ category: "vocabulary", tools: [lookup] })
+if (!installed.ok) throw new Error(installed.msg)
+const access = smith.registry.access({ categories: { vocabulary: "resident" } })
+if (!access.ok) throw new Error(access.msg)
+const dictionary = smith.open({
+  sessionId: "dictionary", systemPrompt: "查询用户给出的单词。", tools: access.data,
+  allowToolDiscovery: false, allowAskUser: false
+})
 ```
 
-笔记提交成功后，UI 可以订阅该会话的 `notes_changed`，再调用 `notes.list(sessionId)` 刷新列表。
+单独安装时用 `smith.registry.register(lookup)`。组装成功后，`installed.data.dispose()` 只卸载本次安装。`smith.registry.describe("lookup_word")` 返回展示信息。
 
-有可发现工具时，模型用 `search_tools`、`expand_tool` 按需发现上述能力。会话工具从 `ctx.task` 拿到真实的 `sessionId`，模型只需提供搜索词、消息 ID 或笔记内容。授权为 `ask` 的保存请求会让任务挂起为 `approval`，宿主展示预览后发送 `approve` 或 `deny`。[CLI 工具注册与授权](../examples/cli-tools.ts) · [工具与权限](site/tools.md)
+要在执行前确认参数，把对应授权改成 `{ visibility: "resident", permission: "ask" }`。即使工具只实现 `execute`，内核也会先校验并展示参数。写操作要声明 `idempotent: true` 或实现 `checkOutcome`。涉及版本条件的写入可参考[完整审批示例](../examples/approval-walkthrough.js)。
+
+## 给 Agent 开放会话历史与记忆
+
+历史可以单独注册。记忆是可选装配项，传入 `memory` 时 Smith 自动安装记忆工具。宿主另行决定哪些工具对会话开放。
+
+```ts
+import { MemoryStorage, SessionHistoryReader, StoredMemory, historyTools } from "smith-agent-harness"
+
+const store = new StoredMemory(new MemoryStorage(), smith.sessions.lock)
+const assistant = new Smith({ currentModel: () => binding, sessions: smith.sessions, memory: { store } })
+const registered = assistant.registry.registerGroup({
+  tools: historyTools(new SessionHistoryReader(assistant.sessions)), source: { kind: "builtin" }
+})
+if (!registered.ok) throw new Error(registered.msg)
+const ask = { visibility: "discoverable", permission: "ask" } as const
+const granted = assistant.registry.access({
+  categories: { history: "discoverable", memory: "discoverable" },
+  tools: { save_memory: ask, delete_memory: ask }
+})
+if (!granted.ok) throw new Error(granted.msg)
+const reader = assistant.open({ sessionId: "example", systemPrompt: "", tools: granted.data })
+```
+
+启用自动召回需要允许 `search_memory`。后台提取还需要宿主装配提取器并允许写入。宿主用 `SessionManager` 管理会话时，将 `store` 加入 `resources`，这样删除会话也会清理它的会话记忆。
 
 ## 按工具分类给角色授权
 
@@ -155,7 +187,7 @@ const editorRole: AgentRole = {
 }
 ```
 
-角色的 `grants` 是规则，编排器在派发时用它构建授权，再与父 Agent 的授权求交集。`tools` 中按名称的规则优先于分类规则；只能直接执行的工具不能授权为 `ask`，构建授权时会报错。每条授权记着工具当时的注册，工具被替换后旧授权失效，需要重新构建。`ask_user` 和 `spawn_agent` 由 `allowAskUser` 与 `delegation` 控制。
+角色的 `grants` 是规则，编排器在派发时用它构建授权，再与父 Agent 的授权求交集。`tools` 中按名称的规则优先于分类规则。本地工具和远端工具均可授权为 `ask`。每条授权记着工具当时的注册，工具被替换后旧授权失效，需要重新构建。`ask_user` 和 `spawn_agent` 由 `allowAskUser` 与 `delegation` 控制。
 
 `smith.registry.list("file")` 给出宿主的文件工具，每张卡片都包含功能分类和实现来源。宿主可复用 `smithToolCategories` 的内置分类标识，也可以使用自定义标识。
 
@@ -171,7 +203,7 @@ if (!opened.ok) throw new Error(opened.msg)
 const workspaceId = "project-42"
 const driver = new StorageWorkspaceFiles(opened.data, workspaceId)
 const files = withWorkspaceEvents(driver, workspaceId, smith.events)
-const installed = smith.registry.registerAll(fileTools(files, "smith-web/" + workspaceId), { source: { kind: "builtin" } })
+const installed = smith.registry.registerGroup({ tools: fileTools(files, "smith-web/" + workspaceId), source: { kind: "builtin" } })
 if (!installed.ok) throw new Error(installed.msg)
 const tools = smith.registry.access({
   categories: { file: "discoverable" },
@@ -211,7 +243,7 @@ Tauri 的 capability 需要 `fs:allow-open`、`fs:allow-read`、`fs:allow-write`
 
 ## 让多个对话共用一个项目
 
-举个写作的例子。项目的主目录保存文稿，附加的资料目录只允许读取。两个项目对话都能看到同一份文稿，各自保留独立的消息、笔记和待审批操作。下面的函数接受宿主的模型绑定，在内存中组装完整的项目会话。
+举个写作的例子。项目的主目录保存文稿，附加的资料目录只允许读取。两个项目对话都能看到同一份文稿，各自保留独立的消息、记忆和待审批操作。下面的函数接受宿主的模型绑定，在内存中组装完整的项目会话。
 
 ```ts
 import { SessionManager, EventBus, MemoryLock, MemoryStorage, ProjectManager,
@@ -238,7 +270,7 @@ export async function openWritingProject(currentModel: () => ModelBinding) {
     const chat = value(await chats.create({ projectId: project.id, title, systemPrompt }))
     const smith = new Smith({ currentModel, sessions, events })
     const resolveWorkspace = (id: string) => new StorageWorkspaceFiles(store, id, lock)
-    value(smith.registry.registerAll(sessionFileTools(chats.workspaces, chat.id, resolveWorkspace), { source: { kind: "builtin" } }))
+    value(smith.registry.registerGroup({ tools: sessionFileTools(chats.workspaces, chat.id, resolveWorkspace), source: { kind: "builtin" } }))
     const tools = value(smith.registry.access({
       categories: { file: "discoverable" },
       tools: {
@@ -299,9 +331,9 @@ async function loadModels(baseUrl: string, getApiKey: () => string, signal: Abor
 }
 ```
 
-宿主用返回的 `id` 做选择值，用 `displayName ?? id` 展示，把用户选中的 ID 写入 `ProviderInput.models`。如果某个私有部署的别名未列出，宿主也可以接收手动填写的 ID。模型是否支持工具调用、上下文预算等能力由宿主在 `ModelBinding` 里声明。[模型接口](../src/kernel/model/adapter.ts) · [提供方管理](../src/host/config/providers.ts)
+宿主用返回的 `id` 做选择值，用 `displayName ?? id` 展示，把用户选中的 ID 保存为 `ProviderConfig.models` 中的 `{ id }`。如果某个私有部署的别名未列出，宿主也可以接收手动填写的 ID。模型是否支持工具调用、上下文预算等能力由宿主在 `ModelBinding` 里声明。[模型接口](../src/kernel/model/adapter.ts) · [提供方管理](../src/host/config/providers.ts)
 
-同一连接可同时配置纯文本模型和支持工具的模型。将需要关闭工具的模型 ID 放入 `ProviderInput.textOnlyModels`，宿主绑定时取 `supportsTools: !info.textOnlyModels.includes(modelName)`。
+同一服务商可以配置不同能力的模型。把模型保存为 `{ id: "chat", name: "日常对话", capabilities: { tools: false } }`，绑定后读取 `binding.capabilities.tools`。请求始终使用 `id`，改显示名不影响调用。
 
 `createOpenAIAdapter(options)` 为 OpenAI 官方端点选择 Responses 协议，其他兼容端点默认使用 Chat Completions。宿主可传第二个参数显式选择 `"responses"` 或 `"chat-completions"`。Smith CLI 的 `SMITH_API_PROTOCOL` 环境变量也支持这两个值。
 
@@ -328,15 +360,15 @@ const smith = new Smith({
   currentModel: () => bindings[0],
   sessionModels: {
     directory: chats,
-    async resolve({ providerId, modelName }) {
-      const selected = bindings.find(b => b.model.providerId === providerId && b.model.modelName === modelName)
+    async resolve({ providerId, modelId }) {
+      const selected = bindings.find(b => b.model.providerId === providerId && b.model.modelId === modelId)
       return selected ? success(selected) : failure("所选模型不可用")
     },
   },
 })
 
 // 用户在当前聊天选择了另一个模型。chatId 是 chats.create() 返回的会话 ID。
-const changed = await chats.setModel(chatId, { providerId, modelName })
+const changed = await chats.setModel(chatId, { providerId, modelId })
 if (!changed.ok) throw new Error(changed.msg)
 ```
 

@@ -35,7 +35,7 @@ const sessions = new StoredSessions(storage, undefined, new MemoryLock())
 const prompts = new PromptManager(directory)
 const manager = new SessionManager(directory, sessions, { prompts })
 const prompt = data(await prompts.create({ name: "P", content: "initial", isDefault: true }))
-const meta = data(await manager.create({ title: "session", providerId: "test", modelName: "m", workspaces: [{ workspaceId: "project-A", label: "A", mode: "read-write" }] }))
+const meta = data(await manager.create({ title: "session", providerId: "test", modelId: "m", workspaces: [{ workspaceId: "project-A", label: "A", mode: "read-write" }] }))
 const id = meta.id
 assert(data(await new SessionManager(directory, sessions).get(id))?.workspaces[0]?.workspaceId === "project-A", "lost the workspace after reopening")
 // A JavaScript host can supply valid JSON that violates the directory contract.

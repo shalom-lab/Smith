@@ -1,3 +1,4 @@
+import { normalizeGrant } from "../kernel/tools/access.js"
 import { failure, success } from "../kernel/result.js"
 import type { GrantRule as Grant, Permission, ToolAccess } from "../interfaces/tools.js"
 import type { Result } from "../interfaces/result.js"
@@ -11,9 +12,9 @@ export const toolPermissions = ["allow", "ask", "deny"] as const
 export function standardToolGrants(): Map<string, Grant> {
   const defaults = new Map<string, Grant>()
   for (const name of ["list_mounts", "list_files", "read_file", "search_history", "read_message",
-    "list_notes", "read_note", "plan", "list_prompt_presets", "read_prompt_preset", "report_status", "read_diagnostics"])
+    "search_memory", "plan", "list_prompt_presets", "read_prompt_preset", "report_status", "read_diagnostics"])
     defaults.set(name, "discoverable")
-  for (const name of ["write_file", "edit_file", "save_note"])
+  for (const name of ["write_file", "edit_file", "save_memory", "delete_memory"])
     defaults.set(name, { visibility: "discoverable", permission: "ask" })
   return defaults
 }
@@ -53,9 +54,10 @@ export function liveAccess(registry: ToolRegistry, grants: ToolGrants): ToolAcce
     const current = () => grants.get(name, id)
     if (!current()) continue
     Object.defineProperty(tools, name, { enumerable: true, get() {
-      const rule = current()
-      if (!rule || typeof rule !== "string" && rule.permission === "deny") return undefined
-      return { registrationId: id, ...(typeof rule === "string" ? { visibility: rule, permission: "allow" } : rule) }
+      const setting = current()
+      const rule = setting && normalizeGrant(setting)
+      if (!rule || rule.permission === "deny") return undefined
+      return { ...rule, registrationId: id }
     } })
   }
   return { tools, allowNetwork: true, allowDelete: true }

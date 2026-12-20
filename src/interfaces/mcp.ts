@@ -1,6 +1,6 @@
 import type { Result } from "./result.js"
 import type { TaskOutcome } from "./task.js"
-import type { Answer, ToolCategory, ToolCapability, ToolContext, ToolPreview } from "./tools.js"
+import type { Answer, ToolCategory, ToolCapability, ToolDefinition } from "./tools.js"
 
 /** 接入远端工具时，Smith 通过这个客户端列出和调用工具。宿主负责连接、握手、凭据和断开连接。 */
 export interface McpToolClient {
@@ -15,12 +15,9 @@ export interface McpToolClient {
 }
 /** 把远端工具声明的 JSON Schema 转成参数检查函数，供 Smith 在调用前使用。 */
 export type McpSchemaCompiler = (schema: Record<string, unknown>) => (args: unknown) => Result<void>
-/** 宿主为需要审批的远端工具提供只读预览，并在目标端把条件检查和提交作为一个原子操作。 */
-export interface McpApproval {
-  readonly approvalId?: string
-  prepare(args: Record<string, unknown>, ctx: ToolContext): Promise<Result<ToolPreview>>
-  commit(args: Record<string, unknown>, token: string, ctx: ToolContext): Promise<Result<unknown>>
-}
+/** 只有需要核对目标状态时才提供。普通 MCP 调用也可以按权限询问。 */
+export type McpApproval = Pick<Extract<ToolDefinition<Record<string, unknown>>, { execute?: never }>,
+  "revision" | "prepare" | "executeApproved">
 /** 宿主接入一批远端工具时的配置，可限制目录大小、设置分类，并接入审批。 */
 export interface McpCatalogOptions {
   compileSchema?: McpSchemaCompiler

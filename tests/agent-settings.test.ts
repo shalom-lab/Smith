@@ -15,9 +15,9 @@ test("live tool permissions preserve visibility, recheck after asynchronous prep
   const defaults = standardToolGrants()
   const grants = new ToolPermissions(defaults)
   let calls = 0
-  must(registry.register(defineTool({ name: "read_file", description: "read", input: z.object({}), readOnly: true,
-    async prepare() { grants.set("read_file", "deny"); return success({ token: "t", preview: "read" }) },
-    async commit() { return success(++calls) } })))
+  must(registry.register(defineTool({ name: "read_file", description: "read", inputSchema: z.object({}), readOnly: true,
+    async prepare() { grants.set("read_file", "deny"); return success({ preconditionToken: "t", preview: "read" }) },
+    async executeApproved() { return success(++calls) } })))
   const access = liveAccess(registry, grants)
   const scoped = must(registry.dispatcher(access))
   assert.equal(access.tools.read_file.permission, "allow")
@@ -64,14 +64,14 @@ test("MCP discovery is shared, disconnect cancels a call and reconnect resets gr
   await connections.disconnect("docs")
   const reply = await pending
   assert.ok(reply.kind === "done" && !reply.result.ok)
-  assert.equal(second.info(name), undefined)
+  assert.equal(second.describe(name), undefined)
   assert.equal(closed, 1)
   await connections.connect("docs", open)
   assert.equal(tools.tools[name], undefined)
   assert.equal(liveAccess(first, connections.grantsFor(first, new Map())).tools[name].permission, "ask")
   connections.detach(first)
-  assert.equal(first.info(name), undefined)
-  assert.ok(second.info(name))
+  assert.equal(first.describe(name), undefined)
+  assert.ok(second.describe(name))
   await connections.close()
   assert.equal(closed, 2)
 })
@@ -102,14 +102,14 @@ test("configured roles use the selected parent model, respect live revocation an
   const profile = { name: "review", systemPrompt: "Inspect", maxModelRequests: 2, readWorkspace: true }
   assert.equal(team.save({ ...profile, maxModelRequests: 0 }).ok, false)
   assert.ok(team.save(profile).ok)
-  const route = { providerId: "local", modelName: "pinned" }
+  const route = { providerId: "local", modelId: "pinned" }
   const smith = new Smith({
     currentModel: () => { throw Error("unexpected fallback") },
     sessionModels: {
       directory: { getModel: async () => success(route) },
-      resolve: () => success({ model: route, supportsTools: true, budget: { count: () => 1, window: 2000, reserve: 100 },
+      resolve: () => success({ model: route, capabilities: { tools: true, vision: false }, budget: { count: () => 1, window: 2000, reserve: 100 },
         adapter: { async generate(request) {
-          assert.equal(request.model?.modelName, "pinned")
+          assert.equal(request.model?.modelId, "pinned")
           assert.ok(request.messages[0].role === "system" && request.messages[0].content === "Inspect")
           assert.equal(request.tools.some(tool => tool.name === "spawn_agent" || tool.name === "ask_user"), false)
           return success({ role: "assistant" as const, content: "report" })
@@ -132,7 +132,7 @@ test("configured roles use the selected parent model, respect live revocation an
 test("failed catalog installation rolls back every attached registry and releases the transport", async () => {
   const connections = new McpConnections()
   const first = new ToolRegistry(), second = new ToolRegistry()
-  assert.ok(second.register(defineTool({ name: "mcp__demo__read", description: "existing", readOnly: true, input: z.object({}), run: async () => success(null) })).ok)
+  assert.ok(second.register(defineTool({ name: "mcp__demo__read", description: "existing", readOnly: true, inputSchema: z.object({}), execute: async () => success(null) })).ok)
   connections.attach(first)
   connections.attach(second)
   let closed = 0
@@ -142,8 +142,8 @@ test("failed catalog installation rolls back every attached registry and release
     close() { closed++ }
   }))
   assert.equal(result.ok, false)
-  assert.equal(first.info("mcp__demo__read"), undefined)
-  assert.equal(second.info("mcp__demo__read")?.description, "existing")
+  assert.equal(first.describe("mcp__demo__read"), undefined)
+  assert.equal(second.describe("mcp__demo__read")?.description, "existing")
   assert.deepEqual(connections.list(), [])
   assert.equal(closed, 1)
 })

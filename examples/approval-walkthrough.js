@@ -4,8 +4,8 @@ import { Smith, TOOL_ERRORS, defineTool, failure, success } from 'smith-agent-ha
 
 // #region model
 const binding = {
-  model: { providerId: 'local', modelName: 'demo' },
-  supportsTools: true,
+  model: { providerId: 'local', modelId: 'demo' },
+  capabilities: { tools: true, vision: false },
   budget: { window: 32000, reserve: 256, count: r => JSON.stringify(r).length },
   adapter: {
     async generate({ messages }) {
@@ -25,19 +25,19 @@ const binding = {
 const smith = new Smith({ currentModel: () => binding })
 let title = '草稿'
 let version = 1
-const registered = smith.registry.registerAll([defineTool({
+const registered = smith.registry.registerGroup({ tools: [defineTool({
   name: 'rename_draft', description: '修改草稿标题', idempotent: true,
-  input: z.strictObject({ title: z.string().min(1) }),
+  inputSchema: z.strictObject({ title: z.string().min(1) }),
   async prepare(args) {
-    return success({ preview: title + ' → ' + args.title, token: String(version) })
+    return success({ preview: title + ' → ' + args.title, preconditionToken: String(version) })
   },
-  async commit(args, token) {
+  async executeApproved(args, token) {
     if (token !== String(version)) return failure('标题已变化', TOOL_ERRORS.stalePreview)
     title = args.title
     version++
     return success(title)
   }
-})])
+})] })
 assert.ok(registered.ok, registered.msg)
 // #endregion guard
 

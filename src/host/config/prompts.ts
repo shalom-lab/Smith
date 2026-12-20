@@ -23,9 +23,9 @@ export class PromptManager {
 
   list() { return this.catalog.read() }
 
-  async get(id: string): Promise<Result<PromptTemplate | null>> {
+  async get(templateId: string): Promise<Result<PromptTemplate | null>> {
     const items = await this.list()
-    return items.ok ? success(items.data.find(item => item.id === id) ?? null) : items
+    return items.ok ? success(items.data.find(item => item.id === templateId) ?? null) : items
   }
 
   async getDefault(): Promise<Result<PromptTemplate | null>> {
@@ -45,9 +45,9 @@ export class PromptManager {
     })
   }
 
-  update(id: string, patch: Partial<PromptInput>): Promise<Result<void>> {
+  update(templateId: string, patch: Partial<PromptInput>): Promise<Result<void>> {
     return this.catalog.edit(items => {
-      const item = items.find(row => row.id === id)
+      const item = items.find(row => row.id === templateId)
       if (!item) return failure("提示词模板不存在")
       const parsed = promptInputSchema.safeParse({ ...item, ...patch })
       if (!parsed.success) return failure("提示词模板需要名称和内容")
@@ -58,11 +58,11 @@ export class PromptManager {
     })
   }
 
-  setDefault(id: string) { return this.update(id, { isDefault: true }) }
+  setDefault(templateId: string) { return this.update(templateId, { isDefault: true }) }
 
-  delete(id: string): Promise<Result<void>> {
+  delete(templateId: string): Promise<Result<void>> {
     return this.catalog.edit(items => {
-      const index = items.findIndex(row => row.id === id)
+      const index = items.findIndex(row => row.id === templateId)
       if (index >= 0) items.splice(index, 1)
       return success(undefined)
     })

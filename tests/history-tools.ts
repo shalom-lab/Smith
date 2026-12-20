@@ -98,7 +98,7 @@ test("an executing Smith agent can retrieve an archived message outside its curr
   const messages = await seed(sessions, "run", history)
   let requests = 0
   const smith = new Smith({ sessions, currentModel: () => ({
-    model: { providerId: "test", modelName: "test" }, supportsTools: true,
+    model: { providerId: "test", modelId: "test" }, capabilities: { tools: true, vision: false },
     budget: { window: 8000, reserve: 1000, monotonic: true, count: req => JSON.stringify(req).length },
     adapter: { async generate(request) {
       assert.ok(!request.messages.some(message => message.role === "user" && message.content === old))
@@ -118,7 +118,7 @@ test("an executing Smith agent can retrieve an archived message outside its curr
       return success({ role: "assistant", content: "找到记录" })
     } }
   }) })
-  value(smith.registry.registerAll(historyTools(new SessionHistoryReader(sessions))))
+  value(smith.registry.registerGroup({ tools: historyTools(new SessionHistoryReader(sessions)) }))
   const agent = smith.open({ sessionId: "run", systemPrompt: "", maxSteps: 3,
     tools: value(smith.registry.access({ tools: { search_history: "resident", read_message: "resident" } })) })
   assert.equal(value(await agent.send("帮我找回之前那条记录")).status, "done")

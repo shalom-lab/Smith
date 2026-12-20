@@ -7,10 +7,10 @@ import { harness, must, say } from "./fixtures/runtime.js"
 test("verified retry preserves evidence through denial and refuses an already completed write", async () => {
   let status: OperationOutcome = { status: "unknown" }
   let writes = 0
-  const write = defineTool({ name: "write", description: "save", input: z.object({}),
+  const write = defineTool({ name: "write", description: "save", inputSchema: z.object({}),
     async checkOutcome() { return success(status) },
-    async prepare() { return success({ token: "preview", preview: "confirm" }) },
-    async commit() { return success(++writes) } })
+    async prepare() { return success({ preconditionToken: "preview", preview: "confirm" }) },
+    async executeApproved() { return success(++writes) } })
   const h = harness({ tools: [write], grants: { tools: { write: { visibility: "resident", permission: "ask" } } },
     steps: [() => say("denied")] })
   const call = { id: "c", name: "write", args: {} }

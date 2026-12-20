@@ -2,12 +2,12 @@ import { z } from "zod"
 import type { Result } from "./result.js"
 import { workspaceMountInputSchema, workspaceMountSchema, type WorkspaceMount } from "./workspace.js"
 import { toolScopeSchema, type ToolScope } from "./tools.js"
-import { contextUsageSchema, type Message, type ProviderSelection } from "./model.js"
+import { contextUsageSchema, type Message, type ModelSelection } from "./model.js"
 import type { StoredMessage, TaskState } from "./task.js"
 
 export const sessionMetaSchema = z.object({
   id: z.string().min(1), title: z.string(), createdAt: z.number(), updatedAt: z.number(),
-  providerId: z.string().optional(), modelName: z.string().optional(),
+  providerId: z.string().optional(), modelId: z.string().optional(),
   projectId: z.string().min(1).max(256).regex(/\S/).optional(),
   /** 删除已开始。失败后保留记录，供重试和清理关联。 */
   deleting: z.literal(true).optional(),
@@ -30,12 +30,12 @@ export interface SessionDirectoryStore {
   edit<T>(change: (entries: SessionMeta[]) => Result<T>, committed?: () => void): Promise<Result<T>>
 }
 
-export const newSessionSchema = sessionMetaSchema.pick({ title: true, providerId: true, modelName: true,
+export const newSessionSchema = sessionMetaSchema.pick({ title: true, providerId: true, modelId: true,
   projectId: true }).partial().extend({
   defaultWorkspaceId: z.string().min(1).optional(),
   workspaces: z.array(workspaceMountInputSchema).optional(),
   systemPrompt: z.string().optional(), promptTemplateId: z.string().optional()
-}).strict()
+}).strict().refine(s => (s.providerId === undefined) === (s.modelId === undefined))
 
 /** 宿主新建会话时可填写的资料，例如标题、工作区、系统提示或模板 ID。 */
 export interface NewSession extends z.infer<typeof newSessionSchema> {}
@@ -73,9 +73,9 @@ export interface SessionManager {
   checkDeletion(id: string): Promise<Result<void>>
   delete(id: string, expectedProjectId?: string, expectedBuiltIn?: string | null): Promise<Result<void>>
   readonly workspaces: SessionWorkspaces
-  getModel(id: string): Promise<Result<ProviderSelection | null>>
+  getModel(id: string): Promise<Result<ModelSelection | null>>
   /** 传 null 清除会话自己的模型选择，改用宿主默认模型。 */
-  setModel(id: string, selection: ProviderSelection | null): Promise<Result<void>>
+  setModel(id: string, selection: ModelSelection | null): Promise<Result<void>>
   applyPrompt(id: string, templateId: string): Promise<Result<void>>
   getHistoryWindow?(id: string, minimum?: number): Promise<Result<{
     history: StoredMessage[]; offset: number; progress?: { turns: number; steps: number }
@@ -109,28 +109,11 @@ export type MessageRead = z.infer<typeof readMessageSchema>
 
 export const contextUsageSnapshotSchema = z.object({
   usage: contextUsageSchema, measuredAt: z.number().int().nonnegative(),
-  providerId: z.string().optional(), modelName: z.string().optional()
+  providerId: z.string().optional(), modelId: z.string().optional()
 })
 
 /** 记录某种模型配置下估算的上下文占用和测量时间，供会话界面展示。 */
 export type ContextUsageSnapshot = z.infer<typeof contextUsageSnapshotSchema>
-
-export const noteIdSchema = z.string().min(1).max(512)
-
-export const noteInputSchema = z.strictObject({
-  title: z.string().trim().min(1).max(120),
-  body: z.string().min(1).max(4096).refine(text => text.trim().length > 0)
-})
-
-export const noteSummarySchema = z.strictObject({
-  id: noteIdSchema, sequence: z.number().int().positive(), title: noteInputSchema.shape.title,
-  createdAt: z.number().int().nonnegative()
-})
-
-/** 创建一条会话笔记所需的标题和正文。 */
-export type SessionNoteInput = z.infer<typeof noteInputSchema>
-/** 列表中一条笔记的摘要。包含 ID、顺序和标题，按 ID 可以另取正文。 */
-export type SessionNoteSummary = z.infer<typeof noteSummarySchema>
 
 /** 会话附带的数据，例如另存的计划。删除会话时会调用清理方法，失败后应允许重试。 */
 export interface SessionResource {
@@ -146,12 +129,6 @@ export interface SessionStatus {
   messageCount: number
   queued: number
 }
-
-/** 一条完整的会话笔记，在摘要字段之外包含正文。 */
-export interface SessionNote extends SessionNoteSummary { body: string }
-
-/** 一页笔记摘要。用 nextCursor 继续翻页，值为 null 时表示结束。 */
-export interface SessionNotePage { items: SessionNoteSummary[]; nextCursor: number | null }
 
 /** 搜索命中的一条历史消息，给出消息 ID、文字片段及片段起点，方便继续读原文。 */
 export interface HistoryMatch {

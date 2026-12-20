@@ -22,12 +22,12 @@ function setup(roles: Map<string, AgentRole>, options: { concurrency?: number; m
   let root: Generate = async () => say("父任务完成")
   const smith = new Smith({ currentModel: () => binding((request, signal) => root(request, signal)) })
   let reads = 0
-  must(smith.registry.registerAll([
-    defineTool({ name: "read", description: "读取", readOnly: true, input: z.object({}),
-      run: async () => { reads++; return success("仅子会话持有的读取结果") } }),
-    defineTool({ name: "network", description: "联网", readOnly: true, capabilities: ["network"], input: z.object({}), run: async () => success(1) }),
-    defineTool({ name: "remove", description: "删除", idempotent: true, capabilities: ["delete"], input: z.object({}), run: async () => success(1) })
-  ]))
+  must(smith.registry.registerGroup({ tools: [
+    defineTool({ name: "read", description: "读取", readOnly: true, inputSchema: z.object({}),
+      execute: async () => { reads++; return success("仅子会话持有的读取结果") } }),
+    defineTool({ name: "network", description: "联网", readOnly: true, capabilities: ["network"], inputSchema: z.object({}), execute: async () => success(1) }),
+    defineTool({ name: "remove", description: "删除", idempotent: true, capabilities: ["delete"], inputSchema: z.object({}), execute: async () => success(1) })
+  ] }))
   const events: AgentStandardEvent[] = []
   smith.events.subscribeStandard(event => { events.push(event) })
   const orchestrator = new Orchestrator(smith, { roles, concurrency: options.concurrency ?? 2, maxQueued: options.maxQueued })

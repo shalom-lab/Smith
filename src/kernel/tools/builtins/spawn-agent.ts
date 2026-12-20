@@ -29,9 +29,9 @@ export function spawnAgentTool(delegate: SpawnDelegate): ToolDefinition {
     catch (error) { return failure("spawn_agent 委派失败：" + describe(error)) }
   }
   return defineTool({
-    name: "spawn_agent", category: smithToolCategories.delegation, input: spawnToolSchema,
+    name: "spawn_agent", category: smithToolCategories.delegation, inputSchema: spawnToolSchema,
     description: "Delegate one task (role, task) or parallel tasks (tasks array). Roles: " + delegate.roles.join(", "),
-    async run(args, ctx): Promise<Result<unknown>> {
+    async execute(args, ctx): Promise<Result<unknown>> {
       const parsed = requests(args)
       if (!parsed.ok) return parsed
       if (!Array.isArray(parsed.data)) return runChild(parsed.data, childSessionId(ctx.operationId), ctx)

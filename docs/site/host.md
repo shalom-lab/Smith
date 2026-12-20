@@ -14,8 +14,8 @@
 import { Smith, success, type ModelBinding } from 'smith-agent-harness'
 
 const binding: ModelBinding = {
-  model: { providerId: 'local', modelName: 'demo' },
-  supportsTools: false,
+  model: { providerId: 'local', modelId: 'demo' },
+  capabilities: { tools: false, vision: false },
   budget: { window: 4096, reserve: 256, count: r => JSON.stringify(r).length },
   adapter: { async generate() {
     return success({ role: 'assistant' as const, content: '已收到' })

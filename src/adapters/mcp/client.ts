@@ -1,9 +1,10 @@
+import { compileJsonSchema } from "../../kernel/json-schema.js"
 import { z } from "zod"
 import { describe, failure, success } from "../../kernel/result.js"
 import { waitWithSignal } from "../../kernel/abort.js"
 import type { ToolRegistry } from "../../kernel/tools/registry.js"
 import { createToolResultParser } from "../../kernel/tools/results.js"
-import { confirmInvocation, defineTool } from "../../kernel/tools/definition.js"
+import { defineTool } from "../../kernel/tools/definition.js"
 import type { Result } from "../../interfaces/result.js"
 import type { ToolDefinition } from "../../interfaces/tools.js"
 import type { McpToolClient, McpCatalogOptions, McpSchemaCompiler } from "../../interfaces/mcp.js"
@@ -20,54 +21,8 @@ const resultSchema = z.object({
 })
 const parseValidationResult = createToolResultParser(z.void())
 
-// Zod's JSON Schema importer ignores some assertion keywords. Reject those contracts
-// at registration; hosts can inject a full draft-specific validator when needed.
-const annotations = ["$schema", "$id", "description", "title", "default", "examples", "$comment"]
-const supported: Record<string, string[]> = {
-  object: ["properties", "required", "additionalProperties"], array: ["items", "minItems", "maxItems"],
-  string: ["minLength", "maxLength", "pattern"], number: ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"],
-  integer: ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"], boolean: [], null: []
-}
-function checkSchema(value: unknown) {
-  if (typeof value === "boolean") return
-  const schema = jsonObject.parse(value)
-  const type = schema.type
-  const keys = Object.keys(schema).filter(key => !annotations.includes(key))
-  if (type !== undefined && (typeof type !== "string" || !Object.hasOwn(supported, type))) {
-    throw new Error("此 MCP schema 需要宿主提供校验器")
-  }
-  // enum/const short-circuit the Zod importer. Combining them with other
-  // assertions needs a full validator. A matching primitive type is redundant.
-  if ("enum" in schema || "const" in schema) {
-    const values = "enum" in schema ? schema.enum : [schema.const]
-    if (!Array.isArray(values) || keys.some(key => !["type", "enum", "const"].includes(key)) ||
-        ("enum" in schema && "const" in schema) || values.some(val =>
-          (val !== null && !["boolean", "number", "string"].includes(typeof val)) ||
-          (type !== undefined && (type === "integer" ? !Number.isInteger(val) : type !== (val === null ? "null" : typeof val))))) {
-      throw new Error("此 MCP 枚举 schema 需要宿主提供校验器")
-    }
-    return
-  }
-  const allowed = typeof type === "string" ? ["type", ...supported[type]] : []
-  const unsupported = keys.find(key => !allowed.includes(key))
-  if (unsupported) throw new Error("此 MCP schema 关键字需要宿主提供校验器：" + unsupported)
-  if (type === "object") {
-    const props = schema.properties === undefined ? {} : jsonObject.parse(schema.properties)
-    for (const child of Object.values(props)) checkSchema(child)
-    if (schema.required !== undefined && (!Array.isArray(schema.required) ||
-        schema.required.some(key => typeof key !== "string" || !Object.hasOwn(props, key)))) {
-      throw new Error("此 MCP required 定义需要宿主提供校验器")
-    }
-    if (schema.additionalProperties !== undefined) checkSchema(schema.additionalProperties)
-  }
-  if (type === "array") {
-    if (schema.items !== undefined) checkSchema(schema.items)
-    else if ("minItems" in schema || "maxItems" in schema) throw new Error("此数组长度约束需要宿主提供校验器")
-  }
-}
 const compileWithZod: McpSchemaCompiler = schema => {
-  checkSchema(schema)
-  const validator = z.fromJSONSchema(schema)
+  const validator = compileJsonSchema(schema)
   return input => {
     const result = validator.safeParse(input)
     return result.success ? success(undefined) : failure(result.error.message)
@@ -91,8 +46,9 @@ export async function registerMcpTools(registry: ToolRegistry, namespace: string
   signal: AbortSignal, options: McpSchemaCompiler | McpCatalogOptions = {}): Promise<Result<string[]>> {
   const found = await discoverMcpTools(namespace, client, signal, options)
   if (!found.ok) return found
+  if (!found.data.length) return success([])
   const connection = typeof options === "function" ? undefined : options.connectionSignal
-  const added = registry.registerAll(found.data, { source: { kind: "mcp", namespace }, connection })
+  const added = registry.registerGroup({ tools: found.data, source: { kind: "mcp", namespace }, connection })
   return added.ok ? success(found.data.map(tool => tool.name)) : added
 }
 
@@ -128,9 +84,10 @@ export async function discoverMcpTools(namespace: string, client: McpToolClient,
         })
         const readOnly = typeof options !== "function" && options.readOnlyFor ? options.readOnlyFor(tool.name) : tool.annotations?.readOnlyHint === true
         const idempotent = tool.annotations?.idempotentHint === true
+        const category = categoryFor?.(tool.name)
         const meta = {
-          name: await modelToolName(namespace, tool.name), description: tool.description ?? tool.name, input, inputSchema,
-          ...(categoryFor?.(tool.name) !== undefined && { category: categoryFor(tool.name) }),
+          name: await modelToolName(namespace, tool.name), description: tool.description ?? tool.name, inputSchema: input, wireSchema: inputSchema,
+          ...(category !== undefined && { category }),
           capabilities: client.capabilities?.(tool.name) ?? ["network" as const],
           ...(typeof options !== "function" && options.readOnlyFor && readOnly && { planSafe: true }),
           ...(readOnly && { readOnly }), ...(idempotent && { idempotent }), ...(timeoutMs !== undefined && { timeoutMs }),
@@ -138,12 +95,12 @@ export async function discoverMcpTools(namespace: string, client: McpToolClient,
         }
         const approval = approvalFor?.(tool.name)
         tools.push(approval ? defineTool({
-          ...meta, ...(approval.approvalId !== undefined && { approvalId: approval.approvalId }),
+          ...meta, ...(approval.revision !== undefined && { revision: approval.revision }),
           prepare: (args, ctx) => approval.prepare(args, ctx),
-          commit: (args, token, ctx) => approval.commit(args, token, ctx)
-        }) : confirmInvocation({
+          executeApproved: (args, token, ctx) => approval.executeApproved(args, token, ctx)
+        }) : defineTool({
           ...meta,
-          async run(args, { signal, operationId }) {
+          async execute(args, { signal, operationId }) {
             const callSignal = connectionSignal ? AbortSignal.any([signal, connectionSignal]) : signal
             const result = resultSchema.parse(await waitWithSignal(callSignal, () => callRemote({ name: tool.name, arguments: args }, { signal: callSignal, operationId })))
             callSignal.throwIfAborted()

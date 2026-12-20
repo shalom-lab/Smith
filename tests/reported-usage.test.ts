@@ -38,7 +38,7 @@ for (const protocol of ["chat", "responses"]) {
 
 test("missing or invalid counts leave usage unknown on an otherwise valid completion", async () => {
   for (const usage of [undefined, null, { prompt_tokens: -1, completion_tokens: 2 }]) {
-    const adapter = new OpenAICompatibleAdapter({ baseUrl: "https://fixture.invalid/v1", modelName: "model",
+    const adapter = new OpenAICompatibleAdapter({ baseUrl: "https://fixture.invalid/v1", modelId: "model",
       async fetch() { return Response.json({ choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage }) } })
     const reply = await adapter.generate({ messages: [], tools: [] }, new AbortController().signal)
     assert.ok(reply.ok, reply.msg)

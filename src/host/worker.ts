@@ -1,3 +1,4 @@
+import { agentInputSchema, type AgentInput } from "../interfaces/model.js"
 import { z } from "zod"
 import type { EventBus } from "../kernel/events.js"
 import { describe, failure } from "../kernel/result.js"
@@ -11,7 +12,7 @@ import { modelRouteSchema, taskCommandSchema, taskOutcomeSchema, taskStateSchema
 export type { WorkerPort } from "../interfaces/host.js"
 
 const request = z.discriminatedUnion("action", [
-  z.strictObject({ action: z.literal("send"), text: z.string(), route: modelRouteSchema.optional() }),
+  z.strictObject({ action: z.literal("send"), text: agentInputSchema, route: modelRouteSchema.optional() }),
   z.strictObject({ action: z.literal("command"), command: taskCommandSchema }),
   z.strictObject({ action: z.literal("state") }),
   z.strictObject({ action: z.literal("checkOperation"), operationId: z.string().min(1) })
@@ -107,7 +108,11 @@ export class WorkerAgentClient {
     }, () => this.close())
   }
 
-  send(text: string, route?: ModelRoute) { return this.request("send", { action: "send", text, ...(route && { route }) }) }
+  send(text: AgentInput, route?: ModelRoute) {
+    const input = agentInputSchema.safeParse(text)
+    return input.success ? this.request("send", { action: "send", text: input.data, ...(route && { route }) })
+      : Promise.resolve(failure("消息不能为空", 400))
+  }
   command(command: TaskCommand) { return this.request("command", { action: "command", command }) }
   state() { return this.request("state", { action: "state" }) }
   checkOperation(operationId: string) { return this.request("checkOperation", { action: "checkOperation", operationId }) }

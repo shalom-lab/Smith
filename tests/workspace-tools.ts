@@ -38,7 +38,7 @@ test("read_file reads bounded Unicode pages of the pinned revision, shared acros
   const tools = toolbox(fileTools(files), { tools: { read_file: "resident" } })
   const read = (args: object, scope = task) => tools.call("read_file", { path, ...args }, { task: scope })
   const { revision } = value(await files.writeText(path, "A🚀B", null, signal))
-  assert.equal(tools.registry.info("read_file")?.category, "file")
+  assert.equal(tools.registry.describe("read_file")?.category, "file")
   assert.deepEqual(tools.dispatcher.describe([]).map(tool => tool.spec.name), ["read_file"])
   assert.deepEqual(value(await read({ length: 2 })), { path, revision, offset: 0, nextOffset: 1, totalLength: 4, text: "A" })
   const next = await read({ revision, length: 2, offset: 1 }, { sessionId: "other-chat", taskId: "two" })
@@ -85,11 +85,11 @@ test("a file approval covers the full payload, relative path, task and previewed
 
 test("an approval survives reopening only for the same host-attested workspace", async () => {
   const files = openFiles()
-  const reopen = (approvalId?: string) => toolbox(fileTools(files, approvalId), { tools: { write_file: ask } })
+  const reopen = (approvalScope?: string) => toolbox(fileTools(files, approvalScope), { tools: { write_file: ask } })
   const input = { path, text: "approved" }
   const asked = await reopen("workspace-A").dispatch("write_file", input, { task })
   assert.ok(asked.kind === "approval")
-  const approve = (approvalId?: string) => reopen(approvalId).dispatch("write_file", input, { task, approvedToken: asked.preview.token })
+  const approve = (approvalScope?: string) => reopen(approvalScope).dispatch("write_file", input, { task, approvedToken: asked.preview.token })
   assert.equal((await approve("workspace-B")).kind, "approval")
   assert.equal((await approve()).kind, "approval")
   const saved = await approve("workspace-A")
@@ -139,8 +139,8 @@ test("edit_file validates a unique literal including overlaps, combined byte lim
 
 test("registration conflicts roll back and non-missing read failures never become create previews", async () => {
   const registry = new ToolRegistry()
-  value(registry.register(defineTool({ name: "write_file", description: "host tool", readOnly: true, input: z.object({}), run: async () => success(null) })))
-  assert.equal(registry.registerAll(fileTools(openFiles())).ok, false)
+  value(registry.register(defineTool({ name: "write_file", description: "host tool", readOnly: true, inputSchema: z.object({}), execute: async () => success(null) })))
+  assert.equal(registry.registerGroup({ tools: fileTools(openFiles()) }).ok, false)
   assert.equal(registry.get("read_file"), undefined)
   value(registry.unregister("write_file"))
   const tools = toolbox(fileTools({

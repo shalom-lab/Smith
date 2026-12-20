@@ -12,7 +12,7 @@ Smith 把模型、会话和工具装配成可嵌入的 Agent。宿主可以是�
 | --- | --- | --- |
 | `src/interfaces/` | 契约：按领域查看内核与宿主共享的类型和数据 schema | [公开接口索引](./interfaces) · [模块地图](./module-map) |
 | `src/smith.ts`、`src/kernel/` | 装配入口；运行时、工具注册与授权、上下文构建、统一结果和事件总线 | [宿主接入](./host) · [内部协作接口](./internals) |
-| `src/session/` | 会话快照、历史分页、输入队列、笔记和计划，以及对应工具 | [持久化](./sessions) · [刷新恢复](./recovery) |
+| `src/session/` | 会话快照、历史分页、输入队列、记忆和计划，以及对应工具 | [持久化](./sessions) · [刷新恢复](./recovery) |
 | `src/workspace/`、`src/project/` | 文件端口策略、工作区登记、项目授权版本和文件工具 | [项目与工作区](./workspace) |
 | `src/adapters/` | OpenAI 协议、SQLite、浏览器、Node、Tauri 和 MCP 的实现 | [模型与上下文](./models) · [工具契约](./tools) |
 | `src/host/` | 配置与提示词、诊断日志、多 Agent 编排、Worker 通信 | [多 Agent 与 Worker](./orchestration) |

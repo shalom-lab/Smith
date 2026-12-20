@@ -33,7 +33,7 @@ export class McpConnections {
 
   grantsFor(registry: ToolRegistry, local: ToolGrants): ToolGrants {
     return { get: (name, registrationId) => {
-      const source = registry.info(name)?.source
+      const source = registry.describe(name)?.source
       if (source?.kind !== "mcp") return local.get(name, registrationId)
       const connection = this.connections.get(source.namespace)
       const installed = connection?.registrations.get(registry)?.get(name)
@@ -43,7 +43,8 @@ export class McpConnections {
   }
 
   private install(registry: ToolRegistry, owner: AbortController, connection: Connection, entries: readonly Entry[]) {
-    const result = registry.registerAll(entries, { source: { kind: "mcp", namespace: connection.namespace }, connection: AbortSignal.any([owner.signal, connection.controller.signal]) })
+    if (!entries.length) return success(undefined)
+    const result = registry.registerGroup({ tools: entries, source: { kind: "mcp", namespace: connection.namespace }, connection: AbortSignal.any([owner.signal, connection.controller.signal]) })
     if (result.ok) {
       const ids = new Map<string, string>()
       for (const tool of entries) {

@@ -83,6 +83,25 @@ export class IndexedDBStorage implements IStorage {
     return saved.ok ? success(undefined) : saved
   }
 
+  async compareAndSet(key: string, expected: JsonValue, value: JsonValue): Promise<Result<void>> {
+    const before = toJsonValue(expected)
+    if (!before.ok) return before
+    const after = toJsonValue(value)
+    if (!after.ok) return after
+    let matched = false
+    const saved = await this.request("readwrite", store => {
+      const read = store.get(key)
+      read.onsuccess = () => {
+        if (JSON.stringify(read.result ?? null) !== JSON.stringify(before.data)) return
+        matched = true
+        store.put(after.data, key)
+      }
+      return read
+    })
+    if (!saved.ok) return saved
+    return matched ? success(undefined) : failure("配置已被其他窗口修改，请重新读取", 409)
+  }
+
   async remove(key: string): Promise<Result<void>> {
     const removed = await this.request("readwrite", store => store.delete(key))
     return removed.ok ? success(undefined) : removed

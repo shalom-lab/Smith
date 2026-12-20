@@ -8,7 +8,7 @@ function value<T>(result: Result<T>): T {
   return result.data
 }
 function model(generate: LLMAdapter["generate"]): ModelBinding {
-  return { adapter: { generate }, supportsTools: true, model: { providerId: "test", modelName: "test" },
+  return { adapter: { generate }, capabilities: { tools: true, vision: false }, model: { providerId: "test", modelId: "test" },
     budget: { window: 8000, reserve: 100, count: () => 2 } }
 }
 const call = (name: string, args: JsonValue): Result<Reply> => success({
@@ -28,7 +28,7 @@ test("delegated responders and their nested workers share the granting task's pr
   const grants: ToolGrantRules = { tools: { list_mounts: "resident" } }
   const smith = new Smith({ currentModel: () => root })
   const files = new StorageWorkspaceFiles(store, "test")
-  value(smith.registry.registerAll(projectFileTools(projects, project.id, () => files)))
+  value(smith.registry.registerGroup({ tools: projectFileTools(projects, project.id, () => files) }))
   let observed: unknown
   const roles = new Map<string, AgentRole>([
     ["reviewer", { grants, delegates: ["reader"], maxSteps: 2, systemPrompt: "review",

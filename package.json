@@ -1,5 +1,5 @@
 {
-  "name": "smith-agent-harness", "version": "0.1.0", "private": true,
+  "name": "smith-agent-harness", "version": "0.2.0", "private": true,
   "type": "module", "exports": {
     ".": "./dist/src/index.js",
     "./core": "./dist/src/core.js",
@@ -15,8 +15,11 @@
     "./adapters/tauri": "./dist/src/adapters/tauri/workspace.js"
   }, "types": "./dist/src/index.d.ts",
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test \"dist/tests/*.js\"",
+    "version:sync": "node scripts/version.mjs --write",
+    "check:version": "node scripts/version.mjs",
+    "check:api": "tsc --strict --noEmit --target ES2022 --module NodeNext scripts/public-api.mts",
+    "build": "node scripts/version.mjs && tsc -p tsconfig.json",
+    "test": "npm run build && npm run check:api && node --test \"dist/tests/*.js\"",
     "smith": "npm run build --silent && node --env-file-if-exists=.env dist/examples/smith.js"
   },
   "engines": { "node": ">=22.16.0" },

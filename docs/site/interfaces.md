@@ -43,7 +43,7 @@ import type { LLMAdapter, SessionStore, WorkspaceFiles } from 'smith-agent-harne
 | [任务](./runtime) | `TaskState`、`TaskCommand`、`TaskOutcome`、`Suspension`、`SessionSnapshot` | 任务处于什么状态，宿主能发什么命令，结果是完成、挂起还是停止。 |
 | [模型与上下文](./models) | `ModelBinding`、`LLMAdapter`、`ContextBuilder`、`Budget` | 把历史和工具组成请求，再交给选中的模型。 |
 | [会话与输入](./sessions) | `SessionStore`、`SessionLock`、`InputQueue`、`SessionChange` | 每次状态变化一次原子提交；用户在生成期间又发一句话，由队列交给当前任务。 |
-| [工具与审批](./tools) | `ToolDefinition`、`ToolAccess`、`ToolDispatcher`、`ToolContext` | 宿主为会话授权工具，可审批的写入在提交前校验用户看过的预览。 |
+| [工具与审批](./tools) | `ToolDefinition`、`ToolAccess`、`ToolDispatcher`、`ToolContext` | 宿主为会话授权工具，分发器在审批前校验参数，执行前核对预览。 |
 | [会话工作区](./workspace) | `SessionWorkspaces`、`WorkspaceMount` | 管理会话直接关联的目录，为界面和工具合并项目授权。 |
 | [工作区](./workspace) | `WorkspaceFiles`、`WorkspaceDirectoryListing` | 工具按相对路径读写文件，驱动负责检查版本并保存。 |
 | [存储](./sessions) | `IStorage`、`StorageChange` | 将会话和配置所用的 JSON 数据写入宿主选择的后端。 |
@@ -122,7 +122,7 @@ import type { LLMAdapter, SessionStore, WorkspaceFiles } from 'smith-agent-harne
 
 > 只使用类型时可直接导入接口入口。创建会话或安装驱动时使用对应的实现入口。
 
-宿主需要读取某个会话的状态摘要时，使用 `getSessionStatus(sessions, sessionId)`。它返回 `Result<SessionStatus | null>`，包含任务状态、待核实操作和排队消息数，各分支及后续调用见[刷新与中断恢复](./recovery)。编写需要人类审批的工具时，可对照[完整运行示例](./approval-walkthrough)查看 `prepare` 和 `commit` 如何配合。
+宿主需要读取某个会话的状态摘要时，使用 `getSessionStatus(sessions, sessionId)`。它返回 `Result<SessionStatus | null>`，包含任务状态、待核实操作和排队消息数，各分支及后续调用见[刷新与中断恢复](./recovery)。编写需要人类审批的工具时，可对照[完整运行示例](./approval-walkthrough)查看 `prepare` 和 `executeApproved` 如何配合。
 
 | 包入口 | 主要用途 |
 | --- | --- |

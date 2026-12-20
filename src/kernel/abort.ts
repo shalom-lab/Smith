@@ -1,6 +1,3 @@
-// Node and browsers both support timers up to a signed 32-bit millisecond delay.
-export const maxTimerMs = 2_147_483_647
-
 /** Stop waiting even when an injected host callback ignores its signal. */
 export async function waitWithSignal<T>(signal: AbortSignal, start: () => T | PromiseLike<T>): Promise<T> {
   signal.throwIfAborted()

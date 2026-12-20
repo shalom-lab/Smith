@@ -8,7 +8,7 @@ import {
 
 function value<T>(result: Result<T>) { assert.ok(result.ok, result.msg); return result.data }
 function binding(name: string, window: number, generate: ModelBinding["adapter"]["generate"]): ModelBinding {
-  return { model: { providerId: "fixture", modelName: name }, adapter: { generate }, supportsTools: true,
+  return { model: { providerId: "fixture", modelId: name }, adapter: { generate }, capabilities: { tools: true, vision: false },
     budget: { window, reserve: 1000, unit: "bytes", monotonic: true,
       count: request => Buffer.byteLength(JSON.stringify(request), "utf8") } }
 }
@@ -20,8 +20,8 @@ test("local draft previews use the projected request and the granted tools witho
     modelCalls++
     return success({ role: "assistant", content: "ok" })
   }) })
-  value(smith.registry.register(defineTool({ name: "inspect", description: "Inspect a fixture", readOnly: true, input: z.object({}),
-    run: async () => { toolCalls++; return success(null) } })))
+  value(smith.registry.register(defineTool({ name: "inspect", description: "Inspect a fixture", readOnly: true, inputSchema: z.object({}),
+    execute: async () => { toolCalls++; return success(null) } })))
   const options = { sessionId: "new", systemPrompt: "隐藏提示", tools: value(smith.registry.access({ tools: { inspect: "resident" } })),
     contextSections: [{ kind: "memory" as const, content: "仅注入请求" }] }
   const agent = smith.open(options), observed: string[] = []
@@ -74,20 +74,20 @@ test("previewing a paged conversation reads the needed pages and leaves the pers
 
 test("managed previews follow model changes, honor cancellation, and deleted sessions", async () => {
   const sessions = new MemorySessions(), chats = new SessionManager(new MemoryStorage(), sessions)
-  const chat = value(await chats.create({ providerId: "fixture", modelName: "alpha" }))
+  const chat = value(await chats.create({ providerId: "fixture", modelId: "alpha" }))
   const model = (name: string) => binding(name, name === "alpha" ? 16_000 : 64_000, async () => { throw Error("unexpected generate") })
   let entered!: () => void, unblock!: () => void, blocking = false
   const started = new Promise<void>(r => { entered = r }), gate = new Promise<void>(r => { unblock = r })
   const smith = new Smith({ sessions, currentModel: () => model("alpha"), sessionModels: {
     directory: chats, resolve: async selection => {
       if (blocking) { entered(); await gate }
-      return success(model(selection.modelName))
+      return success(model(selection.modelId))
     }
   } })
   const options = { sessionId: chat.id, systemPrompt: "" }
   const regular = smith.open(options)
   assert.equal(value(await regular.context.previewUsage()).window, 16_000)
-  value(await chats.setModel(chat.id, { providerId: "fixture", modelName: "beta" }))
+  value(await chats.setModel(chat.id, { providerId: "fixture", modelId: "beta" }))
   assert.equal(value(await regular.context.previewUsage()).window, 64_000)
   const controller = new AbortController()
   blocking = true

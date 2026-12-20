@@ -1,8 +1,9 @@
+import { modelHistory } from "./input.js"
 import { describe, failure, success } from "../result.js"
 import { modelMessage, startsTurn } from "./adapter.js"
 import { forContinuationScope } from "./continuation.js"
 import { prepareSections } from "./context-sections.js"
-import { countRequest, outputReserve } from "./context-budget.js"
+import { applyModelLimits, countRequest, outputReserve } from "./context-budget.js"
 import type { Result } from "../../interfaces/result.js"
 import type { Message, ModelBinding, ModelRequest, ToolSpec, Budget, ContextSection } from "../../interfaces/model.js"
 export type { Budget, ContextBuilder } from "../../interfaces/model.js"
@@ -89,11 +90,12 @@ function compactToolTurn(turn: readonly Message[], receipts?: ToolReceipts): Mes
 function selectContext(prompt: string, history: readonly Message[], tools: readonly ToolSpec[],
   selection: ModelBinding, hasOlder: boolean, sections: ReturnType<typeof prepareSections>,
   receipts?: ToolReceipts): Result<ModelRequest> | undefined {
+  selection = applyModelLimits(selection)
   const budget = budgetOf(selection)
   const model = selection.model
   const reserve = outputReserve(budget, model)
   if (!reserve.ok) return reserve
-  const requestTools = selection.supportsTools === false ? [] : tools
+  const requestTools = selection.capabilities.tools === false ? [] : tools
   const request = (messages: Message[]): ModelRequest => ({
     model, messages, tools: requestTools
   })
@@ -102,9 +104,9 @@ function selectContext(prompt: string, history: readonly Message[], tools: reado
   }
   try {
     const turns: Message[][] = []
-    const scope = selection.supportsTools ? selection.adapter.continuationScope?.(model) : undefined
-    const scoped = history.map(message => forContinuationScope(message, scope))
-    const project = (rows: readonly Message[]) => selection.supportsTools === false ? textHistory(rows) : rows
+    const scope = selection.capabilities.tools ? selection.adapter.continuationScope?.(model) : undefined
+    const scoped = modelHistory(history, selection.capabilities, scope)
+    const project = (rows: readonly Message[]) => selection.capabilities.tools === false ? textHistory(rows) : rows
     for (const message of scoped) {
       if (startsTurn(message) || !turns.length) turns.push([])
       turns[turns.length - 1].push(message)

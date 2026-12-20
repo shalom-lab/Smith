@@ -30,11 +30,11 @@ function discount(tiers, amount) {
 function expected(amount) { return amount >= 500 ? 12 : amount >= 100 ? 5 : 0 }
 
 function modelBinding() {
-  const { SMITH_BASE_URL: baseUrl, SMITH_MODEL_NAME: modelName, SMITH_API_PROTOCOL: protocol } = process.env
-  if (!baseUrl || !modelName) throw Error("请配置 SMITH_BASE_URL 和 SMITH_MODEL_NAME")
+  const { SMITH_BASE_URL: baseUrl, SMITH_MODEL_NAME: modelId, SMITH_API_PROTOCOL: protocol } = process.env
+  if (!baseUrl || !modelId) throw Error("请配置 SMITH_BASE_URL 和 SMITH_MODEL_NAME")
   if (protocol && !["chat-completions", "responses"].includes(protocol)) throw Error("SMITH_API_PROTOCOL 无效")
   const adapter = createOpenAIAdapter({ baseUrl, getApiKey: () => process.env.SMITH_API_KEY, timeoutMs: 60000 }, protocol || undefined)
-  return { adapter, model: { providerId: "eval", modelName }, supportsTools: true,
+  return { adapter, model: { providerId: "eval", modelId }, capabilities: { tools: true, vision: false },
     budget: { window: 64000, reserve: 4096, count: req => Buffer.byteLength(JSON.stringify(req)) } }
 }
 
@@ -56,16 +56,16 @@ async function evaluate(phase, file) {
     const smith = new Smith({ sessions, currentModel: () => binding })
     const readPolicy = async () => value(await storage.get("policy")) ?? initial
     let observedFailure = false
-    value(smith.registry.registerAll([planTool(plans), defineTool({
+    value(smith.registry.registerGroup({ tools: [planTool(plans), defineTool({
       name: "read_policy", description: "读取折扣配置。minimum 为含边界的最低金额，percent 为折扣百分比。", readOnly: true,
-      input: z.strictObject({}), run: async () => success(await readPolicy())
+      inputSchema: z.strictObject({}), execute: async () => success(await readPolicy())
     }), defineTool({
       name: "write_policy", description: "替换全部折扣档位。", idempotent: true,
-      input: z.strictObject({ tiers: z.array(tierSchema).max(12) }), run: async ({ tiers }) => storage.set("policy", tiers)
+      inputSchema: z.strictObject({ tiers: z.array(tierSchema).max(12) }), execute: async ({ tiers }) => storage.set("policy", tiers)
     }), defineTool({
       name: "test_policy", description: "用公开用例测试当前配置，列出实际和预期不一致的输入。", readOnly: true,
-      input: z.strictObject({}),
-      run: async () => {
+      inputSchema: z.strictObject({}),
+      execute: async () => {
         const tiers = await readPolicy()
         const failures = cases.filter(n => discount(tiers, n) !== expected(n))
           .map(amount => ({ amount, actual: discount(tiers, amount), expected: expected(amount) }))
@@ -73,7 +73,7 @@ async function evaluate(phase, file) {
         observedFailure = true
         return failure(JSON.stringify(failures))
       }
-    })]))
+    })] }))
     const started = []
     // model_start of the next step follows the committed tool results. Exit without any runtime cleanup.
     smith.events.subscribe(event => {
@@ -119,7 +119,7 @@ async function evaluate(phase, file) {
       finalPlanCompleted: plan.steps.length > 0 && plan.steps.every(step => step.status === "completed"),
       finished: result.ok && result.data.status === "done"
     }
-    console.log(JSON.stringify({ modelName: binding.model.modelName, stepsBeforeCrash: task.steps, tiers,
+    console.log(JSON.stringify({ modelId: binding.model.modelId, stepsBeforeCrash: task.steps, tiers,
       planBeforeCrash: originalPlan.steps, finalPlan: plan.steps, checks }, null, 2))
     if (!result.ok) throw Error(result.msg)
     return Object.values(checks).every(Boolean)

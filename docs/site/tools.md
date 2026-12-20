@@ -6,39 +6,41 @@
 
 ## 一个工具就是一份定义
 
-所有工具都用 `defineTool` 定义、用 `registry.registerAll` 注册，区别只在定义里填了哪些字段。
+所有工具都用 `defineTool` 定义。宿主用 `registry.register(def)` 单独安装，或用 `registry.registerGroup({ tools, category })` 原子安装。组内任一项失败，整组不生效。成功后调用 `result.data.dispose()` 可卸载这次安装。
 
 | 字段 | 必需 | 含义 |
 | --- | --- | --- |
 | `name`、`description` | 是 | 工具名和给模型看的用途说明 |
-| `input` | 是 | 参数的 zod schema，本地工具和 MCP 工具走同一套校验 |
-| `inputSchema` | 否 | 给模型看的 JSON Schema，默认由 `input` 生成；MCP 工具用它原样转交远端声明 |
+| `inputSchema` | 是 | Zod 参数校验与规范化。校验失败时不会弹出审批 |
+| `wireSchema` | 否 | 发给模型的 JSON Schema。默认从 `inputSchema` 生成，MCP 转交远端声明 |
+| `title`、`outputSchema` | 否 | 界面名称和成功结果校验。失败结果保留原错误 |
 | `category` | 否 | 功能分类，用于展示和按分类授权 |
 | `capabilities` | 否 | 能力声明（`network`、`delete`），宿主可以按能力整体禁止 |
 | `readOnly` | 否 | 不改变任何外部状态。只读调用可以并行，停止后不需要核实 |
 | `idempotent` | 否 | 重复执行和执行一次效果相同 |
 | `timeoutMs` | 否 | 超时时间，由分发器统一实施 |
-| `run` | 二选一 | 直接执行 |
-| `prepare` 加 `commit` | 二选一 | 先只读地生成预览和 token，提交时核对 token 再写入 |
-| `approvalId` | 否 | 跨重启有效的审批标识。不提供时审批绑定到本次注册，重启后旧审批失效 |
+| `execute` | 二选一 | 执行校验后的参数。授权为 `ask` 时由内核生成参数预览 |
+| `prepare` 加 `executeApproved` | 二选一 | 返回 `preview` 与 `preconditionToken`，执行时原子核对预览条件 |
+| `revision` | 否 | 稳定的实现和资源版本。缺省时审批只绑定本次注册 |
 | `checkOutcome` | 否 | 停止或崩溃后，按 `operationId` 核实某次调用是否已经生效 |
 | `receipt` | 否 | 旧轮放不进窗口时留下的短纸条。同步函数，只看这次参数和结果；不提供时只留工具名、成败和错误码 |
 
 两条硬规则，注册时检查：
 
-- `run` 和 `prepare` 加 `commit` 只能二选一，类型上也互斥。
+- `execute` 与 `prepare` 加 `executeApproved` 互斥。
 - 有副作用的工具（没有声明 `readOnly`）必须声明 `idempotent` 或实现 `checkOutcome`。
 
 ```ts
 const stats = defineTool({
   name: "text_stats", description: "统计文本的字符数", readOnly: true,
-  input: z.strictObject({ text: z.string() }),
-  run: async ({ text }) => success(Array.from(text).length)
+  inputSchema: z.strictObject({ text: z.string() }), outputSchema: z.number(),
+  execute: ({ text }) => success(Array.from(text).length)
 })
-registry.registerAll([stats, ...fileTools(files, "notes")])
+const installed = registry.registerGroup({ tools: [stats, ...fileTools(files, "drafts")] })
+if (!installed.ok) throw new Error(installed.msg)
 ```
 
-领域模块导出返回定义数组的函数，例如 `fileTools`、`noteTools`、`historyTools`、`planTool`、`sessionFileTools`、`projectFileTools`、`promptPresetTools`、`modelCatalogTool`、`diagnosticsTool`，宿主拿到后自己注册。工具运行时拿到的 `ToolContext` 只有取消信号、`operationId`、所属任务 `task` 和进度回调 `progress`；工具不能调用别的工具，复用逻辑时直接调用共享函数。
+`fileTools`、`historyTools` 和 `memoryTools` 等函数提供领域定义。工具通过 `ToolContext` 读取任务、取消信号、`operationId` 和网络限制，并用 `reportProgress(text)` 报告进度。`prepare` 只接收预览上下文。业务逻辑需要复用时抽成共享函数。
 
 历史始终保存完整的参数和结果。当前任务里的调用和结果原样发给模型。已经结束的旧工具轮放不下时，内核向工具要 `receipt`：文件工具只留路径、版本和目录 ID，不留正文。纸条为空、抛错或超过 512 字时，改留工具名、成败和错误码。模型需要全文时用 `search_history` 或 `read_file` 回读。
 
@@ -50,15 +52,16 @@ registry.registerAll([stats, ...fileTools(files, "notes")])
 | `ToolAccess` | 某个会话或角色的授权数据：各工具的可见性和权限，以及联网和删除策略。纯数据，由 `registry.access(rules, policy)` 构建 |
 | `ToolDispatcher` | 由 `registry.dispatcher(access, local)` 创建，是运行时唯一接触的工具对象 |
 
-本地普通工具需要逐次确认参数时，使用 `confirmInvocation({ name, description, input, run, ... })` 注册。普通 MCP 工具自动提供参数预览。涉及文件版本等外部状态时，请定义自己的 `prepare` 与 `commit`。
+`ToolPermissions` 管理宿主偏好，`liveAccess(registry, permissions)` 将偏好绑定到当前注册。`registry.list(category?)` 和 `registry.describe(name)` 返回标题、只读属性、能力和 `approvalKind`。其中 `invocation` 表示确认参数，`conditional` 表示还要核对目标条件。两者都支持 `ask`。
 
 授权规则可以按分类或按工具名写，按名称的规则优先：
 
 ```ts
 const tools = registry.access({
-  categories: { files: "discoverable" },
+  categories: { file: "discoverable" },
   tools: { read_file: "resident", write_file: { visibility: "resident", permission: "ask" } }
 }, { allowNetwork: false, allowDelete: false })
+if (!tools.ok) throw new Error(tools.msg)
 smith.open({ sessionId, systemPrompt, tools: tools.data })
 ```
 
@@ -66,16 +69,16 @@ smith.open({ sessionId, systemPrompt, tools: tools.data })
 
 编排器给子 Agent 收窄权限时用 `narrowAccess(parent, child)` 生成更窄的 `ToolAccess`，再创建新的分发器。分发器本身没有状态，已展开的工具、授权范围这类任务级状态随 `DispatchContext` 传入。
 
-## 审批：能不能由工具决定，要不要由授权决定
+## 审批策略与预览内容
 
 | 工具提供的能力 | 授权为允许 | 授权为询问 | 授权为拒绝 |
 | --- | --- | --- | --- |
-| 只有 `run` | 直接执行 | 不允许这样授权，构建授权时报错 | 不开放 |
-| 有 `prepare` 加 `commit` | 先预览后提交，不停下等人 | 预览后挂起，等用户批准再提交 | 不开放 |
+| `execute` | 执行 | 展示校验后的参数，批准后执行 | 不开放 |
+| `prepare` 加 `executeApproved` | 生成预览，核对条件后执行 | 展示预览，批准后重新核对条件并执行 | 不开放 |
 
-审批凭据绑定工具名、注册（或 `approvalId`）、所属任务和授权范围。批准时运行时带着凭据再分发一次：凭据对不上，或工具的 `commit` 返回 409（目标在审批期间变了），分发器会重新预览并再次挂起，不会提交过期的审批。
+审批凭据绑定工具名、来源、版本、任务、操作 ID、授权范围和校验后的参数。重新分发时先复核，目标版本改变或 `executeApproved` 返回 `TOOL_ERRORS.stalePreview` 时重新预览。拒绝后仅记录参数指纹，同一任务内重复请求等价参数不会再弹窗。
 
-批准时可以选"本会话内不再询问"（`remember: true`），会在会话上记一条规则：工具名加目标挂载点。规则只能把"询问"放宽为"允许"，不能越过"拒绝"；项目授权版本变化或会话移出项目时自动失效。完整走一遍见[给工具接入审批](./approval-walkthrough)。
+`remember: true` 在复核和执行成功后生效。规则绑定本次工具版本、挂载点和授权范围，不能越过拒绝。更换工具或变更授权后需要重新确认。[给工具接入审批](./approval-walkthrough)
 
 ## 一次调用的流程
 
@@ -84,8 +87,8 @@ smith.open({ sessionId, systemPrompt, tools: tools.data })
 1. **查找**：按名字找到定义，确认本任务可见（常驻或已展开）。工具已被撤销时返回 410。
 2. **校验参数**：用定义里的 schema 校验。
 3. **决定**：由 `ToolAccess` 和会话规则给出拒绝、允许或询问。
-4. **执行**：只有 `run` 的直接执行；有 `prepare` 加 `commit` 的先预览，允许时立即提交，询问时返回 `{ kind: "approval", preview }`。
-5. **规范化结果**：检查格式，超过大小上限的结果截断。
+4. `ask` 且没有匹配的规则时，返回 `{ kind: "approval", preview }` 供运行时挂起。允许执行后才发出 `tool_start` 并调用实现。
+5. 检查 `Result`、可选的 `outputSchema` 和结果大小。成功结果不符合输出约定时返回 422。
 
 工具可以返回 `{ suspend: ask }` 请求等用户回答，分发器把它转为 `{ kind: "suspend" }`，运行时据此挂起任务。运行时不认识任何具体的工具名。
 
@@ -113,7 +116,7 @@ smith.open({ sessionId, systemPrompt, tools: tools.data })
 
 | 工具 | 谁提供 | 作用 |
 | --- | --- | --- |
-| `search_tools`、`expand_tool` | 分发器，有可发现工具时出现 | 搜索和展开可发现的工具 |
+| `search_tools`、`expand_tool` | 分发器，有可发现工具且未关闭 `allowToolDiscovery` 时出现 | 搜索和展开可发现的工具 |
 | `ask_user` | 运行时，`allowAskUser` 不为 `false` 时出现 | 返回挂起结果，让任务等用户回答；有委派时也可以转给角色回答 |
 | `spawn_agent` | 运行时，有委派且有获准角色时出现 | 委派子任务。子会话 ID 由父调用的 `operationId` 推出，`checkOutcome` 据此核实子任务 |
 | `report_status` | 宿主注册 `reportStatusTool` | 向界面报告一句进度 |
@@ -131,7 +134,7 @@ smith.open({ sessionId, systemPrompt, tools: tools.data })
 - 远端参数 schema 只接受能完整校验的关键字，否则要求宿主提供 `compileSchema`。
 - 传入 `connectionSignal` 时，连接结束就整批撤下这批工具，已构建的授权随之失效。
 
-## 计划、历史与笔记
+## 计划、历史与记忆
 
 `planTool(plans)` 按会话和任务保存带版本的步骤。先发送 `{"action":"read"}`，新任务得到 `{"version":0,"steps":[]}`，再用读到的版本提交完整步骤列表：
 
@@ -148,7 +151,7 @@ smith.open({ sessionId, systemPrompt, tools: tools.data })
 
 另一个执行者已更新同一计划时，旧版本返回 409，需要重新读取再合并。
 
-要找"用户最早怎么描述这个需求"，先用 `search_history` 取匹配项，再把消息 ID 交给 `read_message`。要保留"这份报告统一使用哪个标题"这样明确的决定，用 `save_note` 追加带标题的笔记（先预览，按 `operationId` 写入，崩溃后可以核实）；之后用 `list_notes` 分页找笔记 ID，再用 `read_note` 读正文。
+用 `search_history` 查找过去的消息，按消息 ID 调用 `read_message`。需要保留明确的决定时，宿主可以装配 `memory: { store }`，按需开放 `search_memory`、`save_memory` 和 `delete_memory`。
 
 ## 源码位置
 

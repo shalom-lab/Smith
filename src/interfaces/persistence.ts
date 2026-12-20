@@ -1,3 +1,4 @@
+import { messageImagesSchema } from "./model.js"
 import { z } from "zod"
 import type { Result } from "./result.js"
 import type { ContextUsageSnapshot } from "./session.js"
@@ -27,12 +28,12 @@ const id = z.string().min(1)
  */
 export const queuedMessageSchema = z.strictObject({
   id,
-  text: z.string().refine(text => text.trim().length > 0, "消息不能为空"),
+  text: z.string(), images: messageImagesSchema.optional(),
   mode: z.enum(["plan", "execute"]).optional(),
   taskId: id.nullable(),
   route: modelRouteSchema.optional(),
   createdAt: z.int().nonnegative()
-})
+}).refine(entry => !!entry.text.trim() || !!entry.images, "消息不能为空")
 export type QueuedMessage = z.infer<typeof queuedMessageSchema>
 
 /** 宿主对输入队列能做的事：查看，以及修改或撤回还没被取走的消息。写入只通过 TaskControl.send。 */

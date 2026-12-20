@@ -1,3 +1,5 @@
+import { storedSelection } from "../kernel/storage/model-selection.js"
+import { messageImagesSchema } from "../interfaces/model.js"
 import { z } from "zod"
 import { failedResultSchema } from "../kernel/result-schema.js"
 import { assistantMessageSchema } from "../kernel/model/reply.js"
@@ -9,6 +11,12 @@ import { taskCheckpointSchema, unverifiedOperationSchema } from "../interfaces/t
 const id = z.string().min(1)
 const count = z.int().nonnegative()
 
+// 旧的路由字段只在读盘时转换。公开契约只接受 modelId。
+function storedRoute(value: unknown) {
+  if (!value || typeof value !== "object" || !("route" in value)) return value
+  return { ...value, route: storedSelection(value.route) }
+}
+
 const toolResult = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(true), code: z.literal(0), data: z.unknown().default(null), msg: z.string(), notifyType: z.literal("silent") }),
   failedResultSchema
@@ -17,8 +25,8 @@ const toolResult = z.discriminatedUnion("ok", [
 /** 历史中的一条消息，带稳定 ID。 */
 export const storedMessageSchema = z.discriminatedUnion("role", [
   z.object({ id, role: z.literal("system"), content: z.string() }),
-  z.object({ id, role: z.literal("user"), content: z.string(), steer: z.literal(true).optional(), retry: z.literal(true).optional() }),
-  assistantMessageSchema.extend({ id, stopReason: z.enum(["complete", "length", "stopped"]).optional() }),
+  z.object({ id, role: z.literal("user"), content: z.string(), images: messageImagesSchema.optional(), steer: z.literal(true).optional(), retry: z.literal(true).optional() }),
+  assistantMessageSchema.extend({ id, structured: z.record(z.string(), z.json() as unknown as z.ZodType<import("../interfaces/storage.js").JsonValue>).optional(), stopReason: z.enum(["complete", "length", "stopped"]).optional() }),
   z.object({ id, role: z.literal("tool"), callId: z.string(), result: toolResult })
 ])
 
@@ -36,11 +44,11 @@ export const headSchema = z.strictObject({
   tail: z.array(storedMessageSchema).max(PAGE_SIZE),
   offset: count.refine(offset => offset % PAGE_SIZE === 0, "已封存消息数应是整页"),
   generation: id,
-  task: taskCheckpointSchema.nullable(),
+  task: z.preprocess(storedRoute, taskCheckpointSchema).nullable(),
   unverified: z.array(unverifiedOperationSchema),
   approvalRules: z.array(approvalRuleSchema),
   contextUsage: contextUsageSnapshotSchema.optional(),
-  queue: z.array(queuedMessageSchema),
+  queue: z.array(z.preprocess(storedRoute, queuedMessageSchema)),
   updatedAt: count
 })
 export type Head = z.infer<typeof headSchema>

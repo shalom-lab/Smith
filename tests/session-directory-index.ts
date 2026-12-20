@@ -114,7 +114,7 @@ test("clearing or deleting a paged chat needs only a healthy idle checkpoint, ev
   const sessions = new StoredSessions(store, undefined, new MemoryLock())
   const chats = new SessionManager(store, sessions)
   for (const action of ["clear", "delete"]) {
-    const { id } = value(await chats.create({ title: "研究记录", providerId: "p", modelName: "m", systemPrompt: "记录出处" }))
+    const { id } = value(await chats.create({ title: "研究记录", providerId: "p", modelId: "m", systemPrompt: "记录出处" }))
     value(await chats.addMessages(id, Array.from({ length: 80 }, (_, i) => ({ role: "user", content: String(i) }))))
     const prefix = '["smith:history","' + id + '",'
     const pages = value(await store.keys(prefix))
@@ -130,7 +130,7 @@ test("clearing or deleting a paged chat needs only a healthy idle checkpoint, ev
       const [entry] = value(await chats.list())
       assert.equal(entry.unreadable, undefined)
       assert.equal(entry.title, "研究记录")
-      assert.deepEqual(value(await chats.getModel(id)), { providerId: "p", modelName: "m" })
+      assert.deepEqual(value(await chats.getModel(id)), { providerId: "p", modelId: "m" })
       assert.deepEqual(value(await chats.getHistory(id)), [])
       assert.equal(value(await sessions.read(id))?.snapshot.conversation.prompt, "记录出处")
       value(await chats.delete(id))

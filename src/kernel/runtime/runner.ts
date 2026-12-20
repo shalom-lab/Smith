@@ -1,3 +1,4 @@
+import { queuedInput, checkInput } from "../model/input.js"
 import { describe, failure, success } from "../result.js"
 import { sameRoute } from "../session/route.js"
 import { liveRules } from "../tools/approval.js"
@@ -46,6 +47,9 @@ async function finish(env: RuntimeEnv, task: TaskCheckpoint): Promise<Result<Tas
   })
   if (!saved.ok) return saved.code === STEERS_PENDING ? success(null) : saved
   const outcome = outcomeOf(saved.data)
+  const last = lastMessage(saved.data)
+  if (outcome.status === "done" && !outcome.truncated && last?.role === "assistant")
+    env.options.onTaskComplete?.(task.taskId, outcome.text, last.id)
   emit(env, outcome.status === "done" && outcome.truncated ? "output_truncated" : "done",
     outcome.status === "done" ? outcome.text : "")
   return success(outcome)
@@ -69,7 +73,7 @@ async function takeSteers(env: RuntimeEnv, task: TaskCheckpoint, steers: readonl
     const latest = sameTask(current, task.taskId)
     if (!latest.ok) return latest
     const still = messagesFor(current, task.taskId).filter(item => steers.some(steer => steer.id === item.id))
-    return success({ dequeue: still.map(item => item.id), append: still.map(item => userMessage(item.text, true)) })
+    return success({ dequeue: still.map(item => item.id), append: still.map(item => userMessage(queuedInput(item), true)) })
   })
   return saved.ok ? success(undefined) : saved
 }
@@ -128,7 +132,7 @@ export async function runTask(env: RuntimeEnv, approved?: Approved): Promise<Res
           interruption: () => (interrupt = new AbortController()).signal,
           onText: text => { partial += text }
         })
-        if (!stepped.ok) return suspend(env, task, { reason: "error", code: stepped.code, message: stepped.msg })
+        if (!stepped.ok) return suspend(env, task, { reason: "error", code: stepped.code, message: stepped.msg, ...(stepped.errorKind && { errorKind: stepped.errorKind }) })
       } catch (error) {
         if (signal.aborted) continue
         return suspend(env, task, { reason: "error", code: 500, message: describe(error) })
@@ -163,7 +167,7 @@ export async function startTask(env: RuntimeEnv, message: QueuedMessage, host: A
     }
     const stopped: Result<TaskOutcome> = started.ok ? await closeStopped(env)
       : await env.options.sessions.commit(env.sessionId, { dequeue: [message.id] })
-        .then(saved => saved.ok ? success({ status: "stopped" as const, drafts: [message.text] }) : saved)
+        .then(saved => saved.ok ? success({ status: "stopped" as const, drafts: [queuedInput(message)] }) : saved)
     settle(stopped)
     return stopped
   } finally { release() }
@@ -177,12 +181,16 @@ async function prepareTask(env: RuntimeEnv, message: QueuedMessage, signal: Abor
   const binding = await selectModel(options, signal)
   if (binding.ok && !sameRoute(bindingRoute(binding.data), message.route)) return failure("排队消息绑定的模型已变更", 409)
   signal.throwIfAborted()
+  if (binding.ok) {
+    const valid = checkInput(queuedInput(message), binding.data.capabilities)
+    if (!valid.ok) return valid
+  }
   const scope = binding.ok && options.captureToolScope ? await options.captureToolScope(signal) : undefined
   signal.throwIfAborted()
   const problem = !binding.ok ? binding : scope && !scope.ok ? scope : undefined
   if (problem) {
     await options.sessions.commit(env.sessionId, { dequeue: [message.id] })
-    return failure(problem.msg, problem.code)
+    return problem
   }
   const toolScope = scope?.ok ? scope.data : undefined
   const task = newTask(options.maxSteps, toolScope, binding.ok ? bindingRoute(binding.data) : undefined, env.origin)
@@ -191,7 +199,7 @@ async function prepareTask(env: RuntimeEnv, message: QueuedMessage, signal: Abor
     if (current.snapshot.task) return failure("会话已有任务", 409)
     const latest = current.queue.find(item => item.id === message.id)
     if (!latest) return failure("消息已被撤回", 409)
-    return success({ dequeue: [message.id], append: [userMessage(latest.text)], task,
+    return success({ dequeue: [message.id], append: [userMessage(queuedInput(latest))], task,
       approvalRules: liveRules(current.snapshot.approvalRules, toolScope) })
   })
   if (!saved.ok) return saved

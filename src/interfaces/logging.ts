@@ -12,7 +12,7 @@ export const logEntrySchema = z.strictObject({
   data: z.custom<JsonValue>().optional()
 })
 
-/** 已记录的一条诊断日志。traceId 用于查找同一次执行产生的记录。 */
+/** id 是单条日志的 logId，traceId 用于查找同一次执行产生的记录。 */
 export type LogEntry = z.infer<typeof logEntrySchema>
 /** 日志的严重程度，用于区分调试信息、普通记录、警告和错误。 */
 export type LogLevel = LogEntry["level"]

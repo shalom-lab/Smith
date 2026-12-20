@@ -1,4 +1,3 @@
-import type { ToolCall } from "../../interfaces/model.js"
 import type { ApprovalRule, TaskScope, ToolScope } from "../../interfaces/tools.js"
 
 /** 与键顺序无关的 JSON 文本，用于比较参数和授权范围。 */
@@ -9,25 +8,15 @@ export function canonicalJson(value: unknown): string {
   })
 }
 
-/** 同名同参的调用视为同一操作。用户拒绝后，模型重复提出它时直接拒绝。 */
-export function callKey(call: Pick<ToolCall, "name" | "args">): string {
-  return canonicalJson([call.name, call.args])
+/** 只保存校验后参数的指纹，不把文件正文再复制到审批凭据中。 */
+export async function inputKeyFor(name: string, args: unknown) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonicalJson([name, args])))
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("")
 }
 
-/**
- * 把工具给出的 token 封装进审批凭据。凭据绑定工具版本（approvalId，或没有时的本次注册）、
- * 会话、任务和授权范围，其中任何一项变化都会让审批失效。
- */
-export function sealToken(tool: string, binding: string, task: TaskScope, token: string): string {
-  return canonicalJson({ v: 1, tool, binding, session: task.sessionId, task: task.taskId, scope: task.toolScope ?? null, token })
-}
-
-export function openToken(tool: string, binding: string, task: TaskScope, sealed: string): string | undefined {
-  try {
-    const saved = JSON.parse(sealed) as { token?: unknown }
-    if (typeof saved?.token !== "string") return undefined
-    return sealToken(tool, binding, task, saved.token) === sealed ? saved.token : undefined
-  } catch { return undefined }
+export function sealToken(tool: string, binding: string, task: TaskScope, operationId: string, inputKey: string, token: string) {
+  return canonicalJson({ v: 2, tool, binding, session: task.sessionId, task: task.taskId,
+    scope: task.toolScope ?? null, operationId, inputKey, token })
 }
 
 function mountOf(args: unknown): string | undefined {
@@ -40,15 +29,15 @@ function ruleScope(scope?: ToolScope): ApprovalRule["scope"] {
     ...(scope.membershipVersion !== undefined && { membershipVersion: scope.membershipVersion }) }
 }
 
-/** 用户选择"不再询问"时记下的规则：同一工具、同一挂载点、同一授权范围版本。 */
-export function approvalRuleFor(call: Pick<ToolCall, "name" | "args">, scope?: ToolScope): ApprovalRule {
-  const mountId = mountOf(call.args)
+/** 只按校验后的目标和当前注册版本记住审批。工具重装或更换来源会使原规则失效。 */
+export function approvalRuleFor(tool: string, binding: string, args: unknown, scope?: ToolScope): ApprovalRule {
+  const mountId = mountOf(args)
   const bound = ruleScope(scope)
-  return { tool: call.name, ...(mountId !== undefined && { mountId }), ...(bound && { scope: bound }) }
+  return { tool, binding, ...(mountId !== undefined && { mountId }), ...(bound && { scope: bound }) }
 }
 
-export function ruleMatches(rule: ApprovalRule, call: Pick<ToolCall, "name" | "args">, scope?: ToolScope): boolean {
-  return canonicalJson(rule) === canonicalJson(approvalRuleFor(call, scope))
+export function ruleMatches(rule: ApprovalRule, expected: ApprovalRule): boolean {
+  return canonicalJson(rule) === canonicalJson(expected)
 }
 
 /** 授权范围版本变化后，旧规则不再匹配任何调用，任务开始时清掉。 */

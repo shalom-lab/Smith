@@ -1,3 +1,4 @@
+import { SMITH_VERSION } from "../src/index.js"
 import process from "node:process"
 import { createInterface } from "node:readline"
 import { z } from "zod"
@@ -8,7 +9,7 @@ import { createMcpSessionTools } from "../src/adapters/mcp/server.js"
 // Local MCP stdio example. Only the tools capability is negotiated.
 const supportedVersion = "2025-11-25"
 const smith = new Smith({ currentModel: () => ({
-  model: { providerId: "local", modelName: "echo" }, supportsTools: false,
+  model: { providerId: "local", modelId: "echo" }, capabilities: { tools: false, vision: false },
   budget: { window: 16000, reserve: 256, monotonic: true, count: request => JSON.stringify(request).length },
   adapter: { async generate({ messages }, signal) {
     signal.throwIfAborted()
@@ -59,7 +60,7 @@ async function receive(line: string) {
     phase = "negotiated"
     // The client disconnects if it does not support the version offered by this server.
     return write(id, { result: { protocolVersion: supportedVersion, capabilities: { tools: {} },
-      serverInfo: { name: "smith-session-demo", version: "0.1.0" } } })
+      serverInfo: { name: "smith-session-demo", version: SMITH_VERSION } } })
   }
   if (phase !== "ready") return error(id, -32002, "Server not initialized")
   if (method === "tools/list") {

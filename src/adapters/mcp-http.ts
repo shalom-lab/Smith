@@ -1,3 +1,4 @@
+import { SMITH_VERSION } from "../kernel/version.js"
 import { z } from "zod"
 import { fetchWithSignal, readJson, readSseData } from "../kernel/response-stream.js"
 import type { McpToolClient } from "../interfaces/mcp.js"
@@ -23,9 +24,9 @@ export async function openMcpHttp(endpoint: string, signal: AbortSignal,
   let sequence = 0
   async function post(method: string, params: object, caller: AbortSignal, notification = false) {
     const active = AbortSignal.any([signal, caller, lifetime.signal, AbortSignal.timeout(60000)])
-    const id = notification ? undefined : ++sequence
+    const requestId = notification ? undefined : ++sequence
     const response = await fetchWithSignal(request, url, active, { method: "POST", headers,
-      body: JSON.stringify({ jsonrpc: "2.0", id, method, params }) })
+      body: JSON.stringify({ jsonrpc: "2.0", id: requestId, method, params }) })
     if (!response.ok || notification) {
       void response.body?.cancel().catch(() => {})
       if (!response.ok) throw new Error("MCP 请求失败，HTTP " + response.status)
@@ -35,7 +36,7 @@ export async function openMcpHttp(endpoint: string, signal: AbortSignal,
     if (method === "initialize" && session) headers.set("Mcp-Session-Id", session)
     function result(raw: unknown) {
       const envelope = reply.parse(raw)
-      if (envelope.id !== id) throw new Error("MCP 响应 ID 不匹配")
+      if (envelope.id !== requestId) throw new Error("MCP 响应 ID 不匹配")
       if (envelope.error) throw new Error("MCP 服务返回错误 " + envelope.error.code)
       if (envelope.result === undefined) throw new Error("MCP 响应缺少结果")
       return envelope.result
@@ -43,7 +44,7 @@ export async function openMcpHttp(endpoint: string, signal: AbortSignal,
     if (response.headers.get("content-type")?.toLowerCase().startsWith("text/event-stream")) {
       for await (const data of readSseData(response, active, maxBytes)) {
         const message = JSON.parse(data)
-        if (message?.id === id && !message.method) return result(message)
+        if (message?.id === requestId && !message.method) return result(message)
       }
       throw new Error("MCP 响应流结束前未收到对应结果")
     }
@@ -59,7 +60,7 @@ export async function openMcpHttp(endpoint: string, signal: AbortSignal,
   }
   try {
     const initialized = await post("initialize", { protocolVersion: protocol, capabilities: {},
-      clientInfo: { name: "smith", version: "0.1.0" } }, signal)
+      clientInfo: { name: "smith", version: SMITH_VERSION } }, signal)
     const info = z.object({ protocolVersion: z.enum([protocol, "2025-03-26", "2025-11-25"]),
       capabilities: z.object({ tools: z.object({}) }) }).safeParse(initialized)
     if (!info.success) throw new Error("服务未提供兼容的 MCP 工具协议")

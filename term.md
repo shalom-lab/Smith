@@ -37,7 +37,7 @@
 
 | 术语 | 代码对应 | 它回答的问题 |
 | --- | --- | --- |
-| 工具定义 | `ToolDefinition`：`DirectTool`（`run`）或 `ApprovableTool`（`prepare`/`commit`） | 这个工具做什么、怎么校验参数、能否先预览 |
+| 工具定义 | `ToolDefinition` | 用 `inputSchema` 校验参数，提供 `execute`，或同时提供 `prepare` 和 `executeApproved`。两种写法都能授权为 `ask` |
 | 工具目录 | `ToolRegistry` | 系统里装了哪些工具 |
 | 授权 | `ToolAccess`，由 `registry.access(rules, policy)` 构建 | 这个会话能看见哪些工具、能怎样用 |
 | 可见性 | `resident`、`discoverable` | 模型怎样发现工具：常驻，或搜索后展开 |

@@ -19,7 +19,7 @@ import {
 } from "../interfaces/session.js"
 import type { ManagedSessionStore, SessionRecord } from "../interfaces/persistence.js"
 import type { SessionSnapshot, StoredMessage } from "../interfaces/task.js"
-import { providerSelectionSchema, type ProviderSelection, type Message } from "../interfaces/model.js"
+import { modelSelectionSchema, type ModelSelection, type Message } from "../interfaces/model.js"
 
 export type { SessionMeta, SessionWorkspace, SessionWorkspaces, NewSession, SessionResource } from "../interfaces/session.js"
 export type { StoredMessage } from "../interfaces/task.js"
@@ -123,7 +123,7 @@ export class SessionManager implements Manager {
       workspaces: (spec.workspaces ?? []).map(mount => ({ ...mount, id: crypto.randomUUID() })) }
     if (spec.defaultWorkspaceId) meta.defaultMountId = meta.workspaces.find(m => m.workspaceId === spec.defaultWorkspaceId)!.id
     if (spec.providerId !== undefined) meta.providerId = spec.providerId
-    if (spec.modelName !== undefined) meta.modelName = spec.modelName
+    if (spec.modelId !== undefined) meta.modelId = spec.modelId
     if (spec.projectId !== undefined) meta.projectId = spec.projectId
     return this.sessions.lock.run(id, async () => {
       const prior = await this.sessions.read(id)
@@ -200,24 +200,24 @@ export class SessionManager implements Manager {
   }
 
   /** Read the selection without loading conversation history. Older directories can contain partial pairs. */
-  async getModel(id: string): Promise<Result<ProviderSelection | null>> {
+  async getModel(id: string): Promise<Result<ModelSelection | null>> {
     const entries = await this.directory.read()
     if (!entries.ok) return entries
     const item = entries.data.find(entry => entry.id === id)
     if (item?.archived) return failure("对话已归档，请先恢复", 403)
     const providerId = item?.providerId?.trim()
-    const modelName = item?.modelName?.trim()
-    return success(providerId && modelName ? { providerId, modelName } : null)
+    const modelId = item?.modelId?.trim()
+    return success(providerId && modelId ? { providerId, modelId } : null)
   }
 
-  async setModel(id: string, choice: ProviderSelection | null): Promise<Result<void>> {
+  async setModel(id: string, choice: ModelSelection | null): Promise<Result<void>> {
     if (typeof id !== "string" || !id.trim()) return failure("会话标识不能为空")
-    let selection: ProviderSelection | null = null
+    let selection: ModelSelection | null = null
     if (choice !== null) {
-      const parsed = providerSelectionSchema.safeParse(choice)
-      const providerId = parsed.data?.providerId.trim(), modelName = parsed.data?.modelName.trim()
-      if (!providerId || !modelName) return failure("请选择有效的 Provider 和模型")
-      selection = { providerId, modelName }
+      const parsed = modelSelectionSchema.safeParse(choice)
+      const providerId = parsed.data?.providerId.trim(), modelId = parsed.data?.modelId.trim()
+      if (!providerId || !modelId) return failure("请选择有效的 Provider 和模型")
+      selection = { providerId, modelId }
     }
 
     // A failed deletion may have left a directory entry for a missing snapshot.
@@ -228,13 +228,13 @@ export class SessionManager implements Manager {
     return this.directory.edit(items => {
       const item = items.find(entry => entry.id === id)
       if (!item) return failure("会话不存在")
-      if (item.providerId === selection?.providerId && item.modelName === selection?.modelName) return success(undefined)
+      if (item.providerId === selection?.providerId && item.modelId === selection?.modelId) return success(undefined)
       if (selection) {
         item.providerId = selection.providerId
-        item.modelName = selection.modelName
+        item.modelId = selection.modelId
       } else {
         delete item.providerId
-        delete item.modelName
+        delete item.modelId
       }
       item.updatedAt = Date.now()
       changed = true

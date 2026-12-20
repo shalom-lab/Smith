@@ -8,8 +8,8 @@ import { budgetBinding } from "./fixtures/binding.js"
 const signal = new AbortController().signal
 const countRows: Budget = { window: 17, reserve: 1, count: request => request.messages.length }
 const binding: ModelBinding = {
-  model: { providerId: "test", modelName: "example" },
-  adapter: { async generate() { return failure("unused") } }, supportsTools: true, budget: countRows
+  model: { providerId: "test", modelId: "example" },
+  adapter: { async generate() { return failure("unused") } }, capabilities: { tools: true, vision: false }, budget: countRows
 }
 const history: Message[] = []
 for (let i = 0; i < 27; i++) {
@@ -36,7 +36,7 @@ test("paged projection matches full-history selection across turns, partial exch
   for (const rows of [history, history.slice(0, -1), history.slice(0, -2)]) {
     for (const supportsTools of [true, false]) {
       for (const window of [4, 7, 16, 33, 73, 200]) {
-        const selection = { ...binding, supportsTools, budget: { ...countRows, window } }
+        const selection = { ...binding, capabilities: { tools: supportsTools, vision: false }, budget: { ...countRows, window } }
         const eager = buildContext("Smith", rows, [], selection)
         const optimized = { ...selection, budget: { ...selection.budget, monotonic: true } }
         const { source, prepend } = paged(rows, 9)

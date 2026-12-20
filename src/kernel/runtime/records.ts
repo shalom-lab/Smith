@@ -1,3 +1,5 @@
+import { userMessage as toUserMessage } from "../model/input.js"
+import type { AgentInput } from "../../interfaces/model.js"
 import { failure, success } from "../result.js"
 import type { Result } from "../../interfaces/result.js"
 import type { EventOrigin } from "../../interfaces/events.js"
@@ -16,8 +18,8 @@ export function toolMessage(callId: string, result: Result<unknown>): StoredMess
   return { id: crypto.randomUUID(), role: "tool", callId, result: result.ok && result.data === undefined ? success(null) : result }
 }
 
-export function userMessage(text: string, steer = false): Extract<StoredMessage, { role: "user" }> {
-  return { id: crypto.randomUUID(), role: "user", content: text, ...(steer && { steer: true as const }) }
+export function userMessage(text: AgentInput, steer = false): Extract<StoredMessage, { role: "user" }> {
+  return { id: crypto.randomUUID(), ...toUserMessage(text, steer) }
 }
 
 export function newTask(stepLimit: number, toolScope?: ToolScope, route?: ModelRoute, origin?: EventOrigin): TaskCheckpoint {
@@ -46,6 +48,7 @@ export function outcomeOf(record: SessionRecord): TaskOutcome {
   const last = [...record.snapshot.conversation.messages].reverse().find(message => message.role === "assistant")
   if (last?.role === "assistant" && last.stopReason === "stopped") return { status: "stopped", drafts: [] }
   return { status: "done", text: last?.role === "assistant" ? last.content : "",
+    ...(last?.role === "assistant" && last.structured && { structured: last.structured }),
     ...(last?.role === "assistant" && last.stopReason === "length" && { truncated: true as const }) }
 }
 

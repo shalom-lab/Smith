@@ -10,7 +10,7 @@ test("batch queue rejects a stale route, survives reopening, and drains each tur
   const sessions = new MemorySessions()
   let routeKey = "one"
   const seen: string[] = []
-  const model = { providerId: "local", modelName: "test" }
+  const model = { providerId: "local", modelId: "test" }
   const open = () => new Smith({ sessions, currentModel: () => testBinding({ async generate(request) {
     const last = request.messages.at(-1)
     assert.ok(last?.role === "user")

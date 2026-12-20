@@ -1,17 +1,16 @@
 import { failure, success } from "../result.js"
-import { callKey } from "../tools/approval.js"
 import { emit, emitTool, emitToolResult } from "./events.js"
 import { historyEnd, sameTask, stoppedResult, toolMessage, unknownResult } from "./records.js"
 import { STOP_GRACE_MS } from "./stop.js"
 import type { RuntimeEnv } from "./env.js"
 import type { Result } from "../../interfaces/result.js"
 import type { SessionChange, SessionRecord } from "../../interfaces/persistence.js"
-import type { DispatchContext, DispatchResult } from "../../interfaces/tools.js"
+import type { ApprovalRule, DispatchContext, DispatchResult } from "../../interfaces/tools.js"
 import { TOOL_ERRORS } from "../../interfaces/tools.js"
 import type { PlannedCall, StoredMessage, Suspension, TaskCheckpoint } from "../../interfaces/task.js"
 
 /** 用户批准后，下一次分发这个调用时带上的凭据。 */
-export interface Approved { readonly callId: string; readonly token: string }
+export interface Approved { readonly callId: string; readonly token: string; readonly remember: boolean }
 
 type Settled = { kind: "result"; value: DispatchResult } | { kind: "abandoned" }
 
@@ -33,11 +32,11 @@ function settle(work: Promise<DispatchResult>, signal: AbortSignal, grace: numbe
 }
 
 function dispatchContext(env: RuntimeEnv, record: SessionRecord, task: TaskCheckpoint, item: PlannedCall,
-  signal: AbortSignal, expanded: Set<string>, approvedToken?: string): DispatchContext {
+  signal: AbortSignal, expanded: Set<string>, approved?: Approved): DispatchContext {
   return {
-    signal, operationId: item.operationId, expanded: [...expanded], approvalRules: record.snapshot.approvalRules,
+    signal, denied: task.denied, onStart: () => emitTool(env, "tool_start", item.call), operationId: item.operationId, expanded: [...expanded], approvalRules: record.snapshot.approvalRules,
     task: { sessionId: env.sessionId, taskId: task.taskId, ...(task.toolScope && { toolScope: task.toolScope }), origin: env.origin },
-    ...(approvedToken !== undefined && { approvedToken }),
+    ...(approved && { approvedToken: approved.token, remember: approved.remember }),
     progress: text => { if (!signal.aborted) emitTool(env, "tool_progress", item.call, text) },
     expand: name => { expanded.add(name) }
   }
@@ -66,6 +65,12 @@ function commitResults(env: RuntimeEnv, task: TaskCheckpoint, count: number, mes
   })
 }
 
+function remember(current: SessionRecord, rule?: ApprovalRule) {
+  if (!rule) return {}
+  const others = current.snapshot.approvalRules.filter(r => r.tool !== rule.tool || r.mountId !== rule.mountId)
+  return { approvalRules: [...others, rule] }
+}
+
 function report(env: RuntimeEnv, item: PlannedCall, result: Result<unknown>) {
   emitToolResult(env, item.call, result.code)
 }
@@ -81,39 +86,36 @@ export async function executePending(env: RuntimeEnv, record: SessionRecord, tas
   const expanded = new Set(task.expanded)
   const first = task.pending[0]
   if (first.started) return failure("调用已经开始但没有结果，请恢复任务后核实", 409)
-  const token = approved?.callId === first.call.id ? approved.token : undefined
+  if (approved?.callId !== first.call.id) approved = undefined
 
-  if (readOnly.get(first.call.name) && token === undefined) {
-    let size = 0
-    while (size < task.pending.length && readOnly.get(task.pending[size].call.name)) size++
+  if (readOnly.get(first.call.name)) {
+    // 只读工具在批准后仍不记写入账。先单独提交这次审批，再按新规则处理其余调用。
+    let size = 1
+    while (!approved && size < task.pending.length && readOnly.get(task.pending[size].call.name)) size++
     const group = task.pending.slice(0, size)
     for (const item of group) emitTool(env, "tool_call", item.call)
     const settled = await Promise.all(group.map(item =>
-      settle(env.tools.dispatch(item.call, dispatchContext(env, record, task, item, signal, expanded)), signal, 0)))
+      settle(env.tools.dispatch(item.call, dispatchContext(env, record, task, item, signal, expanded, approved)), signal, 0)))
     const messages: StoredMessage[] = []
     let suspension: Suspension | undefined
+    let rule: ApprovalRule | undefined
     for (const [index, item] of group.entries()) {
       const outcome = settled[index]
       if (outcome.kind === "abandoned") { messages.push(toolMessage(item.call.id, stoppedResult())); continue }
       suspension = suspensionFor(item, outcome.value)
       if (suspension) break
       if (outcome.value.kind !== "done") break
+      if (approved?.remember && outcome.value.result.ok) rule = outcome.value.approvalRule
       messages.push(toolMessage(item.call.id, outcome.value.result))
       report(env, item, outcome.value.result)
     }
     const saved = await commitResults(env, task, messages.length, messages, expanded,
-      (_current, next) => suspension ? { task: { ...next, suspension } } : {})
+      (current, next) => suspension ? { task: { ...next, suspension } } : remember(current, rule))
     if (!saved.ok) return saved
     if (suspension) emit(env, "suspended", suspension.reason)
     return success(undefined)
   }
 
-  if (task.denied.includes(callKey(first.call))) {
-    const result = failure("用户已经拒绝过相同的操作", TOOL_ERRORS.notGranted)
-    const saved = await commitResults(env, task, 1, [toolMessage(first.call.id, result)], expanded)
-    if (saved.ok) report(env, first, result)
-    return saved.ok ? success(undefined) : saved
-  }
   const started = await env.options.sessions.commit(env.sessionId, current => {
     const latest = sameTask(current, task.taskId)
     if (!latest.ok) return latest
@@ -122,7 +124,7 @@ export async function executePending(env: RuntimeEnv, record: SessionRecord, tas
   })
   if (!started.ok) return started
   emitTool(env, "tool_call", first.call)
-  const outcome = await settle(env.tools.dispatch(first.call, dispatchContext(env, started.data, task, first, signal, expanded, token)),
+  const outcome = await settle(env.tools.dispatch(first.call, dispatchContext(env, started.data, task, first, signal, expanded, approved)),
     signal, STOP_GRACE_MS)
   const unknown = outcome.kind === "abandoned" ? unknownResult()
     : outcome.value.kind === "done" && outcome.value.result.code === TOOL_ERRORS.timeout ? unknownResult(outcome.value.result.msg) : undefined
@@ -144,7 +146,9 @@ export async function executePending(env: RuntimeEnv, record: SessionRecord, tas
     return saved.ok ? success(undefined) : saved
   }
   const result = value.kind === "done" ? value.result : failure("工具返回了无效的分发结果", TOOL_ERRORS.failed)
-  const saved = await commitResults(env, task, 1, [toolMessage(first.call.id, result)], expanded)
+  const rule = value.kind === "done" && result.ok && approved?.remember ? value.approvalRule : undefined
+  const saved = await commitResults(env, task, 1, [toolMessage(first.call.id, result)], expanded,
+    current => remember(current, rule))
   if (saved.ok) report(env, first, result)
   return saved.ok ? success(undefined) : saved
 }

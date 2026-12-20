@@ -51,7 +51,7 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 - `OPENAI_COMPATIBLE_PRESETS` 提供只读的服务模板，每项包含 `id`、`name`、`baseUrl`、`protocol`。[提供方预设](../src/host/config/provider-presets.ts)
 - `new PromptManager(storage, lock?, events?, kind?)` 的 `kind` 默认为 `"system"`，另建 `"user"` 实例管理快捷输入。两类目录共享 `create/update/delete/list/get/setDefault/getDefault`。[预设目录](../src/host/config/prompts.ts)
 - `ProviderManager.test(config, signal)` 把同一个信号传给凭据解析和连接探测，`timeoutMs` 覆盖两者。`saveAfterTest` 只在测连成功后提交；`importExisting(config)` 离线导入已保存的配置。持久化记录只保存不透明的 `credentialRef`，`ProviderInfo.hasCredential` 告诉界面是否已配置。
-- `ProviderInput.protocol` 可省略，此时按根地址确定协议。`ProviderInput.textOnlyModels` 指定按纯文本运行的模型，宿主据此构造 `ModelBinding.supportsTools`。[提供方配置](../src/host/config/providers.ts)
+- `ProviderConfig.protocol` 可省略，此时按根地址确定协议。模型可覆盖协议，并通过 `capabilities.tools` 和 `capabilities.vision` 声明工具和图片输入能力。[提供方配置](../src/host/config/providers.ts)
 - `LLMAdapter.generate(request, signal, onTextDelta?)` 返回 `Promise<Result<Reply>>`。运行时校验返回的 Result 和助手回复再写入历史。截断的回复不能发起工具调用。[回复校验](../src/kernel/model/reply.ts)
 - `ModelSource` 二选一：`currentModel()` 直接提供绑定，或 `resolveModel(signal, route?)` 异步解析。任务开始时不带 `route` 解析一次，把结果的连接记为任务的 `route`；之后每一步都带上它，解析方据此返回同一个模型。配置 `SmithOptions.sessionModels` 后，Smith 按会话目录里的选择解析；`open({ currentModel })` 可以为角色固定绑定。[模型选择用法](创建与运行Agent.md#在同一段聊天里切模型)
 - 默认上下文构建是 `buildPagedContext`：按 `budget.count(request)` 从近期窗口向前分页选取。宿主注入 `buildContext` 时拿到完整历史；`createSummarizingContextBuilder(summarize)` 可以总结裁去的旧轮次。两种策略都不修改正式历史。旧工具轮放不下时，运行时把分发器的 `receipt` 交给默认构建器；工具未提供时只留工具名、成败和错误码。[上下文](../src/kernel/model/context.ts) · [摘要策略](../src/kernel/model/summary.ts)
@@ -69,9 +69,9 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 | `readHistory(sessionId, before, limit)` | 向前分页读取更早的历史 |
 | `lock`、`inputQueue` | 会话锁；输入队列的 `list`、`edit`、`remove` |
 
-`SessionManager` 管理会话目录：`create`、`list`、`get`、`rename`、`delete`、`setProject`、`applyPrompt`、`getHistory`、`addMessage(s)`、`deleteMessage`、`clearMessages`。新建会话时把系统模板文本复制进快照，修改模板只影响之后创建或显式 `applyPrompt` 的会话。这些编辑用 `lock.tryRun` 执行，任务运行中返回 409。删除一条工具结果会连同对应的调用批次一起删除。宿主可以把 `PlanStore`、`SessionNotes` 等资源放进 `resources`，删除会话时一起清理。[会话管理](../src/session/manager.ts)
+`SessionManager` 管理会话目录：`create`、`list`、`get`、`rename`、`delete`、`setProject`、`applyPrompt`、`getHistory`、`addMessage(s)`、`deleteMessage`、`clearMessages`。新建会话时把系统模板文本复制进快照，修改模板只影响之后创建或显式 `applyPrompt` 的会话。这些编辑用 `lock.tryRun` 执行，任务运行中返回 409。删除一条工具结果会连同对应的调用批次一起删除。宿主可以把 `PlanStore`、`StoredMemory` 等资源放进 `resources`，删除会话时一起清理。[会话管理](../src/session/manager.ts)
 
-`setModel(id, { providerId, modelName })` 保存当前聊天的模型选择，`setModel(id, null)` 清除，参数经 schema 校验。`getModel(id)` 返回 `Result<ProviderSelection | null>`。实际变更后发出 `session_model_changed`。
+`setModel(id, { providerId, modelId })` 保存当前聊天的模型选择，`setModel(id, null)` 清除，参数经 schema 校验。`getModel(id)` 返回 `Result<ProviderSelection | null>`。实际变更后发出 `session_model_changed`。
 
 `getSessionStatus(sessions, id)` 只读地返回 `{ state, unverified, contextUsage?, messageCount, queued }`，会话不存在时返回 `success(null)`，供宿主重建界面。[状态接口](../src/kernel/session/status.ts)
 
@@ -79,17 +79,17 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 
 | 场景 | 调用 |
 | --- | --- |
-| 定义工具 | `defineTool({ name, description, input, run })`，或 `prepare` 加 `commit` 的可审批工具 |
-| 注册 | `registry.registerAll(defs, { source?, category?, connection? })`，整批原子注册，`source` 默认 `{ kind: "local" }` |
-| 领域工具 | `fileTools`、`sessionFileTools`、`projectFileTools`、`historyTools`、`noteTools`、`planTool`、`diagnosticsTool`、`modelCatalogTool`、`promptPresetTools` 返回定义，`reportStatusTool` 是单个定义 |
+| 定义工具 | `defineTool({ name, description, inputSchema, execute, ... })`。写入依赖外部版本时，改用 `prepare` 和 `executeApproved`。`outputSchema` 可选 |
+| 注册 | `registry.register(def)` 或 `registry.registerGroup({ tools, source?, category?, connection? })`。整批原子注册，成功后可用 `result.data.dispose()` 卸载本次安装 |
+| 领域工具 | `fileTools`、`sessionFileTools`、`projectFileTools`、`historyTools`、`memoryTools`、`planTool`、`diagnosticsTool`、`modelCatalogTool`、`promptPresetTools` 返回定义，`reportStatusTool` 是单个定义 |
 | 远端目录 | `registerMcpTools(registry, namespace, client, signal, options?)` |
-| 构建授权 | `registry.access({ tools?, categories? }, { allowNetwork?, allowDelete? })`，结果传给 `smith.open({ tools })` 或 `AgentRole.grants` |
+| 构建授权 | `registry.access({ tools?, categories? }, { allowNetwork?, allowDelete? })` 成功后将 `result.data` 作为 `smith.open` 的 `tools`。角色的 `grants` 接收授权规则 |
 | 收窄授权 | `narrowAccess(parent, child)` |
-| 查看目录 | `registry.list(category?)`、`registry.info(name)` |
+| 查看目录 | `registry.list(category?)`、`registry.describe(name)` |
 
 `ToolInfo.category` 是 1 至 64 字符的单层标识，以小写字母开头，其余字符允许小写字母、数字、`_` 和 `-`。`ToolInfo.source.kind` 是 `builtin`、`local` 或 `mcp`（带 `namespace`）。[工具注册表](../src/kernel/tools/registry.ts)
 
-工具拿到的 `ToolContext` 只有 `signal`、`operationId`、`task`（`sessionId`、`taskId`、`toolScope?`、`origin?`）和 `progress(text)`。工具通过返回 `{ suspend: ask }` 请求等用户回答，不能调用别的工具。分发器先用 `input` 校验参数，再检查授权、执行，最后校验返回的 `Result` 并把超长结果截断；工具返回的数据必须能无损保存为 JSON。校验失败、拒绝或格式错误都作为这次 `callId` 的失败结果交还模型。
+`ToolContext` 提供 `task.sessionId`、`task.taskId`、`operationId`、`signal`、`allowNetwork` 和 `reportProgress(text)`。`ToolDispatcher` 核对权限，用 `inputSchema` 校验参数后才请求审批。执行后检查 `Result`、可选的 `outputSchema` 和结果大小。`execute` 可以返回 `{ suspend: ask }` 请求等用户回答。
 
 `search_tools` 返回 `{ items, hasMore, nextCursor? }`，可组合 `category` 和 `query`，每页默认 8 项、最多 32 项，只返回简卡；`expand_tool` 展开后本任务的请求都带上完整定义。
 

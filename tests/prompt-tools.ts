@@ -43,12 +43,12 @@ test("prompt preset tools register as one batch and roll back when a name is tak
   const prompts = new PromptManager(new MemoryStorage(), undefined, undefined, "user")
   const announced: string[] = []
   bus.subscribe(event => { if (event.type === "tool_registered") announced.push(event.detail) })
-  value(registry.register(defineTool({ name: "read_prompt_preset", description: "host", readOnly: true, input: z.object({}), run: async () => success(null) })))
+  value(registry.register(defineTool({ name: "read_prompt_preset", description: "host", readOnly: true, inputSchema: z.object({}), execute: async () => success(null) })))
   announced.length = 0
-  assert.equal(registry.registerAll(value(promptPresetTools(prompts))).ok, false)
+  assert.equal(registry.registerGroup({ tools: value(promptPresetTools(prompts)) }).ok, false)
   assert.equal(registry.get("list_prompt_presets"), undefined)
   assert.deepEqual(announced, [])
   value(registry.unregister("read_prompt_preset"))
-  value(registry.registerAll(value(promptPresetTools(prompts))))
-  assert.deepEqual(registry.info("read_prompt_preset")?.category, "prompt")
+  value(registry.registerGroup({ tools: value(promptPresetTools(prompts)) }))
+  assert.deepEqual(registry.describe("read_prompt_preset")?.category, "prompt")
 })

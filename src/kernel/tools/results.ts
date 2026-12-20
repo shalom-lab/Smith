@@ -24,7 +24,7 @@ export function parseToolResult(raw: unknown, source: string): Result<unknown> {
 
 // Preserve the exact preview and token the tool supplied, including meaningful whitespace.
 const nonBlank = z.string().refine(text => text.trim().length > 0)
-export const parsePreviewResult = createResultParser(z.object({ preview: nonBlank, token: nonBlank }))
+export const parsePreviewResult = createResultParser(z.object({ preview: nonBlank, preconditionToken: nonBlank }))
 export const parseOutcomeResult = createResultParser(z.discriminatedUnion("status", [
   z.object({ status: z.literal("completed"), result: resultSchema(toolData) }),
   z.object({ status: z.literal("not_completed") }), z.object({ status: z.literal("unknown") })

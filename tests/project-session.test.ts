@@ -191,9 +191,9 @@ test("a task snapshots roots before generation and cannot regain write permissio
   const grants: ToolGrantRules = { tools: { list_mounts: "resident", write_file: askWrite } }
   let snapshots = 0
   function open(generate: LLMAdapter["generate"]) {
-    const smith = new Smith({ sessions, currentModel: () => ({ adapter: { generate }, supportsTools: true,
-      model: { modelName: "test", providerId: "local" }, budget: { window: 9000, reserve: 100, count: () => 10 } }) })
-    value(smith.registry.registerAll(sessionFileTools(chats.workspaces, chat.id, files)))
+    const smith = new Smith({ sessions, currentModel: () => ({ adapter: { generate }, capabilities: { tools: true, vision: false },
+      model: { modelId: "test", providerId: "local" }, budget: { window: 9000, reserve: 100, count: () => 10 } }) })
+    value(smith.registry.registerGroup({ tools: sessionFileTools(chats.workspaces, chat.id, files) }))
     return smith.open({ sessionId: chat.id, systemPrompt: "", tools: value(smith.registry.access(grants)), captureToolScope: () => {
       snapshots++
       return chats.workspaces.snapshot(chat.id)

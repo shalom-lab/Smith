@@ -10,7 +10,7 @@ const signal = new AbortController().signal
 const textCount = (request: ModelRequest) => request.messages.reduce((sum, message) =>
   sum + (message.role === "tool" ? JSON.stringify(message.result).length : message.content.length), 0)
 const budget: Budget = { window: 1024, reserve: 10, unit: "units", monotonic: true, count: textCount }
-const model = { providerId: "fixture", modelName: "local" }
+const model = { providerId: "fixture", modelId: "local" }
 function data<T>(result: Result<T>): T { assert.ok(result.ok, result.msg); return result.data }
 
 test("instructions and opt-in materials keep their source, role, and order only in the request", () => {
@@ -71,7 +71,7 @@ test("paged and eager selection agree on both attribution and history across ref
 
 test("custom builders count pinned instructions during selection and include only budgeted references", async () => {
   const requests: ModelRequest[] = []
-  const binding: ModelBinding = { model, budget: { ...budget, window: 130 }, supportsTools: true, adapter: {
+  const binding: ModelBinding = { model, budget: { ...budget, window: 130 }, capabilities: { tools: true, vision: false }, adapter: {
     async generate(request) { requests.push(request); return success({ role: "assistant", content: "ok" }) }
   } }
   const smith = new Smith({ currentModel: () => binding })

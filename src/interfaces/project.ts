@@ -21,7 +21,7 @@ export const projectSchema = z.object({
 export type ProjectWorkspaceMode = WorkspaceMount["mode"]
 /** 一个工作区在当前项目里的设置。id 是这条关联的 mountId，workspaceId 指向工作区本身。 */
 export type ProjectWorkspace = WorkspaceMount
-/** 一个项目的公开资料，包括主目录和其他挂载目录。多个会话可引用同一项目。 */
+/** 项目的 id 是 projectId。公开资料包括主目录和其他挂载目录。多个会话可引用同一项目。 */
 export type Project = z.infer<typeof projectSchema>
 
 /** 存储授权的生效版本，恢复中的旧任务只能使用当时已有的授权。 */
@@ -50,24 +50,24 @@ export const mountPatchSchema = z.strictObject({ makeIndependent: z.literal(true
 /** 管理项目成员、授权和生命周期，由文件工具在访问时核对。 */
 export interface ProjectManager {
   create(title: string, primary?: z.input<typeof primaryWorkspaceInputSchema>): Promise<Result<Project>>
-  get(id: string): Promise<Result<Project>>
+  get(projectId: string): Promise<Result<Project>>
   list(includeArchived?: boolean): Promise<Result<Project[]>>
-  rename(id: string, name: string): Promise<Result<Project>>
-  setPinned(id: string, pinned: boolean): Promise<Result<Project>>
-  attach(id: string, mount: z.input<typeof workspaceMountInputSchema>): Promise<Result<Project>>
-  updateMount(id: string, mountId: string, patch: z.input<typeof mountPatchSchema>): Promise<Result<Project>>
-  detach(id: string, mountId: string): Promise<Result<Project>>
-  archive(id: string): Promise<Result<Project>>
+  rename(projectId: string, name: string): Promise<Result<Project>>
+  setPinned(projectId: string, pinned: boolean): Promise<Result<Project>>
+  attach(projectId: string, mount: z.input<typeof workspaceMountInputSchema>): Promise<Result<Project>>
+  updateMount(projectId: string, mountId: string, patch: z.input<typeof mountPatchSchema>): Promise<Result<Project>>
+  detach(projectId: string, mountId: string): Promise<Result<Project>>
+  archive(projectId: string): Promise<Result<Project>>
   /** 恢复项目。归档前任务的目录授权不会随之恢复。 */
-  restore(id: string): Promise<Result<Project>>
+  restore(projectId: string): Promise<Result<Project>>
   /** 无会话引用后才可删除项目记录，底层工作区独立保留。 */
-  delete(id: string): Promise<Result<void>>
-  setDefaultMount(id: string, mountId: string | null): Promise<Result<Project>>
+  delete(projectId: string): Promise<Result<void>>
+  setDefaultMount(projectId: string, mountId: string | null): Promise<Result<Project>>
   /** 管理资料时可访问归档项目，不授予文件访问权限。 */
-  withProject<T>(id: string, work: (project: Project) => Promise<Result<T>>): Promise<Result<T>>
-  snapshot(id: string): Promise<Result<ProjectAccessSnapshot>>
+  withProject<T>(projectId: string, work: (project: Project) => Promise<Result<T>>): Promise<Result<T>>
+  snapshot(projectId: string): Promise<Result<ProjectAccessSnapshot>>
   /** 在项目有效期间读取当前目录配置。回调完成前，项目的授权变更会等待。 */
-  withActive<T>(id: string, work: (project: Project) => Promise<Result<T>>): Promise<Result<T>>
+  withActive<T>(projectId: string, work: (project: Project) => Promise<Result<T>>): Promise<Result<T>>
   listMounts(scope: ProjectAccessSnapshot): Promise<Result<ProjectWorkspace[]>>
   /** 按任务授权检查读写权限，并在同一把项目锁内执行操作。省略 mountId 时使用默认工作区。 */
   withMount<T>(scope: ProjectAccessSnapshot, mountId: string | undefined, access: "read" | "write",
@@ -75,5 +75,6 @@ export interface ProjectManager {
 }
 
 /** 随任务保存的项目权限版本。任务开始后新增的授权对这次任务不可见。 */
+/** id 是 projectId，defaultMountId 指向这个项目中的一条挂载。 */
 export interface ProjectAccessSnapshot { readonly id: string; readonly version: number; readonly defaultMountId?: string | null }
 

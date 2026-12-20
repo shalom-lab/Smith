@@ -20,7 +20,7 @@ test("host selects session capabilities and owns each request signal", async () 
           return failure("cancelled")
         }
         assert.equal(answers[0].text, "yes")
-        return success({ status: "suspended" as const, suspension: { reason: "approval" as const, callId: "c1", preview: "Write", token: "private" } })
+        return success({ status: "suspended" as const, suspension: { reason: "approval" as const, callId: "c1", preview: "Write", token: "private", inputKey: "key" } })
       }
     }
   } })

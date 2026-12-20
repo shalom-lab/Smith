@@ -1,5 +1,5 @@
+import { queuedInput } from "../model/input.js"
 import { failure, success } from "../result.js"
-import { approvalRuleFor, callKey } from "../tools/approval.js"
 import { validateAnswers } from "../tools/questions.js"
 import { closeCalls, historyEnd, messagesFor, newTask, toolMessage, userMessage } from "./records.js"
 import type { Approved } from "./tool-calls.js"
@@ -42,10 +42,9 @@ export function resolveCommand(env: RuntimeEnv, record: SessionRecord, command: 
     case "approve": {
       if (!task || suspension?.reason !== "approval" || suspension.callId !== command.callId)
         return invalid("没有等待这个审批的调用：" + describeState(task ?? null, true))
-      const rule = command.remember ? approvalRuleFor(task.pending[0].call, task.toolScope) : undefined
       return success({
-        change: { ...resume(task, {}), ...(rule && { approvalRules: [...record.snapshot.approvalRules, rule] }) },
-        approved: { callId: command.callId, token: suspension.token }
+        change: resume(task, {}),
+        approved: { callId: command.callId, token: suspension.token, remember: command.remember === true }
       })
     }
     case "deny": {
@@ -53,7 +52,7 @@ export function resolveCommand(env: RuntimeEnv, record: SessionRecord, command: 
         return invalid("没有等待这个审批的调用：" + describeState(task ?? null, true))
       const reason = command.reason?.trim()
       const denied = failure("用户拒绝了本次操作" + (reason ? "：" + reason : ""), 403)
-      return success({ change: resume(task, { pending: task.pending.slice(1), denied: [...task.denied, callKey(task.pending[0].call)] },
+      return success({ change: resume(task, { pending: task.pending.slice(1), denied: [...task.denied, suspension.inputKey] },
         [toolMessage(command.callId, denied)]) })
     }
     case "continue": {
@@ -106,10 +105,10 @@ export function resolveWithMessages(env: RuntimeEnv, record: SessionRecord): Res
     next = { ...next, pending: task.pending.slice(1) }
   } else if (suspension.reason === "approval") {
     append.push(toolMessage(suspension.callId, failure("用户没有批准这个操作，而是发来了新消息", 403)))
-    next = { ...next, pending: task.pending.slice(1), denied: [...task.denied, callKey(task.pending[0].call)] }
+    next = { ...next, pending: task.pending.slice(1), denied: [...task.denied, suspension.inputKey] }
   } else if (suspension.reason === "budget") {
     next = { ...next, stepLimit: task.stepLimit + env.options.maxSteps }
   }
-  append.push(...queued.map(item => userMessage(item.text, true)))
+  append.push(...queued.map(item => userMessage(queuedInput(item), true)))
   return success({ task: next, append, dequeue: queued.map(item => item.id) })
 }

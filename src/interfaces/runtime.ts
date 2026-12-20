@@ -1,3 +1,4 @@
+import type { AgentInput } from "./model.js"
 import type { ModelRoute } from "./task.js"
 import type { Delegation } from "./orchestration.js"
 import type { Result } from "./result.js"
@@ -5,12 +6,12 @@ import type { EventSink } from "./events.js"
 import type { ContextUsageSnapshot } from "./session.js"
 import type { SessionStore } from "./persistence.js"
 import type { ToolAccess, ToolCatalog, ToolScope } from "./tools.js"
-import type { ProviderSelection, ContextBuilder, ContextSections, ContextUsage, ModelBinding } from "./model.js"
+import type { ModelSelection, ContextBuilder, ContextSections, ContextUsage, ModelBinding } from "./model.js"
 
 /** 读取最近一次请求的实际用量快照，或估算输入草稿的用量。 */
 export interface AgentContext {
   getUsage(): Promise<Result<ContextUsageSnapshot | null>>
-  previewUsage(draft?: string, signal?: AbortSignal): Promise<Result<ContextUsage>>
+  previewUsage(draft?: AgentInput, signal?: AbortSignal): Promise<Result<ContextUsage>>
 }
 
 /** 一次打开会话时由宿主决定的身份、提示词和协作设置，与依赖注入无关。 */
@@ -26,6 +27,7 @@ export interface RuntimeSessionOptions {
   abortSignal?: AbortSignal
   /** 设为 false 时不提供 ask_user。 */
   allowAskUser?: boolean
+  allowToolDiscovery?: boolean
   delegation?: Delegation
   buildContext?: ContextBuilder
   contextSections?: ContextSections
@@ -42,6 +44,7 @@ export type RuntimeOptions = RuntimeSessionOptions & ModelSource & {
   /** 本会话的工具授权。委派时子任务的授权不超过它。 */
   tools: ToolAccess
   /** 每个任务默认允许的步数。预算用完后任务挂起，用户可以追加。 */
+  onTaskComplete?: (taskId: string, reply: string, messageId: string) => void
   maxSteps: number
   events?: EventSink
 }
@@ -57,9 +60,10 @@ export type ModelSource = (
 
 /** 宿主先读取会话保存的模型选择，再把服务商 ID 和模型名解析为可调用的模型绑定。 */
 export interface SessionModels {
+  getDefault?(): Promise<Result<ModelSelection | null>>
   directory: {
     readonly requireExisting?: boolean
-    getModel(id: string): Promise<Result<ProviderSelection | null>>
+    getModel(id: string): Promise<Result<ModelSelection | null>>
   }
-  resolve(selection: ProviderSelection, signal: AbortSignal): Result<ModelBinding> | Promise<Result<ModelBinding>>
+  resolve(selection: ModelSelection, signal: AbortSignal): Result<ModelBinding> | Promise<Result<ModelBinding>>
 }

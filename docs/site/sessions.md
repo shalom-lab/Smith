@@ -48,8 +48,8 @@
 
 单进程演示用 `MemoryLock`；浏览器多标签页用 `BrowserLock`（Web Locks），`BrowserSessions` 已经预装；Node 宿主可以选 SQLite。后端存储和并发协调是两个独立契约。[存储签名](https://github.com/shalom-lab/Smith/blob/main/src/interfaces/storage.ts) · [会话锁](https://github.com/shalom-lab/Smith/blob/main/src/kernel/session/lock.ts)
 
-## 历史、笔记与输入队列
+## 历史、记忆与输入队列
 
-> **通俗解释**：历史用来回看、搜索，笔记用来记住重要信息，输入队列用来暂存还没被 Agent 取走的消息。
+> **通俗解释**：历史用来回看、搜索，记忆用来记住重要信息，输入队列用来暂存还没被 Agent 取走的消息。
 
-`SessionHistoryReader` 按页搜索或读取历史消息，`SessionNotes` 按会话保存显式笔记。用户说的每一句话都先进输入队列，与会话记录在同一次提交里取走，所以重启后不会重复消费，也不会丢失。崩溃前排队的消息在新进程里照常开始任务。[重启测试](https://github.com/shalom-lab/Smith/blob/main/tests/sqlite-restart.ts)
+`SessionHistoryReader` 按页搜索或读取历史消息。启用记忆时，`StoredMemory` 保存经授权的事实。输入队列与会话记录一起提交。删除会话时由 `SessionManager` 清理已登记的资源。

@@ -1,3 +1,5 @@
+import { agentInputSchema, type AgentInput } from "./model.js"
+import { modelErrorKinds } from "./result.js"
 import { z } from "zod"
 import type { Result } from "./result.js"
 import type { Message } from "./model.js"
@@ -19,15 +21,15 @@ export const SUSPEND_REASONS = ["question", "approval", "budget", "error"] as co
 export type SuspendReason = typeof SUSPEND_REASONS[number]
 
 /** 用户发送消息或任务开始时选定的模型连接。消息与当前任务的模型不一致时不能并入。 */
-export const modelRouteSchema = z.strictObject({ providerId: id, modelName: id, routeKey: z.string().optional() })
+export const modelRouteSchema = z.strictObject({ providerId: id, modelId: id, routeKey: z.string().optional(), fromHost: z.literal(true).optional() })
 export type ModelRoute = z.infer<typeof modelRouteSchema>
 
 /** 挂起的内容。每种原因只带解除它所需的数据；等回答和等审批的调用仍在 pending 的第一项。 */
 export const suspensionSchema = z.discriminatedUnion("reason", [
   z.strictObject({ reason: z.literal("question"), callId: id, ask: askSchema }),
-  z.strictObject({ reason: z.literal("approval"), callId: id, preview: z.string(), token: z.string() }),
+  z.strictObject({ reason: z.literal("approval"), callId: id, preview: z.string(), token: z.string(), inputKey: id }),
   z.strictObject({ reason: z.literal("budget") }),
-  z.strictObject({ reason: z.literal("error"), code: z.int(), message: z.string() })
+  z.strictObject({ reason: z.literal("error"), errorKind: z.enum(modelErrorKinds).optional(), code: z.int(), message: z.string() })
 ])
 export type Suspension = z.infer<typeof suspensionSchema>
 
@@ -129,9 +131,9 @@ export type TaskCommand = z.infer<typeof taskCommandSchema>
 
 /** 一次操作之后，任务停下来时的样子。stopped 的 drafts 是停止时还没被取出的用户消息，退回给宿主作为草稿。 */
 export const taskOutcomeSchema = z.discriminatedUnion("status", [
-  z.strictObject({ status: z.literal("done"), text: z.string(), truncated: z.literal(true).optional() }),
+  z.strictObject({ status: z.literal("done"), text: z.string(), structured: z.record(z.string(), z.json() as unknown as z.ZodType<import("../interfaces/storage.js").JsonValue>).optional(), truncated: z.literal(true).optional() }),
   z.strictObject({ status: z.literal("suspended"), suspension: suspensionSchema }),
-  z.strictObject({ status: z.literal("stopped"), drafts: z.array(z.string()) })
+  z.strictObject({ status: z.literal("stopped"), drafts: z.array(agentInputSchema) })
 ])
 export type TaskOutcome = z.infer<typeof taskOutcomeSchema>
 
@@ -152,7 +154,7 @@ export interface TaskControl {
    * 用户说的话。先写入输入队列：空闲时开始新任务；运行中时作为插话并入当前任务；
    * 挂起时作为用户的回应解除挂起（未回答、拒绝、追加步数、重试），任务带着这句话继续；失联时拒绝。
    */
-  send(text: string, route?: ModelRoute): Promise<Result<TaskOutcome>>
+  send(text: AgentInput, route?: ModelRoute): Promise<Result<TaskOutcome>>
   command(command: TaskCommand): Promise<Result<TaskOutcome>>
   /** 核实一个结果未知的操作。任何状态下都可以调用，核实结果会写回历史。 */
   checkOperation(operationId: string): Promise<Result<OperationOutcome>>

@@ -23,7 +23,7 @@ if (isMainThread) {
 } else {
   const port: MessagePort = workerData.port
   const model: ModelBinding = {
-    model: { providerId: "demo", modelName: "offline" }, supportsTools: true,
+    model: { providerId: "demo", modelId: "offline" }, capabilities: { tools: true, vision: false },
     budget: { window: 16000, reserve: 500, monotonic: true, count: input => JSON.stringify(input).length },
     adapter: { async generate({ messages }) {
       const last = messages.at(-1)
@@ -37,7 +37,7 @@ if (isMainThread) {
   }
   const smith = new Smith({ currentModel: () => model })
   smith.registry.register(defineTool({ name: "count_chars", description: "统计 Unicode 码点数", readOnly: true,
-    input: z.object({ text: z.string() }), run: async ({ text }) => success(Array.from(text).length) }))
+    inputSchema: z.object({ text: z.string() }), execute: async ({ text }) => success(Array.from(text).length) }))
   const tools = smith.registry.access({ tools: { count_chars: "resident" } })
   if (!tools.ok) throw new Error(tools.msg)
   const agent = smith.open({ sessionId: "worker-demo", systemPrompt: "统计用户输入的字符数。", tools: tools.data })

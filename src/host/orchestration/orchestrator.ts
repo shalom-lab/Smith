@@ -140,6 +140,7 @@ export class Orchestrator {
         systemPrompt: [profile.systemPrompt, request.systemPrompt].filter(Boolean).join("\n\n"),
         maxSteps: Math.min(profile.maxSteps, request.maxSteps ?? profile.maxSteps),
         allowAskUser: profile.allowAskUser ?? false,
+        allowToolDiscovery: profile.allowToolDiscovery,
         currentModel: () => {
           const binding = selected?.data ?? profile.currentModel?.() ?? this.smith.model()
           return request.temperature === undefined ? binding : { ...binding, model: { ...binding.model, temperature: request.temperature } }

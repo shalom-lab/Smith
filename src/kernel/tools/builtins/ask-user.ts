@@ -10,10 +10,10 @@ export type AnswerDelegate = (responder: string, ask: Ask, ctx: ToolContext) => 
 
 export function askUserTool(roles: readonly string[] = [], answer?: AnswerDelegate): ToolDefinition {
   return defineTool({
-    name: "ask_user", category: smithToolCategories.interaction, readOnly: true, input: askSchema,
+    name: "ask_user", category: smithToolCategories.interaction, readOnly: true, inputSchema: askSchema,
     description: "Ask for missing information. For earlier work, first check the conversation or workspace with available tools; ask if the reference is still unclear." +
       (answer && roles.length ? " Set responder to one of these roles to ask an agent instead: " + roles.join(", ") : ""),
-    async run(ask, ctx) {
+    async execute(ask, ctx) {
       if (!ask.responder || ask.responder === "human") return { suspend: ask }
       if (!answer || !roles.includes(ask.responder)) return failure("当前实例未开放该 Agent 回答者：" + ask.responder, 403)
       try {

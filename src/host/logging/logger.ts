@@ -108,10 +108,10 @@ export class StoredLogs implements LogStore {
         if (!count.ok) return count
         const existing = await this.read(count.data, {}, 0, Number.MAX_SAFE_INTEGER)
         if (!existing.ok) return existing
-        const ids = new Set(existing.data.entries.map(entry => entry.id))
+        const logIds = new Set(existing.data.entries.map(entry => entry.id))
         const fresh = archive.data.entries.filter(entry => {
-          if (ids.has(entry.id)) return false
-          ids.add(entry.id)
+          if (logIds.has(entry.id)) return false
+          logIds.add(entry.id)
           return true
         })
         if (!fresh.length) return success(0)

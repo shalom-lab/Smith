@@ -1,3 +1,5 @@
+import { agentInputSchema, type AgentInput } from "../../interfaces/model.js"
+import { checkInput } from "../model/input.js"
 import { describe, failure, success } from "../result.js"
 import { bindingRoute, selectModel } from "./model.js"
 import { taskState } from "../session/status.js"
@@ -66,6 +68,7 @@ export class AgentRuntime implements TaskControl {
     if (options.mode === "plan") options = { ...options, delegation: undefined, tools: { ...options.tools, allowDelete: false, planOnly: true } }
     const origin = { agentId: options.agentId ?? "main", traceId: options.traceId ?? crypto.randomUUID(),
       ...(options.subTraceId && { subTraceId: options.subTraceId }) }
+    if (options.allowToolDiscovery === false) options = { ...options, tools: { ...options.tools, allowToolDiscovery: false } }
     const tools = options.catalog.dispatcher(options.tools, localTools(options, origin))
     this.ready = tools.ok ? success(undefined) : tools
     this.env = { options, sessionId: options.sessionId, origin, tools: tools.ok ? tools.data : unavailable(tools) }
@@ -113,20 +116,26 @@ export class AgentRuntime implements TaskControl {
     return created ?? success(undefined)
   }
 
-  async enqueue(texts: readonly string[], route?: ModelRoute): Promise<Result<void>> {
+  async enqueue(texts: readonly AgentInput[], route?: ModelRoute): Promise<Result<void>> {
     if (!this.ready.ok) return this.ready
     if (this.signal.aborted) return failure("运行时已关闭", 499)
-    if (!Array.isArray(texts) || !texts.length || texts.some(text => typeof text !== "string" || !text.trim()))
-      return failure("消息不能为空", 400)
-    if (route) {
+    const inputs = agentInputSchema.array().nonempty().safeParse(texts)
+    if (!inputs.success) return failure("消息不能为空", 400)
+    const images = inputs.data.some(item => typeof item !== "string")
+    if (route || images) {
       const model = await selectModel(this.env.options, this.signal)
       if (!model.ok) return model
       if (!sameRoute(bindingRoute(model.data), route)) return failure("排队消息绑定的模型已变更", 409)
+      for (const input of inputs.data) {
+        const valid = checkInput(input, model.data.capabilities)
+        if (!valid.ok) return valid
+      }
+      if (images) route = bindingRoute(model.data)
     }
     const exists = await this.ensureSession()
     if (!exists.ok) return exists
-    const saved = await this.sessions.commit(this.sessionId, { enqueue: texts.map(text => ({
-      id: crypto.randomUUID(), text, mode: this.mode, taskId: null, ...(route && { route }), createdAt: Date.now()
+    const saved = await this.sessions.commit(this.sessionId, { enqueue: inputs.data.map(text => ({
+      id: crypto.randomUUID(), ...(typeof text === "string" ? { text } : text), mode: this.mode, taskId: null, ...(route && { route }), createdAt: Date.now()
     })) })
     return saved.ok ? success(undefined) : saved
   }
@@ -157,14 +166,26 @@ export class AgentRuntime implements TaskControl {
     return this.sessions.lock.run(this.sessionId, () => this.drive())
   }
 
-  async send(text: string, route?: ModelRoute): Promise<Result<TaskOutcome>> {
+  async send(text: AgentInput, route?: ModelRoute): Promise<Result<TaskOutcome>> {
     if (!this.ready.ok) return this.ready
-    if (typeof text !== "string" || !text.trim()) return failure("消息不能为空", 400)
+    const parsed = agentInputSchema.safeParse(text)
+    if (!parsed.success) return failure("消息不能为空", 400)
+    const message = typeof parsed.data === "string" ? { text: parsed.data } : parsed.data
     if (this.signal.aborted) return failure("运行时已关闭", 499)
     try {
+      if ("images" in message) {
+        const current = await this.sessions.read(this.sessionId)
+        if (!current.ok) return current
+        const model = await selectModel(this.env.options, this.signal, current.data?.snapshot.task?.route)
+        if (!model.ok) return model
+        if (!sameRoute(bindingRoute(model.data), route)) return failure("图片绑定的模型已变更", 409)
+        const valid = checkInput(message, model.data.capabilities)
+        if (!valid.ok) return valid
+        route = bindingRoute(model.data)
+      }
       const exists = await this.ensureSession()
       if (!exists.ok) return exists
-      if (route) {
+      if (route && !("images" in message)) {
         const current = await this.sessions.read(this.sessionId)
         if (!current.ok) return current
         if (!current.data?.snapshot.task) {
@@ -180,7 +201,7 @@ export class AgentRuntime implements TaskControl {
         const task = current.snapshot.task
         if (task && (task.mode ?? "execute") !== this.mode) return failure("任务模式不一致", 409)
         if (task && route && !sameRoute(task.route, route)) return failure("消息绑定的模型与当前任务不一致", 409)
-        return success({ enqueue: [{ id: crypto.randomUUID(), text, mode: this.mode, taskId: task?.taskId ?? null,
+        return success({ enqueue: [{ id: crypto.randomUUID(), ...message, mode: this.mode, taskId: task?.taskId ?? null,
           ...(route && { route }), createdAt: Date.now() }] })
       })
       if (!queued.ok) return queued

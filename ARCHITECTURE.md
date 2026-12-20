@@ -42,7 +42,7 @@ export function createSmith(currentModel: () => ModelBinding, sessionData: IStor
 }
 ```
 
-**`examples/` 是参考宿主，不是内核。** `npm run smith` 跑的 CLI 演示如何组装 Smith：`SessionManager` 新建会话，`MemorySessions` 保存对话，笔记和计划使用进程内的 `MemoryStorage`，SQLite 保存跨进程复用的提示词预设。CLI 订阅当前会话的 `tool_progress` 显示进度，挂起时按原因读取答案、批准选择或"继续/重试"。[CLI 宿主](examples/smith.ts) · [CLI 工具](examples/cli-tools.ts) · [预设存储](examples/cli-presets.ts)
+**`examples/` 是参考宿主，不是内核。** `npm run smith` 跑的 CLI 演示如何组装 Smith：`SessionManager` 新建会话，`MemorySessions` 保存对话，记忆和计划使用进程内的 `MemoryStorage`，SQLite 保存跨进程复用的提示词预设。CLI 订阅当前会话的 `tool_progress` 显示进度，挂起时按原因读取答案、批准选择或"继续/重试"。[CLI 宿主](examples/smith.ts) · [CLI 工具](examples/cli-tools.ts) · [预设存储](examples/cli-presets.ts)
 
 ### 源码分层与公共导出
 
@@ -80,7 +80,7 @@ Provider 测连与持久化分两步进行。保存前再次核对 Provider 的�
 
 ## 一条消息如何跑完
 
-以离线演示中输入 `Smith` 为例：模型先问统计方式，执行统计，请求批准写笔记，最后回复。回答问题和批准都发生在同一个任务里。[可运行的 CLI 场景](tests/cli-chat.ts)
+以离线演示中输入 `Smith` 为例：模型先问统计方式，执行统计，请求批准写记忆，最后回复。回答问题和批准都发生在同一个任务里。[可运行的 CLI 场景](tests/cli-chat.ts)
 
 1. 宿主调用 `runtime.send(text)`。消息先进输入队列；会话空闲时，运行时取出它开始任务：核实遗留的待核实操作，解析模型并把连接绑定到任务，取得授权范围，然后在一次提交里把消息写进历史、建立检查点。
 2. 每一步开始前并入插话，按模型预算组装历史、系统提示和可见工具，请求模型。回复和待执行的调用一起提交。
@@ -103,7 +103,7 @@ Provider 测连与持久化分两步进行。保存前再次核对 Provider 的�
 
 Responses 适配器使用 `store: false`，从 Smith 会话历史构造每次请求。推理模型所需的加密续接数据随工具批次保存，只有原连接和模型可以取回；切换模型、转为纯文本对话或生成历史摘要时会过滤这部分数据。[Responses 适配器](src/adapters/openai/responses.ts)
 
-提供方配置中的 `textOnlyModels` 声明仅支持文本的模型。保存配置时可以用 `listModels` 验证模型目录，用 `testModel(binding, signal)` 单独发送一条短消息验证生成。[提供方管理](src/host/config/providers.ts) · [文本对话测试](src/kernel/model/test-model.ts)
+服务商的 `models` 保存每个模型的调用 ID、别名、协议和能力。`capabilities.tools: false` 关闭工具调用。`listModels` 查询远端目录，`testModel(binding, signal)` 发送一条短消息验证生成。只改别名时沿用已有连接。[提供方管理](src/host/config/providers.ts) · [文本对话测试](src/kernel/model/test-model.ts)
 
 每次模型请求使用独立的历史与工具定义快照。取消和超时覆盖取凭据、等待响应头和读取正文；宿主模型回调即使忽略取消信号，运行时也会停止等待并丢弃迟到的结果。[协议测试](tests/provider.ts)
 
@@ -135,7 +135,7 @@ NO_PROXY=localhost,127.0.0.1,::1
 
 `StoredSessions` 把一个会话存为一条头记录和若干封存的历史页：头记录保存系统提示、最近的消息、任务检查点、输入队列、待核实操作和审批规则；写满 32 条的消息封存为不可变的页。每次提交把新页、头记录和活动索引放进同一次批量写入。[会话存储](src/session/store.ts)
 
-`SessionManager` 管理会话目录：新建、改标题、追加消息、清空和删除。这些宿主编辑用 `lock.tryRun` 进行，任务正在执行时返回 409。删除会话时一起清理笔记、计划等注册给它的资源。[会话管理](src/session/manager.ts)
+`SessionManager` 管理会话目录：新建、改标题、追加消息、清空和删除。这些宿主编辑用 `lock.tryRun` 进行，任务正在执行时返回 409。删除会话时一起清理记忆、计划等注册给它的资源。[会话管理](src/session/manager.ts)
 
 | 驱动 | 数据放在哪里 | 典型用法 |
 | --- | --- | --- |
@@ -150,13 +150,13 @@ NO_PROXY=localhost,127.0.0.1,::1
 
 ## 工具
 
-领域模块导出返回工具定义数组的函数，宿主用 `registry.registerAll(defs, { source, category })` 注册，再用 `registry.access(rules, policy)` 为会话构建授权。规则见[工具与权限](docs/site/tools.md)。
+宿主用 `registry.register(def)` 或 `registry.registerGroup({ tools, category, source })` 安装工具，再用 `registry.access(rules, policy)` 创建会话授权。`ToolDispatcher` 对所有调用先校验参数，再按授权决定是否询问。[工具与权限](docs/site/tools.md)
 
 | 模块与定义函数 | 模型能做什么 | 范围 |
 | --- | --- | --- |
 | 会话 · `historyTools(reader)` | `search_history` 按字面检索，`read_message` 按稳定 ID 分段读正文 | 当前会话，含已裁出模型上下文的消息 |
-| 笔记 · `noteTools(notes)` | `save_note` 追加笔记，`list_notes` 翻页看标题，`read_note` 读取正文 | 当前会话，跨任务可读。保存先预览，按 `operationId` 核实 |
-| 工作区 · `fileTools(files, approvalId?)` | `list_files`、`read_file`、`edit_file`（在指定版本上替换唯一匹配）、`write_file` | 宿主绑定的一个根目录。修改类工具支持审批 |
+| 记忆 · `new Smith({ currentModel, memory: { store } })` | `search_memory` 检索，`save_memory` 保存，`delete_memory` 删除 | 默认按会话隔离。宿主另行授权，写入前可预览，按 `operationId` 核实 |
+| 工作区 · `fileTools(files, approvalScope?)` | `list_files`、`read_file`、`edit_file`（在指定版本上替换唯一匹配）、`write_file` | 宿主绑定的一个根目录。修改类工具支持审批 |
 | 会话目录 · `sessionFileTools(...)` | 文件工具使用会话的有效目录 | 项目目录优先，任务开始时由 `captureToolScope` 取得授权范围 |
 | 项目 · `projectFileTools(...)` | 文件工具可选传 `mountId`，`list_mounts` 列出可用目录和权限 | 项目会话的挂载点 |
 | 进度 · `reportStatusTool` | `report_status` 报告一句进度 | 运行时发布 `tool_progress` |
@@ -167,7 +167,7 @@ NO_PROXY=localhost,127.0.0.1,::1
 
 文件工具与宿主编辑器可以共享 `withWorkspaceEvents(files, workspaceId, events)` 返回的端口，成功写入后发布 `workspace_files_changed`，其他标签页据此刷新。[文件端口](src/workspace/files.ts)
 
-工具目录按「功能分类 → 工具」组织，每个工具只有一个 `category`。`source.kind` 独立记录来源：Smith 提供的 `builtin`、宿主本地的 `local`、远端的 `mcp`。宿主用 `registry.list(category)` 和 `registry.info(name)` 查看目录。[工具注册表](src/kernel/tools/registry.ts)
+工具目录按「功能分类 → 工具」组织，每个工具只有一个 `category`。`source.kind` 独立记录来源：Smith 提供的 `builtin`、宿主本地的 `local`、远端的 `mcp`。宿主用 `registry.list(category)` 和 `registry.describe(name)` 查看目录。[工具注册表](src/kernel/tools/registry.ts)
 
 ## 对象与 ID 对照
 
@@ -175,10 +175,10 @@ NO_PROXY=localhost,127.0.0.1,::1
 | --- | --- | --- |
 | `sessionId` | 一段可多轮续聊的会话 | 打开会话、读取状态 |
 | `taskId` | 会话内的一个任务 | 关联计划、审批凭据和授权范围 |
-| `projectId` | 多个对话共享的一组目录与访问规则 | 项目会话共享配置，各自保存历史和笔记 |
+| `projectId` | 多个对话共享的一组目录与访问规则 | 项目会话共享配置，各自保存历史和记忆 |
 | `mountId` / `workspaceId` | 目录在项目或会话中的挂载 / 底层文件空间 | 文件工具接受前者，宿主用后者找到驱动 |
 | `agentId` | 事件来源的 Agent，单 Agent 默认取 `sessionId` | 识别发言或执行的角色 |
-| `ModelRoute` | `{ providerId, modelName, routeKey? }` | 任务绑定的模型连接 |
+| `ModelRoute` | `{ providerId, modelId, routeKey? }` | 任务绑定的模型连接 |
 | `traceId` / `subTraceId` | 根链路 / 子 Agent 链路 | 串起一次执行的事件和日志 |
 | `StoredMessage.id` | 历史中每条消息的稳定 ID | 查询消息 |
 | `QueuedMessage.id` | 输入队列中的一条消息 | 修改、撤回尚未被取走的消息 |

@@ -16,7 +16,7 @@
 | `kernel/` | 运行时、工具注册表与授权、上下文构建、`Result`、事件、存储原语和日志脱敏 | `interfaces` |
 | `workspace/` | 文件端口策略、工作区登记、基于挂载点的文件工具 | `interfaces`、`kernel` |
 | `project/` | 项目成员、授权版本、项目文件工具 | 以上，加 `workspace` |
-| `session/` | 会话存储与输入队列、会话目录、历史检索、笔记、计划，以及历史、笔记、计划和会话文件工具 | 以上，加 `project` |
+| `session/` | 会话存储与输入队列、会话目录、历史检索、记忆、计划，以及历史、记忆、计划和会话文件工具 | 以上，加 `project` |
 | `adapters/` | OpenAI 协议、SQLite、浏览器（IndexedDB、Web Storage、Web Locks、目录句柄）、Node、Tauri 和 MCP 的实现 | 以上各层，不依赖 `host` |
 | `smith.ts` | 组合根，用内核与默认会话仓库装配 `Smith` | `interfaces`、`kernel`、`session` |
 | `host/` | 配置与提示词、诊断日志、多 Agent 编排、Worker 通信 | 以上全部 |
@@ -26,7 +26,7 @@
 - **契约不依赖实现。** `interfaces/` 不导入任何实现文件，也不声明类。
 - **平台细节留在适配器。** `SQLiteDatabase`、`IndexedDBOptions`、`TauriWorkspaceFS`、`OpenAICompatibleOptions` 这类只有某个驱动才用的类型，与驱动写在同一个文件里。
 - **组件的选项跟着组件走。** `SmithOptions` 在 `smith.ts`，`OrchestratorOptions` 在编排器里。
-- **领域自带工具。** 文件、历史、笔记、计划工具分别在 `workspace/tools.ts`、`session/tools/`、`project/tools.ts`。内核的 `kernel/tools/` 只放定义检查、目录、授权、分发、结果校验，以及发现、提问、委派和进度这几个通用工具。
+- **领域自带工具。** 文件、历史、记忆、计划工具分别在 `workspace/tools.ts`、`session/tools/`、`project/tools.ts`。内核的 `kernel/tools/` 只放定义检查、目录、授权、分发、结果校验，以及发现、提问、委派和进度这几个通用工具。
 
 ## 一条消息怎么走
 
@@ -73,7 +73,7 @@
 > **通俗解释**：这些目录提供运行时会反复使用的基础能力，比如模型格式、历史记录、权限和文件访问。
 
 - **kernel/**：`result.ts` 与 `events.ts` 提供统一结果和事件总线；`model/` 负责上下文选择、预算计数、历史摘要和供应商续传数据隔离；`tools/` 分为定义检查（`definition.ts`）、目录（`registry.ts`）、授权（`access.ts`）、审批凭据（`approval.ts`）、分发（`dispatch.ts`）、发现工具（`discovery.ts`）、结果校验（`results.ts`）和 `builtins/`（`ask_user`、`spawn_agent`、`report_status`）；`session/` 放状态推导、模型路由核对和内存锁；`storage/` 放 JSON 转换、内存存储和带锁的配置目录 `Catalog`；`logging/` 在事件交给 `Logger` 前做脱敏。这一层不依赖浏览器、Node 或数据库。
-- **session/**：`store.ts` 实现会话存储和输入队列，`codec.ts` 定义存储格式；`manager.ts` 管理会话目录，`workspaces.ts` 管理会话直接关联的目录；`history-reader.ts` 负责历史检索；`notes.ts`、`plan.ts` 存笔记和计划；`tools/` 导出对应的工具定义。
+- **session/**：`store.ts` 实现会话存储和输入队列，`codec.ts` 定义存储格式；`manager.ts` 管理会话目录，`workspaces.ts` 管理会话直接关联的目录；`history-reader.ts` 负责历史检索；`memory.ts`、`plan.ts` 存记忆和计划；`tools/` 导出对应的工具定义。
 - **workspace/**：`files.ts` 定义文件端口的路径与正文策略；`store.ts`、`manager.ts` 登记工作区；`tools.ts` 提供文件工具定义，单目录用 `fileTools`，按挂载点授权用 `mountedFileTools`。
 - **project/**：`manager.ts` 管理项目成员和授权版本；`store.ts` 持久化项目；`tools.ts` 把项目挂载点接到文件工具。
 - **adapters/**：`openai/` 实现 Chat Completions 与 Responses 协议；`sqlite.ts`、`browser/indexeddb.ts`、`browser/web-storage.ts` 是存储驱动，`open-storage.ts` 按宿主环境挑选；`browser/lock.ts` 用 Web Locks 协调多标签页；`node/`、`tauri/`、`browser/directory.ts` 是本机文件驱动；`mcp/` 接入远端工具，或把会话开放为 MCP 服务。

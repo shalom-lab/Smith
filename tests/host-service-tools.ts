@@ -18,7 +18,7 @@ const task = { sessionId: "current", taskId: "task" }
 test("report_status publishes one progress event scoped by the runtime", async () => {
   let turns = 0
   const smith = new Smith({ currentModel: () => ({
-    model: { providerId: "test", modelName: "test" }, supportsTools: true,
+    model: { providerId: "test", modelId: "test" }, capabilities: { tools: true, vision: false },
     budget: { window: 8000, reserve: 200, count: req => JSON.stringify(req).length },
     adapter: { async generate(req) {
       if (++turns === 1) {
@@ -82,18 +82,18 @@ test("list_models pages model display metadata without loading credentials or ex
   let resolutions = 0
   const providers = new ProviderManager(new MemoryStorage(), async () => { resolutions++; return success("raw-key") },
     async () => success(undefined))
-  for (const row of [{ id: "a", name: "First", models: ["x", "y"] }, { id: "b", name: "Second", models: ["x", "z".repeat(300)] }]) {
-    assert.ok((await providers.saveAfterTest({ ...row, baseUrl: "https://private.invalid/v1", credentialRef: "host:vault", timeoutMs: 100 },
+  for (const row of [{ id: "a", name: "First", models: [{ id: "x", name: "My X" }, { id: "y" }] }, { id: "b", name: "Second", models: [{ id: "x" }, { id: "z".repeat(300) }] }]) {
+    assert.ok((await providers.save({ ...row, baseUrl: "https://private.invalid/v1", credentialRef: "host:vault", timeoutMs: 100 },
       signal)).ok)
   }
   const scope = toolbox([modelCatalogTool(providers)])
   const read = (args: unknown) => scope.call("list_models", args)
   const before = resolutions
   assert.deepEqual((await read({ limit: 2 })).data, { items: [
-    { providerId: "a", providerName: "First", modelName: "x" }, { providerId: "a", providerName: "First", modelName: "y" }
+    { providerId: "a", providerName: "First", modelId: "x", modelName: "My X" }, { providerId: "a", providerName: "First", modelId: "y", modelName: "y" }
   ], nextCursor: 2 })
   assert.deepEqual((await read({ limit: 2, cursor: 2 })).data, { items: [
-    { providerId: "b", providerName: "Second", modelName: "x" }, { providerId: "b", providerName: "Second", modelName: "z".repeat(255) + "…" }
+    { providerId: "b", providerName: "Second", modelId: "x", modelName: "x" }, { providerId: "b", providerName: "Second", modelId: "z".repeat(300), modelName: "z".repeat(255) + "…" }
   ], nextCursor: null })
   assert.deepEqual((await read({ cursor: 5 })).data, { items: [], nextCursor: null })
   assert.equal((await read({ limit: 0 })).ok, false)
@@ -102,8 +102,8 @@ test("list_models pages model display metadata without loading credentials or ex
 
 test("host service tools grant independently; reads mask dependency failures", async () => {
   const registry = new ToolRegistry()
-  assert.ok(registry.registerAll([reportStatusTool, diagnosticsTool({ listPage: async () => failure("secret address") }),
-    modelCatalogTool({ list: async () => failure("secret address") })]).ok)
+  assert.ok(registry.registerGroup({ tools: [reportStatusTool, diagnosticsTool({ listPage: async () => failure("secret address") }),
+    modelCatalogTool({ list: async () => failure("secret address") })] }).ok)
   const none = toolbox([], { tools: {} }, registry)
   for (const name of ["report_status", "read_diagnostics", "list_models"]) assert.equal((await none.call(name, {})).code, 403)
   const reads = toolbox([], { tools: { list_models: "resident", read_diagnostics: "resident" } }, registry)

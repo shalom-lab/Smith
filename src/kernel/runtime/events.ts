@@ -13,7 +13,7 @@ export function emitEvent(env: RuntimeEnv, event: KernelEvent) {
   emitKernel(env.options.events, event, env.origin)
 }
 
-export function emitTool(env: RuntimeEnv, type: "tool_call" | "tool_progress", call: ToolCall, detail = call.name) {
+export function emitTool(env: RuntimeEnv, type: "tool_call" | "tool_start" | "tool_progress", call: ToolCall, detail = call.name) {
   emitKernel(env.options.events, { type, sessionId: env.sessionId, callId: call.id, detail }, env.origin)
 }
 

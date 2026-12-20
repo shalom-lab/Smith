@@ -74,13 +74,13 @@ async function benchmark(turns) {
     assert.equal(request.messages.at(-1)?.role, "tool")
     return success({ role: "assistant", content: "Read the requested excerpt." })
   } }
-  const binding = { model: { providerId: "bench", modelName: "scripted" }, supportsTools: true, budget, adapter }
+  const binding = { model: { providerId: "bench", modelId: "scripted" }, capabilities: { tools: true, vision: false }, budget, adapter }
   const smith = new Smith({ sessions, currentModel: () => binding })
-  const registered = smith.registry.registerAll([defineTool({
+  const registered = smith.registry.registerGroup({ tools: [defineTool({
     name: toolName, description: "Read a section of a source file.", readOnly: true,
-    input: z.strictObject({ section: z.number().int().min(0).max(sectionCount - 1) }),
-    run: async ({ section }) => { executions++; return success(excerpt(section)) }
-  })])
+    inputSchema: z.strictObject({ section: z.number().int().min(0).max(sectionCount - 1) }),
+    execute: async ({ section }) => { executions++; return success(excerpt(section)) }
+  })] })
   assert.ok(registered.ok, registered.msg)
   const tools = smith.registry.access({ tools: { [toolName]: "resident" } })
   assert.ok(tools.ok, tools.msg)
