@@ -3,7 +3,7 @@ import test from "node:test"
 import { z } from "zod"
 import {
   SessionManager, EventBus, MemorySessions, MemoryStorage, Smith, createSummarizingContextBuilder,
-  defineTool, success, type HistoryPage, type ModelBinding, type Result, type StoredMessage
+  success, type HistoryPage, type ModelBinding, type Result, type StoredMessage
 } from "../src/index.js"
 
 function value<T>(result: Result<T>) { assert.ok(result.ok, result.msg); return result.data }
@@ -20,8 +20,8 @@ test("local draft previews use the projected request and the granted tools witho
     modelCalls++
     return success({ role: "assistant", content: "ok" })
   }) })
-  value(smith.registry.register(defineTool({ name: "inspect", description: "Inspect a fixture", readOnly: true, inputSchema: z.object({}),
-    execute: async () => { toolCalls++; return success(null) } })))
+  value(smith.registry.register({ name: "inspect", description: "Inspect a fixture", readOnly: true, inputSchema: z.object({}),
+    execute: async () => { toolCalls++; return success(null) } }))
   const options = { sessionId: "new", systemPrompt: "隐藏提示", tools: value(smith.registry.access({ tools: { inspect: "resident" } })),
     contextSections: [{ kind: "memory" as const, content: "仅注入请求" }] }
   const agent = smith.open(options), observed: string[] = []

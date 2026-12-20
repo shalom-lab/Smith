@@ -1,13 +1,13 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { z } from "zod"
-import { defineTool, failure, success, STOPPED_CALL, UNKNOWN_OUTCOME, type TaskCheckpoint } from "../src/index.js"
+import { type ToolDefinition, failure, success, STOPPED_CALL, UNKNOWN_OUTCOME, type TaskCheckpoint } from "../src/index.js"
 import { call, calls, gate, harness, must, say, tick } from "./fixtures/runtime.js"
 
-const echo = defineTool({
+const echo: ToolDefinition<{ text: string }> = {
   name: "echo", description: "回显", readOnly: true, inputSchema: z.object({ text: z.string() }),
   execute: async ({ text }) => success(text)
-})
+}
 
 async function snapshot(h: ReturnType<typeof harness>) {
   const read = must(await h.sessions.read("s1"))
@@ -31,7 +31,7 @@ test("一条消息开始任务，模型回复后任务结束、会话回到空�
 test("开头连续的只读调用并行执行，结果按模型给出的顺序写入", async () => {
   const started: string[] = []
   const both = gate()
-  const slow = defineTool({
+  const slow: ToolDefinition<{ id: string }> = {
     name: "slow", description: "慢", readOnly: true, inputSchema: z.object({ id: z.string() }),
     async execute({ id }) {
       started.push(id)
@@ -39,7 +39,7 @@ test("开头连续的只读调用并行执行，结果按模型给出的顺序�
       await both.opened
       return success(id)
     }
-  })
+  }
   const h = harness({ tools: [slow], steps: [() => calls(["slow", { id: "a" }], ["slow", { id: "b" }]), () => say("完成")] })
   must(await h.open().send("开始"))
   const tools = (await snapshot(h)).snapshot.conversation.messages.filter(m => m.role === "tool")
@@ -49,14 +49,14 @@ test("开头连续的只读调用并行执行，结果按模型给出的顺序�
 test("有副作用的调用执行前记账，执行后写入结果", async () => {
   let seenStarted: boolean | undefined
   const h = harness({ steps: [() => call("write", { text: "x" }), () => say("写好了")] })
-  const write = defineTool({
+  const write: ToolDefinition = {
     name: "write", description: "写入", idempotent: true, inputSchema: z.object({ text: z.string() }),
     async execute() {
       const task = must(await h.sessions.read("s1"))!.snapshot.task
       seenStarted = task?.pending[0]?.started
       return success("ok")
     }
-  })
+  }
   must(h.registry.register(write))
   const runtime = h.open({ tools: must(h.registry.access({ tools: { write: "resident" } })) })
   assert.equal(must(await runtime.send("写")).status, "done")
@@ -115,11 +115,11 @@ test("停止本进程正在执行的任务：保留已生成的文字，退回�
 
 test("停止时没开始的调用记为已停止，执行中的副作用调用在宽限期后记为结果未知", async () => {
   const entered = gate()
-  const hang = defineTool({
+  const hang: ToolDefinition = {
     name: "hang", description: "卡住", inputSchema: z.object({}),
     checkOutcome: async () => success({ status: "unknown" }),
     execute: async () => { entered.open(); return new Promise(() => {}) }
-  })
+  }
   const h = harness({ tools: [hang, echo], steps: [() => calls(["hang", {}], ["echo", { text: "later" }])] })
   const runtime = h.open()
   const running = runtime.send("开始")
@@ -190,9 +190,9 @@ test("挂起时发来的消息就是用户的回应：问题记为未回答，�
   assert.deepEqual(must(await runtime.send("算了，换个话题")), { status: "done", text: "好的" })
 })
 
-function saveWithPreview(writes: string[]) {
+function saveWithPreview(writes: string[]): ToolDefinition<{ text: string }> {
   let state = 0
-  return defineTool({
+  return {
     name: "save", description: "保存", inputSchema: z.object({ text: z.string() }), revision: "test.save/1",
     async prepare({ text }) { return success({ preview: "保存 " + text, preconditionToken: String(state) }) },
     async executeApproved({ text }, token) {
@@ -204,7 +204,7 @@ function saveWithPreview(writes: string[]) {
     async checkOutcome({ text }) {
       return success(writes.includes(text) ? { status: "completed", result: success("saved") } : { status: "not_completed" })
     }
-  })
+  }
 }
 
 test("询问权限的调用先预览并挂起，批准后用预览的 token 提交", async () => {
@@ -326,11 +326,11 @@ test("待核实的操作可以核实并改写历史里的结果", async () => {
 
 test("retryOperation 用原来的 operationId 重新执行结果未知的操作", async () => {
   const seen: string[] = []
-  const flaky = defineTool({
+  const flaky: ToolDefinition = {
     name: "flaky", description: "重试", inputSchema: z.object({}),
     checkOutcome: async () => success({ status: "unknown" }),
     execute: async (_args, { operationId }) => { seen.push(operationId); return success("done") }
-  })
+  }
   const h = harness({ tools: [flaky], steps: [() => say("重试完成")] })
   const runtime = h.open()
   must(await h.sessions.replace("s1", {
@@ -346,10 +346,10 @@ test("retryOperation 用原来的 operationId 重新执行结果未知的操作"
 test("另一个运行时打开同一会话时，停止请求在下一步开始前生效", async () => {
   const proceed = gate()
   const entered = gate()
-  const wait = defineTool({
+  const wait: ToolDefinition = {
     name: "wait", description: "等待", readOnly: true, inputSchema: z.object({}),
     execute: async () => { entered.open(); await proceed.opened; return success("ok") }
-  })
+  }
   const h = harness({ tools: [wait], steps: [() => call("wait")] })
   const first = h.open()
   const running = first.send("开始")
@@ -396,10 +396,10 @@ test("模型选择与任务绑定的模型不一致时拒绝并入插话", async
 })
 
 test("批准只读调用后超时，不会产生待核实写入或免审规则", async () => {
-  const read = defineTool({
+  const read: ToolDefinition = {
     name: "slow_read", description: "慢查询", readOnly: true, timeoutMs: 10, inputSchema: z.object({}),
     execute: () => new Promise<never>(() => {})
-  })
+  }
   const h = harness({
     tools: [read], grants: { tools: { slow_read: { visibility: "resident", permission: "ask" } } },
     steps: [() => call("slow_read", {}, "r1"), () => say("超时")]

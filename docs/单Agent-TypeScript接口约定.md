@@ -79,7 +79,7 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 
 | 场景 | 调用 |
 | --- | --- |
-| 定义工具 | `defineTool({ name, description, inputSchema, execute, ... })`。写入依赖外部版本时，改用 `prepare` 和 `executeApproved`。`outputSchema` 可选 |
+| 定义工具 | `ToolDefinition<A, R>` 描述工具。`registry.register({ name, description, inputSchema, execute, ... })` 直接推导参数类型。写入依赖外部版本时，改用 `prepare` 和 `executeApproved`。`outputSchema` 可选 |
 | 注册 | `registry.register(def)` 或 `registry.registerGroup({ tools, source?, category?, connection? })`。整批原子注册，成功后可用 `result.data.dispose()` 卸载本次安装 |
 | 领域工具 | `fileTools`、`sessionFileTools`、`projectFileTools`、`historyTools`、`memoryTools`、`planTool`、`diagnosticsTool`、`modelCatalogTool`、`promptPresetTools` 返回定义，`reportStatusTool` 是单个定义 |
 | 远端目录 | `registerMcpTools(registry, namespace, client, signal, options?)` |

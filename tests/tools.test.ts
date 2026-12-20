@@ -2,18 +2,18 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { z } from "zod"
 import {
-  defineTool, failure, narrowAccess, success, ToolRegistry, TOOL_ERRORS, MAX_RESULT_CHARS,
+  failure, narrowAccess, success, ToolRegistry, TOOL_ERRORS, MAX_RESULT_CHARS,
   type DispatchContext, type ToolCall, type ToolDefinition
 } from "../src/index.js"
 import { must } from "./fixtures/runtime.js"
 
-const read = defineTool({ name: "read", description: "读取", readOnly: true, inputSchema: z.object({ id: z.string() }), execute: async ({ id }) => success(id) })
-const write = defineTool({ name: "write", description: "写入", idempotent: true, inputSchema: z.object({}), execute: async () => success("w") })
-const save = defineTool({
+const read: ToolDefinition<{ id: string }> = { name: "read", description: "读取", readOnly: true, inputSchema: z.object({ id: z.string() }), execute: async ({ id }) => success(id) }
+const write: ToolDefinition = { name: "write", description: "写入", idempotent: true, inputSchema: z.object({}), execute: async () => success("w") }
+const save: ToolDefinition<{ v: string }> = {
   name: "save", description: "保存", inputSchema: z.object({ v: z.string() }), checkOutcome: async () => success({ status: "unknown" }),
   prepare: async ({ v }) => success({ preview: "保存 " + v, preconditionToken: "t" }),
   executeApproved: async ({ v }, token) => token === "t" ? success("saved " + v) : failure("变了", TOOL_ERRORS.stalePreview)
-})
+}
 
 function context(overrides: Partial<DispatchContext> = {}): DispatchContext {
   return {
@@ -70,7 +70,7 @@ test("按名称的规则优先于分类，按名称或分类配置的询问都�
 
 test("联网与删除能力受宿主策略限制", () => {
   const registry = new ToolRegistry()
-  const fetcher = defineTool({ name: "fetch", description: "联网", readOnly: true, capabilities: ["network"], inputSchema: z.object({}), execute: async () => success(1) })
+  const fetcher: ToolDefinition = { name: "fetch", description: "联网", readOnly: true, capabilities: ["network"], inputSchema: z.object({}), execute: async () => success(1) }
   must(registry.register(fetcher))
   assert.equal(must(registry.access({ tools: { fetch: "resident" } }, { allowNetwork: false })).tools.fetch, undefined)
   assert.ok(must(registry.access({ tools: { fetch: "resident" } })).tools.fetch)
@@ -89,8 +89,8 @@ test("子任务的授权取父子交集，询问与可发现取更严格的一�
 
 test("分发器的错误：未开放 403、参数无效 400、工具抛错 500、超时 408", async () => {
   const registry = new ToolRegistry()
-  const thrower = defineTool({ name: "boom", description: "抛错", readOnly: true, inputSchema: z.object({}), execute: async () => { throw new Error("坏了") } })
-  const slow = defineTool({ name: "slow", description: "慢", readOnly: true, timeoutMs: 20, inputSchema: z.object({}), execute: () => new Promise(() => {}) })
+  const thrower: ToolDefinition = { name: "boom", description: "抛错", readOnly: true, inputSchema: z.object({}), execute: async () => { throw new Error("坏了") } }
+  const slow: ToolDefinition = { name: "slow", description: "慢", readOnly: true, timeoutMs: 20, inputSchema: z.object({}), execute: () => new Promise(() => {}) }
   must(registry.registerGroup({ tools: [read, thrower, slow] }))
   const dispatcher = must(registry.dispatcher(must(registry.access({ tools: { read: "resident", boom: "resident", slow: "resident" } }))))
   const code = async (c: ToolCall) => {
@@ -106,7 +106,7 @@ test("分发器的错误：未开放 403、参数无效 400、工具抛错 500�
 
 test("过长的结果被截断到上限", async () => {
   const registry = new ToolRegistry()
-  const big = defineTool({ name: "big", description: "大", readOnly: true, inputSchema: z.object({}), execute: async () => success("x".repeat(MAX_RESULT_CHARS * 2)) })
+  const big: ToolDefinition = { name: "big", description: "大", readOnly: true, inputSchema: z.object({}), execute: async () => success("x".repeat(MAX_RESULT_CHARS * 2)) }
   must(registry.register(big))
   const dispatcher = must(registry.dispatcher(must(registry.access({ tools: { big: "resident" } }))))
   const result = await dispatcher.dispatch(call("big"), context())
@@ -162,16 +162,16 @@ test("没有可发现工具时不提供发现工具", () => {
 
 test("回执只在工具提供时返回，抛错或未注册时为空", () => {
   const registry = new ToolRegistry()
-  const noted = defineTool({
+  const noted: ToolDefinition = {
     name: "noted", description: "有纸条", readOnly: true, inputSchema: z.object({}),
     receipt: (_args, result) => result.ok ? "留下路径" : undefined,
     execute: async () => success(1)
-  })
-  const broken = defineTool({
+  }
+  const broken: ToolDefinition = {
     name: "broken", description: "纸条出错", readOnly: true, inputSchema: z.object({}),
     receipt: () => { throw new Error("no") },
     execute: async () => success(1)
-  })
+  }
   must(registry.registerGroup({ tools: [noted, read, broken] }))
   const dispatcher = must(registry.dispatcher(must(registry.access({ tools: { noted: "resident", read: "resident", broken: "resident" } }))))
   assert.equal(dispatcher.receipt("noted", {}, success(1)), "留下路径")
@@ -182,10 +182,10 @@ test("回执只在工具提供时返回，抛错或未注册时为空", () => {
 
 test("核实结果交给工具的 checkOutcome；没有实现时结果未知", async () => {
   const registry = new ToolRegistry()
-  const checked = defineTool({
+  const checked: ToolDefinition = {
     name: "checked", description: "可核实", inputSchema: z.object({}), execute: async () => success(1),
     checkOutcome: async (_args, { operationId }) => success(operationId === "done" ? { status: "completed", result: success(1) } : { status: "not_completed" })
-  })
+  }
   must(registry.registerGroup({ tools: [checked, write] }))
   const dispatcher = must(registry.dispatcher(must(registry.access({ tools: { checked: "resident", write: "resident" } }))))
   assert.equal(must(await dispatcher.checkOutcome(call("checked"), context({ operationId: "done" }))).status, "completed")
@@ -196,8 +196,8 @@ test("核实结果交给工具的 checkOutcome；没有实现时结果未知", a
 test("invocation approval binds exact arguments and expires when registration changes", async () => {
   let calls = 0
   const registry = new ToolRegistry()
-  const tool = defineTool({ name: "run", description: "run", inputSchema: z.object({ arg: z.string() }),
-    idempotent: true, async execute() { return success(++calls) } })
+  const tool: ToolDefinition = { name: "run", description: "run", inputSchema: z.object({ arg: z.string() }),
+    idempotent: true, async execute() { return success(++calls) } }
   must(registry.register(tool))
   const open = () => must(registry.dispatcher(must(registry.access({ tools: {
     run: { visibility: "resident", permission: "ask" } } }))))

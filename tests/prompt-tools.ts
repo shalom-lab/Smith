@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { z } from "zod"
-import { defineTool, EventBus, MemoryStorage, PromptManager, promptPresetTools, success, ToolRegistry,
+import { EventBus, MemoryStorage, PromptManager, promptPresetTools, success, ToolRegistry,
   type Result } from "../src/index.js"
 import { toolbox } from "./fixtures/runtime.js"
 
@@ -43,7 +43,7 @@ test("prompt preset tools register as one batch and roll back when a name is tak
   const prompts = new PromptManager(new MemoryStorage(), undefined, undefined, "user")
   const announced: string[] = []
   bus.subscribe(event => { if (event.type === "tool_registered") announced.push(event.detail) })
-  value(registry.register(defineTool({ name: "read_prompt_preset", description: "host", readOnly: true, inputSchema: z.object({}), execute: async () => success(null) })))
+  value(registry.register({ name: "read_prompt_preset", description: "host", readOnly: true, inputSchema: z.object({}), execute: async () => success(null) }))
   announced.length = 0
   assert.equal(registry.registerGroup({ tools: value(promptPresetTools(prompts)) }).ok, false)
   assert.equal(registry.get("list_prompt_presets"), undefined)

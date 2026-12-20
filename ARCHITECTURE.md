@@ -51,7 +51,7 @@ export function createSmith(currentModel: () => ModelBinding, sessionData: IStor
 | 边界 | 推荐引入 | 内容 |
 | --- | --- | --- |
 | 契约 | `smith-agent-harness/interfaces` | `LLMAdapter`、`SessionStore`、`IStorage`、`ToolDefinition`、`WorkspaceFiles`、`Delegation` 等类型 |
-| 内核 | `smith-agent-harness/kernel` | `AgentRuntime`、`ToolRegistry`、`defineTool`、上下文构建、`Result`、`EventBus` |
+| 内核 | `smith-agent-harness/kernel` | `AgentRuntime`、`ToolRegistry`、上下文构建、`Result`、`EventBus` |
 | 适配器 | `smith-agent-harness/adapters/openai`、`.../adapters/storage`、`.../adapters/browser`、`.../adapters/node`、`.../adapters/tauri` | 模型与平台驱动 |
 | 会话与内核 | `smith-agent-harness/core` | `Smith`、内核、会话、工作区与项目 |
 | 宿主 | `smith-agent-harness/host` | Worker 通信与动态工具权限 |

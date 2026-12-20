@@ -4,7 +4,6 @@ import { describe, failure, success } from "../../kernel/result.js"
 import { waitWithSignal } from "../../kernel/abort.js"
 import type { ToolRegistry } from "../../kernel/tools/registry.js"
 import { createToolResultParser } from "../../kernel/tools/results.js"
-import { defineTool } from "../../kernel/tools/definition.js"
 import type { Result } from "../../interfaces/result.js"
 import type { ToolDefinition } from "../../interfaces/tools.js"
 import type { McpToolClient, McpCatalogOptions, McpSchemaCompiler } from "../../interfaces/mcp.js"
@@ -59,7 +58,7 @@ export async function discoverMcpTools(namespace: string, client: McpToolClient,
     const { compileSchema = compileWithZod, approvalFor, categoryFor, connectionSignal, timeoutMs, maxPages = 64, maxTools = 1024 } =
       typeof options === "function" ? { compileSchema: options } : options
     if (![maxPages, maxTools].every(n => Number.isSafeInteger(n) && n > 0)) return failure("MCP 目录上限须为正整数")
-    const tools: ToolDefinition[] = []
+    const tools: ToolDefinition<Record<string, unknown>>[] = []
     const discovery = connectionSignal ? AbortSignal.any([signal, connectionSignal]) : signal
     const callRemote = client.callTool.bind(client)
     const cursors = new Set<string>()
@@ -94,11 +93,11 @@ export async function discoverMcpTools(namespace: string, client: McpToolClient,
           ...(!readOnly && !idempotent && { checkOutcome: async () => success({ status: "unknown" as const }) })
         }
         const approval = approvalFor?.(tool.name)
-        tools.push(approval ? defineTool({
+        tools.push(approval ? {
           ...meta, ...(approval.revision !== undefined && { revision: approval.revision }),
           prepare: (args, ctx) => approval.prepare(args, ctx),
           executeApproved: (args, token, ctx) => approval.executeApproved(args, token, ctx)
-        }) : defineTool({
+        } : {
           ...meta,
           async execute(args, { signal, operationId }) {
             const callSignal = connectionSignal ? AbortSignal.any([signal, connectionSignal]) : signal
@@ -111,7 +110,7 @@ export async function discoverMcpTools(namespace: string, client: McpToolClient,
             }
             return success(result)
           }
-        }))
+        })
       }
       cursor = page.nextCursor
       if (cursor !== undefined) {

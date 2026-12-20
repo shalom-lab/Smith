@@ -116,25 +116,46 @@ if (last.ok && last.data) console.log(last.data.modelId, last.data.usage)
 
 ## 自定义工具
 
-工具作者提供定义，宿主安装并授权。示例沿用前面的 `smith`，实际调用时请选择支持工具的模型。
+### 直接注册
+
+在 `smith.registry.register` 内写对象，TypeScript 会从 `inputSchema` 推导 `execute` 的参数，从 `outputSchema` 检查成功返回值。示例沿用前面的 `smith`，需要支持工具调用的模型才能发起调用。
 
 ```ts
 import { z } from "zod"
-import { defineTool } from "smith-agent-harness"
 
-const lookup = defineTool({
-  name: "lookup_word", title: "查询单词", description: "查询单词释义",
-  readOnly: true,
+const added = smith.registry.register({
+  name: "word_length", description: "统计单词的字符数", readOnly: true,
   inputSchema: z.object({ word: z.string().trim().min(1) }),
-  outputSchema: z.object({ meaning: z.string().nullable() }),
+  outputSchema: z.number(),
+  execute({ word }) {
+    return success(Array.from(word).length)
+  }
+})
+if (!added.ok) throw new Error(added.msg)
+```
+
+### 独立定义与批量注册
+
+工具需要复用时，用 `ToolDefinition` 标注普通对象。`execute` 收到的是 Zod 处理过的输入。工具返回成功数据之后，分发器才会运行输出校验。因此类型参数分别使用 `z.output` 和 `z.input`。未声明输出约束时可以省略第二个类型参数。
+
+```ts
+import type { ToolDefinition } from "smith-agent-harness"
+
+const lookupInput = z.object({ word: z.string().trim().min(1) })
+const lookupOutput = z.object({ meaning: z.string().nullable() })
+const lookup: ToolDefinition<z.output<typeof lookupInput>, z.input<typeof lookupOutput>> = {
+  name: "lookup_word", title: "查询单词", description: "查询单词释义",
+  readOnly: true, inputSchema: lookupInput, outputSchema: lookupOutput,
   execute({ word }, ctx) {
     ctx.signal.throwIfAborted()
     return success({ meaning: word === "book" ? "书" : null })
   }
-})
+}
 const installed = smith.registry.registerGroup({ category: "vocabulary", tools: [lookup] })
 if (!installed.ok) throw new Error(installed.msg)
-const access = smith.registry.access({ categories: { vocabulary: "resident" } })
+const access = smith.registry.access({
+  categories: { vocabulary: "resident" }, tools: { word_length: "resident" }
+})
 if (!access.ok) throw new Error(access.msg)
 const dictionary = smith.open({
   sessionId: "dictionary", systemPrompt: "查询用户给出的单词。", tools: access.data,
@@ -142,7 +163,7 @@ const dictionary = smith.open({
 })
 ```
 
-单独安装时用 `smith.registry.register(lookup)`。组装成功后，`installed.data.dispose()` 只卸载本次安装。`smith.registry.describe("lookup_word")` 返回展示信息。
+也可以单独安装 `smith.registry.register(lookup)`。同名工具只能安装一次。`installed.data.dispose()` 只卸载本次组装的工具，`smith.registry.describe("lookup_word")` 返回展示信息。
 
 要在执行前确认参数，把对应授权改成 `{ visibility: "resident", permission: "ask" }`。即使工具只实现 `execute`，内核也会先校验并展示参数。写操作要声明 `idempotent: true` 或实现 `checkOutcome`。涉及版本条件的写入可参考[完整审批示例](../examples/approval-walkthrough.js)。
 

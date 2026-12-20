@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { z } from "zod"
-import { defineTool, failure, success, type AgentStandardEvent, type JsonValue, type ModelRequest, type Reply,
+import { failure, success, type AgentStandardEvent, type JsonValue, type ModelRequest, type Reply,
   type Result, type ToolGrantRules } from "../src/index.js"
 import { Orchestrator, type AgentReport, type AgentRole, type Delegation } from "../src/host/orchestration/orchestrator.js"
 import { Smith } from "../src/smith.js"
@@ -23,10 +23,10 @@ function setup(roles: Map<string, AgentRole>, options: { concurrency?: number; m
   const smith = new Smith({ currentModel: () => binding((request, signal) => root(request, signal)) })
   let reads = 0
   must(smith.registry.registerGroup({ tools: [
-    defineTool({ name: "read", description: "读取", readOnly: true, inputSchema: z.object({}),
-      execute: async () => { reads++; return success("仅子会话持有的读取结果") } }),
-    defineTool({ name: "network", description: "联网", readOnly: true, capabilities: ["network"], inputSchema: z.object({}), execute: async () => success(1) }),
-    defineTool({ name: "remove", description: "删除", idempotent: true, capabilities: ["delete"], inputSchema: z.object({}), execute: async () => success(1) })
+    { name: "read", description: "读取", readOnly: true, inputSchema: z.object({}),
+      execute: async () => { reads++; return success("仅子会话持有的读取结果") } },
+    { name: "network", description: "联网", readOnly: true, capabilities: ["network"], inputSchema: z.object({}), execute: async () => success(1) },
+    { name: "remove", description: "删除", idempotent: true, capabilities: ["delete"], inputSchema: z.object({}), execute: async () => success(1) }
   ] }))
   const events: AgentStandardEvent[] = []
   smith.events.subscribeStandard(event => { events.push(event) })

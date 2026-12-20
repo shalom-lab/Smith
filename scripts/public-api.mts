@@ -57,30 +57,46 @@ for (const preset of presets) {
   }
 }
 
-// Local tools share one installation even when each has a different input and output type.
+// Each standalone definition uses the parsed schema type, without a runtime wrapper.
 import { z } from "zod"
-import { defineTool, ToolRegistry, type ToolContext } from "smith-agent-harness"
-import type { ToolDefinition, ToolPreviewContext } from "smith-agent-harness/interfaces"
+import { ToolRegistry, type ToolDefinition, type ToolContext } from "smith-agent-harness"
+import type { ToolDefinition as Contract, ToolPreviewContext } from "smith-agent-harness/interfaces"
 
-const lookup = defineTool({
+const lookupInput = z.object({ word: z.string().trim(), limit: z.number().default(1) })
+const lookupOutput = z.object({ word: z.string() })
+const lookup: ToolDefinition<z.output<typeof lookupInput>, z.input<typeof lookupOutput>> = {
   name: "lookup", title: "查询", description: "Look up a word", readOnly: true,
-  inputSchema: z.object({ word: z.string().trim() }), outputSchema: z.object({ word: z.string() }),
-  async execute({ word }, ctx: ToolContext) {
-    ctx.reportProgress("lookup")
+  inputSchema: lookupInput, outputSchema: lookupOutput,
+  async execute({ word, limit }, ctx) {
+    const run: ToolContext = ctx
+    run.reportProgress(limit.toFixed())
     return success({ word: word.toLowerCase() })
   }
-})
-const edit = defineTool({
+}
+const edit = {
   name: "edit", idempotent: true, description: "Edit an item", inputSchema: z.object({ item: z.number() }),
-  prepare({ item }, ctx: ToolPreviewContext) {
-    ctx.signal.throwIfAborted()
+  prepare({ item }, ctx) {
+    const preview: ToolPreviewContext = ctx
+    preview.signal.throwIfAborted()
     return success({ preview: item.toFixed(), preconditionToken: "v1" })
   },
   executeApproved({ item }, token, ctx) {
     return success({ item, token, operationId: ctx.operationId })
   }
-})
+} satisfies Contract<{ item: number }>
+
 const registry = new ToolRegistry()
+registry.register({
+  name: "measure", description: "Measure text", readOnly: true,
+  inputSchema: z.object({ size: z.string().transform(s => s.length) }),
+  outputSchema: z.string().transform(s => s.length),
+  execute({ size }, ctx) {
+    // @ts-expect-error input is already parsed, not any or the original string
+    size.toLowerCase()
+    ctx.reportProgress(size.toFixed())
+    return success(size.toString())
+  }
+})
 const tools: readonly ToolDefinition[] = [lookup, edit]
 const installed = registry.registerGroup({ category: "vocabulary", tools })
 if (installed.ok) {
@@ -92,7 +108,34 @@ if (installed.ok) {
   installed.data.dispose()
 }
 registry.register(lookup)
+registry.registerGroup({ tools: [edit, {
+  name: "find", description: "Find a word", readOnly: true, inputSchema: lookupInput, outputSchema: lookupOutput,
+  execute({ word, limit }, ctx) {
+    // @ts-expect-error string properties cannot be used as numbers
+    word.toFixed()
+    ctx.reportProgress(limit.toFixed())
+    return success({ word: word.trim() })
+  }
+}, {
+  name: "replace", description: "Replace an item", idempotent: true,
+  inputSchema: z.object({ id: z.number() }),
+  prepare({ id }, ctx) {
+    // @ts-expect-error progress is only available during execution
+    ctx.reportProgress("preview")
+    return success({ preview: id.toFixed(), preconditionToken: "v1" })
+  },
+  executeApproved({ id }, token, ctx) {
+    // @ts-expect-error this tool receives numbers, independent of the preceding tool
+    id.toLowerCase()
+    return success([id.toFixed(), token.toUpperCase(), ctx.operationId])
+  }
+}] })
 // @ts-expect-error a conditional writer must specify how to commit
-defineTool({ name: "incomplete", description: "", inputSchema: edit.inputSchema, prepare: () => success({ preview: "x", preconditionToken: "v1" }) })
+registry.register({ name: "incomplete", description: "", inputSchema: edit.inputSchema, prepare: () => success({ preview: "x", preconditionToken: "v1" }) })
 // @ts-expect-error returns a number where the output schema expects a string
-defineTool({ name: "wrong", description: "", inputSchema: z.object({}), outputSchema: z.string(), execute: () => success(1) })
+registry.register({ name: "wrong", description: "", inputSchema: z.object({}), outputSchema: z.string(), execute: () => success(1) })
+// @ts-expect-error an entry cannot combine both execution modes
+registry.registerGroup({ tools: [{ ...edit, execute: () => success(null) }] })
+
+// @ts-expect-error a separately declared tool must match its declared output schema
+const invalid: ToolDefinition<z.output<typeof lookupInput>, z.input<typeof lookupOutput>> = { ...lookup, execute: () => success(1) }

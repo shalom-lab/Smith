@@ -2,7 +2,6 @@ import { z } from "zod"
 import type { PromptManager } from "../src/host/config/prompts.js"
 import { promptPresetTools } from "../src/host/config/tools.js"
 import { success, type Result } from "../src/kernel/result.js"
-import { defineTool } from "../src/kernel/tools/definition.js"
 import { reportStatusTool } from "../src/kernel/tools/builtins/report-status.js"
 import { SessionHistoryReader } from "../src/session/history-reader.js"
 import type { PlanStore } from "../src/session/plan.js"
@@ -11,17 +10,18 @@ import { planTool } from "../src/session/tools/plan.js"
 import { fileTools } from "../src/workspace/tools.js"
 import type { WorkspaceFiles } from "../src/workspace/files.js"
 import type { Smith } from "../src/smith.js"
-import type { GrantRule, ToolAccess } from "../src/interfaces/tools.js"
+import type { GrantRule, ToolAccess, ToolDefinition } from "../src/interfaces/tools.js"
 
 export const metric = z.enum(["characters", "lines"])
 
-const textStats = defineTool({
+const statsInput = z.strictObject({ text: z.string(), metric })
+const textStats: ToolDefinition<z.output<typeof statsInput>> = {
   name: "text_stats", description: "统计文本的 Unicode 码点数或行数", category: "text", readOnly: true,
-  inputSchema: z.strictObject({ text: z.string(), metric }),
+  inputSchema: statsInput,
   execute: async ({ text, metric }) => success(metric === "characters"
     ? `字符数（Unicode 码点）：${Array.from(text).length}`
     : `行数：${text ? text.split(/\r\n|\n|\r/).length : 0}`)
-})
+}
 
 const ask = { visibility: "resident", permission: "ask" } as const
 const askLater = { visibility: "discoverable", permission: "ask" } as const

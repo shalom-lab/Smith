@@ -28,18 +28,17 @@ Smith
 ## 工具从哪里来，谁负责执行
 
 ```text
-宿主
-├─ defineTool              提供 Schema 与业务实现
-├─ ToolPermissions         保存授权偏好，liveAccess 应用动态变更
-└─ MCP 客户端              提供远端目录和调用方式
-
-Smith 内核
-├─ ToolRegistry            register / registerGroup / unregister / list / describe
-│  ├─ access               根据分类、名称和能力限制生成 ToolAccess
-│  └─ dispatcher           用 ToolAccess 创建 ToolDispatcher
-├─ ToolDispatcher          发现、校验、预览、复核、执行、核实结果
-└─ AgentRuntime            批次顺序、状态持久化、审批命令、取消与恢复
+Smith 工具契约与实现
+├─ ToolDefinition          工具定义，宿主提供 Schema 与业务实现
+├─ ToolContext             工具执行上下文，包含任务、取消信号和进度回调
+├─ ToolResult              工具执行结果，含成功、失败和等待用户回答
+├─ ToolRegistry            注册、按组安装、注销、查询目录
+├─ ToolPermissions         宿主配置的权限偏好
+├─ ToolAccess              当前会话实际生效的授权
+└─ ToolDispatcher          工具发现、校验、审批预览、执行与结果核实
 ```
+
+宿主把 `ToolDefinition` 交给 `registry.register` 或 `registry.registerGroup`。`registry.access` 根据规则生成 `ToolAccess`，需要动态调整时可由 `liveAccess` 读取 `ToolPermissions`。`AgentRuntime` 通过 `registry.dispatcher` 取得分发器，并负责批次顺序、审批挂起和恢复。
 
 `execute` 足以支持需要用户确认参数的操作。需要原子核对目标条件时提供 `prepare` 和 `executeApproved`。授权由宿主配置，工具作者无需弹窗。[完整工具契约](site/tools.md)
 

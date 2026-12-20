@@ -8,16 +8,16 @@ function invoke(dispatcher: ToolDispatcher, name: string) {
 import assert from "node:assert/strict"
 import test from "node:test"
 import { z } from "zod"
-import { AgentTeam, Smith, McpConnections, openMcpHttp, ToolPermissions, ToolRegistry, standardToolGrants, success, defineTool, liveAccess, type GrantRule as Grant } from "../src/index.js"
+import { AgentTeam, Smith, McpConnections, openMcpHttp, ToolPermissions, ToolRegistry, standardToolGrants, success, liveAccess, type GrantRule as Grant } from "../src/index.js"
 
 test("live tool permissions preserve visibility, recheck after asynchronous preparation and respect host revocation", async () => {
   const registry = new ToolRegistry()
   const defaults = standardToolGrants()
   const grants = new ToolPermissions(defaults)
   let calls = 0
-  must(registry.register(defineTool({ name: "read_file", description: "read", inputSchema: z.object({}), readOnly: true,
+  must(registry.register({ name: "read_file", description: "read", inputSchema: z.object({}), readOnly: true,
     async prepare() { grants.set("read_file", "deny"); return success({ preconditionToken: "t", preview: "read" }) },
-    async executeApproved() { return success(++calls) } })))
+    async executeApproved() { return success(++calls) } }))
   const access = liveAccess(registry, grants)
   const scoped = must(registry.dispatcher(access))
   assert.equal(access.tools.read_file.permission, "allow")
@@ -132,7 +132,7 @@ test("configured roles use the selected parent model, respect live revocation an
 test("failed catalog installation rolls back every attached registry and releases the transport", async () => {
   const connections = new McpConnections()
   const first = new ToolRegistry(), second = new ToolRegistry()
-  assert.ok(second.register(defineTool({ name: "mcp__demo__read", description: "existing", readOnly: true, inputSchema: z.object({}), execute: async () => success(null) })).ok)
+  assert.ok(second.register({ name: "mcp__demo__read", description: "existing", readOnly: true, inputSchema: z.object({}), execute: async () => success(null) }).ok)
   connections.attach(first)
   connections.attach(second)
   let closed = 0

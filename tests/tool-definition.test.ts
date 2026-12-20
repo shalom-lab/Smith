@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { z } from "zod"
 import {
-  liveAccess, defineTool, discoverMcpTools, EventBus, failure, MemoryLock, MemoryStorage, registerMcpTools, Smith,
+  liveAccess, discoverMcpTools, EventBus, failure, MemoryLock, MemoryStorage, registerMcpTools, Smith,
   StoredSessions, success, ToolRegistry, type GrantRule, type DispatchContext, type TaskOutcome, type ModelRequest, type Result,
   type ToolCall, type ToolDefinition
 } from "../src/index.js"
@@ -41,13 +41,37 @@ function context(extra: Partial<DispatchContext> = {}): DispatchContext {
     approvalRules: [], progress() {}, expand() {}, ...extra }
 }
 
-const lookup = defineTool({
+const lookup: ToolDefinition<z.output<typeof inputSchema>, { label: string }> = {
   name: "lookup", title: "查询单词", description: "Lookup", readOnly: true, capabilities: ["network"],
   inputSchema, outputSchema: z.object({ label: z.string() }),
   execute({ word, level }, ctx) {
     ctx.signal.throwIfAborted()
     return success({ label: word.toUpperCase() + level.toFixed(0) })
   }
+}
+
+test("register and registerGroup accept plain definitions with independent Zod input types", async () => {
+  const registry = new ToolRegistry()
+  good(registry.register({
+    name: "count", description: "Count", readOnly: true,
+    inputSchema: z.object({ word: z.string().trim().transform(word => word.length) }),
+    outputSchema: z.number().transform(n => n.toFixed()),
+    execute: ({ word }) => success(word + 1)
+  }))
+  const group = good(registry.registerGroup({ category: "words", tools: [lookup, {
+    name: "round", description: "Round", readOnly: true,
+    inputSchema: z.object({ value: z.number(), digits: z.number().default(2) }),
+    outputSchema: z.string(),
+    execute: ({ value, digits }) => success(value.toFixed(digits))
+  }] }))
+  const access = good(registry.access({ categories: { words: "resident" }, tools: { count: "resident" } }))
+  const dispatcher = good(registry.dispatcher(access))
+  const run = (name: string, args: ToolCall["args"]) => dispatcher.dispatch(call(name, args), context())
+  assert.deepEqual(await run("count", { word: " book " }), { kind: "done", result: success("5") })
+  assert.deepEqual(await run("lookup", { word: " book " }), { kind: "done", result: success({ label: "BOOK1" }) })
+  assert.deepEqual(await run("round", { value: 1.256 }), { kind: "done", result: success("1.26") })
+  group.dispose()
+  assert.deepEqual(registry.list().map(tool => tool.name), ["count"])
 })
 
 test("a local group installs atomically, advertises only model fields and disposes only its installation", async () => {
@@ -55,11 +79,11 @@ test("a local group installs atomically, advertises only model fields and dispos
   const registry = new ToolRegistry(events)
   const snapshots: string[][] = []
   events.subscribe(() => snapshots.push(registry.list("words").map(tool => tool.name)))
-  const write = defineTool({
+  const write: ToolDefinition<{ n: number }> = {
     name: "save", description: "Save", idempotent: true, inputSchema: z.object({ n: z.number() }),
     prepare({ n }) { return success({ preview: String(n), preconditionToken: "r1" }) },
     executeApproved({ n }, token) { return success({ n, token }) }
-  })
+  }
   for (const invalid of ["", "  ", "has space", "x".repeat(65), "expand_tool", "lookup"]) {
     assert.equal(registry.registerGroup({ category: "words", tools: [lookup, { ...write, name: invalid }] }).ok, false)
     assert.equal(registry.describe("lookup"), undefined)
@@ -98,7 +122,7 @@ test("ordinary approvals validate before any prompt and show only parsed argumen
   const { registry, reopen, events, requests } = fixture([call("add", { word: " " }, "bad"),
     call("add", { word: " apple ", unused: true }, "valid")])
   const saved: unknown[] = []
-  good(registry.register(defineTool({ name: "add", description: "Add", idempotent: true, inputSchema, execute(args) { saved.push(args); return success(1) } })))
+  good(registry.register({ name: "add", description: "Add", idempotent: true, inputSchema, execute(args) { saved.push(args); return success(1) } }))
   const first = good(await reopen().send("save"))
   assert.equal(approval(first).callId, "valid")
   assert.match(approval(first).preview, /"word": "apple"/)
@@ -119,7 +143,7 @@ for (const withPreview of [true, false]) test("normalized refusals survive resta
   ])
   const commits: string[] = []
   const common = { name: "add", idempotent: true, description: "Add", inputSchema }
-  if (withPreview) good(registry.register(defineTool({
+  if (withPreview) good(registry.register({
     ...common,
     prepare({ word }, ctx) {
       assert.equal(ctx.task.sessionId, "session")
@@ -135,8 +159,8 @@ for (const withPreview of [true, false]) test("normalized refusals survive resta
       ctx.reportProgress("writing")
       return success(commits.push(word))
     }
-  })))
-  else good(registry.register(defineTool({ ...common, execute: ({ word }) => success(commits.push(word)) })))
+  }))
+  else good(registry.register({ ...common, execute: ({ word }) => success(commits.push(word)) }))
   const pending = good(await reopen().send("save"))
   const next = good(await reopen().command({ kind: "deny", callId: approval(pending).callId }))
   assert.equal(approval(next).callId, "other")
@@ -172,13 +196,13 @@ test("direct guards parse once, isolate preview mutation and bind approval to no
   let parses = 0
   const schema = z.object({ value: z.string().trim().transform(v => { parses++; return v }) })
   const commits: string[] = []
-  good(registry.register(defineTool({ name: "write", description: "Save", inputSchema: schema, idempotent: true,
+  good(registry.register({ name: "write", description: "Save", inputSchema: schema, idempotent: true,
     prepare(input) {
       input.value = "changed"
       return success({ preview: "commit", preconditionToken: "same-revision" })
     },
     executeApproved(input) { return success(commits.push(input.value)) }
-  })))
+  }))
   const direct = good(registry.dispatcher(good(registry.access({ tools: { write: "resident" } }))))
   await direct.dispatch(call("write", { value: "first" }), context())
   assert.equal(parses, 1)
@@ -259,12 +283,12 @@ test("a changed transform invalidates the consent even if the guard displays the
   const { registry, reopen } = fixture([call("write", { word: "apple" })])
   let language = "en"
   const saved: string[] = []
-  good(registry.register(defineTool({
+  good(registry.register({
     name: "write", description: "Save", idempotent: true,
     inputSchema: z.object({ word: z.string().transform(value => language + "/" + value) }),
     prepare() { return success({ preview: "Save", preconditionToken: "unchanged" }) },
     executeApproved({ word }) { return success(saved.push(word)) }
-  })))
+  }))
   const first = good(await reopen().send("go"))
   language = "fr"
   const renewed = good(await reopen().command({ kind: "approve", callId: approval(first).callId }))
@@ -309,10 +333,10 @@ test("a read-only ordinary tool with a category ask grant still requires approva
 
 test("remember only a successful approval, bound to the validated target and tool installation", async () => {
   const registry = new ToolRegistry()
-  const write = defineTool({
+  const write: ToolDefinition<{ mountId: string }> = {
     name: "store", description: "Store", idempotent: true, inputSchema: z.object({ mountId: z.string().trim() }),
     execute: ({ mountId }) => mountId === "bad" ? failure("write failed") : success(null)
-  })
+  }
   const open = () => good(registry.dispatcher(good(registry.access({ tools: { store: ask } }))))
   good(registry.register(write))
   const tools = open()

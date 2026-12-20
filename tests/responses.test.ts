@@ -2,7 +2,6 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { z } from "zod"
 import {
-  defineTool,
   createOpenAIAdapter, createSummarizingContextBuilder, buildContext, SessionManager, MemoryStorage, MemorySessions, OpenAICompatibleAdapter,
   OpenAIResponsesAdapter, resolveOpenAIProtocol, Smith, success, type Message, type ModelBinding
 } from "../src/index.js"
@@ -40,11 +39,11 @@ test("a real Smith turn replays encrypted reasoning and tool outputs with no ser
   const sessions = new MemorySessions()
   const smith = new Smith({ sessions, currentModel: () => binding(adapter) })
   let executions = 0
-  const tool = smith.registry.register(defineTool({ name: "echo", description: "Echo text", readOnly: true,
+  const tool = smith.registry.register({ name: "echo", description: "Echo text", readOnly: true,
     inputSchema: z.object({ text: z.string().optional() }), async execute({ text }) {
       executions++
       return success(text)
-    } }))
+    } })
   assert.ok(tool.ok)
   const access = smith.registry.access({ tools: { echo: "resident" } })
   assert.ok(access.ok)

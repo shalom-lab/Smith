@@ -1,16 +1,16 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { z } from "zod"
-import { defineTool, failure, success, UNKNOWN_OUTCOME, type OperationOutcome } from "../src/index.js"
+import { type ToolDefinition, failure, success, UNKNOWN_OUTCOME, type OperationOutcome } from "../src/index.js"
 import { harness, must, say } from "./fixtures/runtime.js"
 
 test("verified retry preserves evidence through denial and refuses an already completed write", async () => {
   let status: OperationOutcome = { status: "unknown" }
   let writes = 0
-  const write = defineTool({ name: "write", description: "save", inputSchema: z.object({}),
+  const write: ToolDefinition = { name: "write", description: "save", inputSchema: z.object({}),
     async checkOutcome() { return success(status) },
     async prepare() { return success({ preconditionToken: "preview", preview: "confirm" }) },
-    async executeApproved() { return success(++writes) } })
+    async executeApproved() { return success(++writes) } }
   const h = harness({ tools: [write], grants: { tools: { write: { visibility: "resident", permission: "ask" } } },
     steps: [() => say("denied")] })
   const call = { id: "c", name: "write", args: {} }

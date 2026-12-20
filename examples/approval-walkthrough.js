@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { z } from 'zod'
-import { Smith, TOOL_ERRORS, defineTool, failure, success } from 'smith-agent-harness'
+import { Smith, TOOL_ERRORS, failure, success } from 'smith-agent-harness'
 
 // #region model
 const binding = {
@@ -25,7 +25,7 @@ const binding = {
 const smith = new Smith({ currentModel: () => binding })
 let title = '草稿'
 let version = 1
-const registered = smith.registry.registerGroup({ tools: [defineTool({
+const registered = smith.registry.registerGroup({ tools: [{
   name: 'rename_draft', description: '修改草稿标题', idempotent: true,
   inputSchema: z.strictObject({ title: z.string().min(1) }),
   async prepare(args) {
@@ -37,7 +37,7 @@ const registered = smith.registry.registerGroup({ tools: [defineTool({
     version++
     return success(title)
   }
-})] })
+}] })
 assert.ok(registered.ok, registered.msg)
 // #endregion guard
 

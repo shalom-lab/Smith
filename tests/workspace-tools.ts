@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { z } from "zod"
-import { defineTool, failure, success, type Result } from "../src/index.js"
+import { failure, success, type Result } from "../src/index.js"
 import { ToolRegistry } from "../src/kernel/tools/registry.js"
 import { FileWriteReceipts, fileTools } from "../src/workspace/tools.js"
 import { MAX_WORKSPACE_BYTES } from "../src/workspace/files.js"
@@ -139,7 +139,7 @@ test("edit_file validates a unique literal including overlaps, combined byte lim
 
 test("registration conflicts roll back and non-missing read failures never become create previews", async () => {
   const registry = new ToolRegistry()
-  value(registry.register(defineTool({ name: "write_file", description: "host tool", readOnly: true, inputSchema: z.object({}), execute: async () => success(null) })))
+  value(registry.register({ name: "write_file", description: "host tool", readOnly: true, inputSchema: z.object({}), execute: async () => success(null) }))
   assert.equal(registry.registerGroup({ tools: fileTools(openFiles()) }).ok, false)
   assert.equal(registry.get("read_file"), undefined)
   value(registry.unregister("write_file"))

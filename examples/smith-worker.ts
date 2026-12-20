@@ -4,7 +4,6 @@ import { bindWorkerAgent, WorkerAgentClient } from "../src/host/worker.js"
 import { failure, success } from "../src/kernel/result.js"
 import type { ModelBinding } from "../src/kernel/model/adapter.js"
 import { Smith } from "../src/smith.js"
-import { defineTool } from "../src/kernel/tools/definition.js"
 
 if (isMainThread) {
   const { port1, port2 } = new MessageChannel()
@@ -36,8 +35,8 @@ if (isMainThread) {
     } }
   }
   const smith = new Smith({ currentModel: () => model })
-  smith.registry.register(defineTool({ name: "count_chars", description: "统计 Unicode 码点数", readOnly: true,
-    inputSchema: z.object({ text: z.string() }), execute: async ({ text }) => success(Array.from(text).length) }))
+  smith.registry.register({ name: "count_chars", description: "统计 Unicode 码点数", readOnly: true,
+    inputSchema: z.object({ text: z.string() }), execute: async ({ text }) => success(Array.from(text).length) })
   const tools = smith.registry.access({ tools: { count_chars: "resident" } })
   if (!tools.ok) throw new Error(tools.msg)
   const agent = smith.open({ sessionId: "worker-demo", systemPrompt: "统计用户输入的字符数。", tools: tools.data })

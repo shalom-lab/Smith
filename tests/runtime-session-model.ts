@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { z } from "zod"
-import { SessionManager, MemorySessions, MemoryStorage, ProviderManager, Smith, defineTool, failure, success,
+import { SessionManager, MemorySessions, MemoryStorage, ProviderManager, Smith, failure, success,
   type LLMAdapter, type ModelBinding, type Result } from "../src/index.js"
 
 function value<T>(result: Result<T>): T {
@@ -41,8 +41,8 @@ test("a switch during a task applies to the next task; the running task keeps it
       return success(second)
     }
   } })
-  value(smith.registry.register(defineTool({ name: "read", description: "read", readOnly: true, inputSchema: z.object({}),
-    execute: async () => { executions++; return success("tool-output") } })))
+  value(smith.registry.register({ name: "read", description: "read", readOnly: true, inputSchema: z.object({}),
+    execute: async () => { executions++; return success("tool-output") } }))
   const agent = smith.open({ sessionId: id, systemPrompt: "", tools: value(smith.registry.access({ tools: { read: "resident" } })) })
   assert.deepEqual(value(await agent.send("begin")), { status: "done", text: "first done" })
   assert.deepEqual(value(await agent.send("next")), { status: "done", text: "finished" })

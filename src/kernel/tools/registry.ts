@@ -30,12 +30,15 @@ export class ToolRegistry implements ToolCatalog {
   private readonly connections = new WeakSet<AbortSignal>()
   constructor(private readonly events?: EventSink) {}
 
-  register(def: ToolDefinition, registration?: ToolRegistration): Result<void> {
+  /** 从输入与输出 Schema 推导处理函数的参数和返回类型。 */
+  register<A, R>(def: ToolDefinition<A, R>, registration?: ToolRegistration): Result<void> {
     return this.install([def], registration)
   }
 
-  /** 整批注册：任何一项不合格时一项都不注册。 */
-  registerGroup({ tools, ...registration }: ToolRegistration & { tools: readonly ToolDefinition[] }): Result<{ dispose(): void }> {
+  /** 按工具分别推导参数。整组一起安装，任一项不合格时不修改目录。 */
+  registerGroup<Args extends readonly unknown[]>({ tools, ...registration }: ToolRegistration & {
+    tools: { [K in keyof Args]: ToolDefinition<Args[K]> }
+  }): Result<{ dispose(): void }> {
     if (!Array.isArray(tools) || !tools.length) return failure("工具组不能为空", 400)
     const owner = new AbortController()
     const connection = registration.connection ? AbortSignal.any([owner.signal, registration.connection]) : owner.signal

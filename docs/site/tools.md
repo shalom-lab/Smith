@@ -6,7 +6,7 @@
 
 ## 一个工具就是一份定义
 
-所有工具都用 `defineTool` 定义。宿主用 `registry.register(def)` 单独安装，或用 `registry.registerGroup({ tools, category })` 原子安装。组内任一项失败，整组不生效。成功后调用 `result.data.dispose()` 可卸载这次安装。
+`ToolDefinition` 统一描述本地、内置和 MCP 工具。宿主用 `registry.register(def)` 单独安装，或用 `registry.registerGroup({ tools, category })` 原子安装。组内任一项失败，整组不生效。成功后调用 `result.data.dispose()` 可卸载这次安装。
 
 | 字段 | 必需 | 含义 |
 | --- | --- | --- |
@@ -31,14 +31,15 @@
 - 有副作用的工具（没有声明 `readOnly`）必须声明 `idempotent` 或实现 `checkOutcome`。
 
 ```ts
-const stats = defineTool({
+const installed = registry.register({
   name: "text_stats", description: "统计文本的字符数", readOnly: true,
   inputSchema: z.strictObject({ text: z.string() }), outputSchema: z.number(),
   execute: ({ text }) => success(Array.from(text).length)
 })
-const installed = registry.registerGroup({ tools: [stats, ...fileTools(files, "drafts")] })
 if (!installed.ok) throw new Error(installed.msg)
 ```
+
+`registerGroup` 可以一次安装输入类型不同的工具。需要在编译时逐项检查返回值时，用 `ToolDefinition` 给独立定义标注输入和输出类型。运行时分发器对单独和批量安装的工具执行相同的校验。
 
 `fileTools`、`historyTools` 和 `memoryTools` 等函数提供领域定义。工具通过 `ToolContext` 读取任务、取消信号、`operationId` 和网络限制，并用 `reportProgress(text)` 报告进度。`prepare` 只接收预览上下文。业务逻辑需要复用时抽成共享函数。
 
@@ -157,7 +158,7 @@ smith.open({ sessionId, systemPrompt, tools: tools.data })
 
 | 文件 | 职责 |
 | --- | --- |
-| `src/kernel/tools/definition.ts` | `defineTool` 与定义检查 |
+| `src/kernel/tools/definition.ts` | 注册前检查工具定义 |
 | `src/kernel/tools/registry.ts` | 目录：注册、注销、断线撤销、注册 ID |
 | `src/kernel/tools/access.ts` | 授权构建、`narrowAccess` 与规则判断 |
 | `src/kernel/tools/dispatch.ts` | 一次调用的完整流程 |

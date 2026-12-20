@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
 import { performance } from "node:perf_hooks"
 import { z } from "zod"
-import { MemoryLock, MemoryStorage, Smith, StoredSessions, defineTool, success } from "../dist/src/index.js"
+import { MemoryLock, MemoryStorage, Smith, StoredSessions, success } from "../dist/src/index.js"
 
 const file = "src/kernel/tools/registry.ts"
 const lines = (await readFile(new URL("../" + file, import.meta.url), "utf8")).split(/\r?\n/)
@@ -76,11 +76,11 @@ async function benchmark(turns) {
   } }
   const binding = { model: { providerId: "bench", modelId: "scripted" }, capabilities: { tools: true, vision: false }, budget, adapter }
   const smith = new Smith({ sessions, currentModel: () => binding })
-  const registered = smith.registry.registerGroup({ tools: [defineTool({
+  const registered = smith.registry.registerGroup({ tools: [{
     name: toolName, description: "Read a section of a source file.", readOnly: true,
     inputSchema: z.strictObject({ section: z.number().int().min(0).max(sectionCount - 1) }),
     execute: async ({ section }) => { executions++; return success(excerpt(section)) }
-  })] })
+  }] })
   assert.ok(registered.ok, registered.msg)
   const tools = smith.registry.access({ tools: { [toolName]: "resident" } })
   assert.ok(tools.ok, tools.msg)

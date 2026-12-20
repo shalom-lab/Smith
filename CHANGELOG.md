@@ -17,7 +17,7 @@
 
 ### 本地工具与审批
 
-`defineTool` 统一工具定义。`register` 接收一份定义，`registerGroup({ tools, category })` 原子安装一组，成功后用 `result.data.dispose()` 卸载。位置参数和分别注册审批工具的入口已移除。[接入示例](docs/创建与运行Agent.md#自定义工具)
+工具定义统一为 `ToolDefinition`。移除了工具定义包装函数及其导出，旧调用直接把对象交给 `registry.register`。独立定义可以用 `satisfies ToolDefinition<z.output<typeof inputSchema>>`。`registerGroup({ tools, category })` 原子安装一组，成功后用 `result.data.dispose()` 卸载。位置参数和分别注册审批工具的入口已移除。[接入示例](docs/创建与运行Agent.md#自定义工具)
 
 - `inputSchema` 校验参数，`outputSchema` 可选。普通调用实现 `execute`。需要核对外部状态时同时实现 `prepare` 和 `executeApproved`。两种写法均支持 `ask`。目录通过 `describe(name)` 返回标题、能力和 `approvalKind`。
 - MCP 目录通过 `registerMcpTools` 接入，默认校验支持的 JSON Schema 子集。自定义校验使用 `compileSchema`。`approvalFor` 可返回 `revision`、`prepare` 和 `executeApproved`。升级前请结束正在等待审批的任务，旧凭据不能继续使用。

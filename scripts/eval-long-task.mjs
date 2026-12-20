@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { fileURLToPath } from "node:url"
 import { z } from "zod"
-import { createOpenAIAdapter, defineTool, failure, MemoryLock, PlanStore, planTool,
+import { createOpenAIAdapter, failure, MemoryLock, PlanStore, planTool,
   Smith, SQLiteStorage, StoredSessions, success } from "../dist/src/index.js"
 
 const sessionId = "discount-policy"
@@ -56,13 +56,13 @@ async function evaluate(phase, file) {
     const smith = new Smith({ sessions, currentModel: () => binding })
     const readPolicy = async () => value(await storage.get("policy")) ?? initial
     let observedFailure = false
-    value(smith.registry.registerGroup({ tools: [planTool(plans), defineTool({
+    value(smith.registry.registerGroup({ tools: [planTool(plans), {
       name: "read_policy", description: "读取折扣配置。minimum 为含边界的最低金额，percent 为折扣百分比。", readOnly: true,
       inputSchema: z.strictObject({}), execute: async () => success(await readPolicy())
-    }), defineTool({
+    }, {
       name: "write_policy", description: "替换全部折扣档位。", idempotent: true,
       inputSchema: z.strictObject({ tiers: z.array(tierSchema).max(12) }), execute: async ({ tiers }) => storage.set("policy", tiers)
-    }), defineTool({
+    }, {
       name: "test_policy", description: "用公开用例测试当前配置，列出实际和预期不一致的输入。", readOnly: true,
       inputSchema: z.strictObject({}),
       execute: async () => {
@@ -73,7 +73,7 @@ async function evaluate(phase, file) {
         observedFailure = true
         return failure(JSON.stringify(failures))
       }
-    })] }))
+    }] }))
     const started = []
     // model_start of the next step follows the committed tool results. Exit without any runtime cleanup.
     smith.events.subscribe(event => {

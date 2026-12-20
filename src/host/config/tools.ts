@@ -6,7 +6,6 @@ import { redactText } from "../../kernel/logging/redact.js"
 import { waitWithSignal } from "../../kernel/abort.js"
 import { failure, success } from "../../kernel/result.js"
 import { splitsCharacter } from "../../kernel/text.js"
-import { defineTool } from "../../kernel/tools/definition.js"
 import type { Result } from "../../interfaces/result.js"
 import type { ToolDefinition } from "../../interfaces/tools.js"
 
@@ -25,7 +24,7 @@ const readInput = z.strictObject({
 export function promptPresetTools(prompts: Pick<PromptManager, "kind" | "list" | "get" | "getDefault">): Result<ToolDefinition[]> {
   if (prompts.kind !== "user") return failure("提示词工具需要用户快捷提示词目录")
   return success([
-    defineTool({
+    {
       name: "list_prompt_presets", category: smithToolCategories.prompt, readOnly: true, inputSchema: listInput,
       description: "查找用户快捷提示词预设。Find shortcuts by name or description. Returns IDs and summaries. Continue with nextCursor.",
       async execute({ query, cursor, limit }, { signal }) {
@@ -39,8 +38,8 @@ export function promptPresetTools(prompts: Pick<PromptManager, "kind" | "list" |
           ({ id, name: name.slice(0, 128), description: (description ?? "").slice(0, 192), isDefault }))
         return success({ items, nextCursor: matches.length > limit ? items[items.length - 1].id : null })
       }
-    }),
-    defineTool({
+    } satisfies ToolDefinition<z.output<typeof listInput>>,
+    {
       name: "read_prompt_preset", category: smithToolCategories.prompt, readOnly: true, inputSchema: readInput,
       description: "读取用户快捷提示词预设。Read a shortcut as text. Omit id for the default. Continue with nextOffset.",
       async execute({ id, offset, length }, { signal }) {
@@ -54,14 +53,14 @@ export function promptPresetTools(prompts: Pick<PromptManager, "kind" | "list" |
         return success({ id: preset.id, content: preset.content.slice(offset, end),
           nextOffset: end < preset.content.length ? end : null })
       }
-    })
+    } satisfies ToolDefinition<z.output<typeof readInput>>
   ])
 }
 
-const modelPage = {
+const modelPage = z.strictObject({
   cursor: z.number().int().nonnegative().optional(),
   limit: z.number().int().min(1).max(32).optional()
-}
+})
 
 function displayName(value: string) {
   const text = redactText(value)
@@ -73,9 +72,9 @@ interface ModelCatalogPage {
   nextCursor: number | null
 }
 
-export function modelCatalogTool(providers: Pick<ProviderManager, "list">): ToolDefinition {
-  return defineTool({
-    name: "list_models", category: smithToolCategories.model, readOnly: true, inputSchema: z.strictObject(modelPage),
+export function modelCatalogTool(providers: Pick<ProviderManager, "list">): ToolDefinition<z.output<typeof modelPage>, ModelCatalogPage> {
+  return {
+    name: "list_models", category: smithToolCategories.model, readOnly: true, inputSchema: modelPage,
     description: "列出宿主配置的 Provider 和模型名称。每行一个模型，超过 256 字符的名称以省略号结尾。用 nextCursor 继续读取。",
     async execute({ cursor = 0, limit = 10 }, { signal }): Promise<Result<ModelCatalogPage>> {
       try {
@@ -97,5 +96,5 @@ export function modelCatalogTool(providers: Pick<ProviderManager, "list">): Tool
         return success({ items, nextCursor: null })
       } catch { return failure(signal.aborted ? "读取模型目录已取消" : "读取模型目录失败") }
     }
-  })
+  }
 }

@@ -99,7 +99,11 @@ export interface ToolPreview { readonly preview: string; readonly preconditionTo
 
 type Returned<T> = T | Promise<T>
 
-/** 工具只有一份定义。执行方式由实现决定，是否询问由授权决定。 */
+/**
+ * A 是 inputSchema 解析后的参数，R 是交给 outputSchema 校验前的成功数据。
+ * 内联注册时直接传对象。独立定义可用 ToolDefinition<z.output<typeof inputSchema>, z.input<typeof outputSchema>>。
+ * 工具决定如何执行，宿主授权决定是否询问。
+ */
 export type ToolDefinition<A = unknown, R = unknown> = {
   readonly title?: string
   readonly outputSchema?: z.ZodType<unknown, R>

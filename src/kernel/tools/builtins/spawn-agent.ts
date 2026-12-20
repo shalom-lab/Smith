@@ -1,5 +1,5 @@
+import type { z } from "zod"
 import { describe, failure, success } from "../../result.js"
-import { defineTool } from "../definition.js"
 import { smithToolCategories } from "../categories.js"
 import { spawnSchema, spawnToolSchema, type AgentReport, type SpawnRequest } from "../../../interfaces/orchestration.js"
 import type { OperationOutcome, ToolContext, ToolDefinition } from "../../../interfaces/tools.js"
@@ -22,13 +22,13 @@ function requests(args: { tasks?: SpawnRequest[] } & Partial<SpawnRequest>): Res
   return single.success ? success(single.data) : failure("单项任务需要 role 和 task", 400)
 }
 
-export function spawnAgentTool(delegate: SpawnDelegate): ToolDefinition {
+export function spawnAgentTool(delegate: SpawnDelegate): ToolDefinition<z.output<typeof spawnToolSchema>> {
   const runChild = async (request: SpawnRequest, id: string, ctx: ToolContext): Promise<Result<AgentReport>> => {
     if (!delegate.roles.includes(request.role)) return failure("该角色不在本次委派范围内：" + request.role, 403)
     try { return await delegate.spawn(request, id, ctx) }
     catch (error) { return failure("spawn_agent 委派失败：" + describe(error)) }
   }
-  return defineTool({
+  return {
     name: "spawn_agent", category: smithToolCategories.delegation, inputSchema: spawnToolSchema,
     description: "Delegate one task (role, task) or parallel tasks (tasks array). Roles: " + delegate.roles.join(", "),
     async execute(args, ctx): Promise<Result<unknown>> {
@@ -50,5 +50,5 @@ export function spawnAgentTool(delegate: SpawnDelegate): ToolDefinition {
         return success({ status: "completed", result: success(outcomes.map(outcome => outcome.status === "completed" ? outcome.result : null)) })
       return success({ status: outcomes.every(outcome => outcome.status === "not_completed") ? "not_completed" : "unknown" })
     }
-  })
+  }
 }

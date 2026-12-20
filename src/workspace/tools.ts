@@ -7,9 +7,8 @@ import { waitWithSignal } from "../kernel/abort.js"
 import { failure, success } from "../kernel/result.js"
 import { splitsCharacter } from "../kernel/text.js"
 import { validateWorkspacePath, validateWorkspaceText } from "./files.js"
-import { defineTool } from "../kernel/tools/definition.js"
 import type { Result } from "../interfaces/result.js"
-import { TOOL_ERRORS, type TaskScope, type ToolContext, type ToolDefinition, type ToolScope } from "../interfaces/tools.js"
+import { TOOL_ERRORS, type TaskScope, type ToolDefinition, type ToolScope } from "../interfaces/tools.js"
 import type { WorkspaceEntry, WorkspaceFiles, WorkspaceMount, WorkspaceText } from "../interfaces/workspace.js"
 
 const pathSchema = z.string().min(1).describe("Path relative to the host workspace. Use / between components.")
@@ -187,12 +186,12 @@ function buildFileTools(source: FileSource): ToolDefinition[] {
 
   const approvalScope = "files" in source ? source.approvalScope : undefined
   function changeTool<I extends FileChange & SelectedMount>(name: "write_file" | "edit_file", description: string,
-    input: z.ZodType<I>): ToolDefinition {
-    return defineTool({
+    input: z.ZodType<I>): ToolDefinition<I> {
+    return {
       name, description, inputSchema: input, category: smithToolCategories.file,
       receipt: (_args, result) => fileReceipt(result),
       revision: scoped ? "smith." + scoped.kind + "." + name + "/1" : approvalScope && "smith." + name + "/1:" + approvalScope,
-      prepare(args: I, { signal, task }: ToolContext) {
+      prepare(args, { signal, task }) {
         return withFiles(args.mountId, task, "write", async (files, target) => {
           const file = await waitWithSignal(signal, () => files.readText(args.path, signal))
           if (!file.ok && file.code !== 404) return file
@@ -212,7 +211,7 @@ function buildFileTools(source: FileSource): ToolDefinition[] {
           return success({ preview: heading + previewChange(args.path, file.data, text), preconditionToken: await targetToken(args, revision, target) })
         })
       },
-      checkOutcome(args: I, { task, operationId }: ToolContext) {
+      checkOutcome(args, { task, operationId }) {
         return withFiles<import("../interfaces/tools.js").OperationOutcome>(args.mountId, task, "write", async (_, target) => {
           const saved = await receipts.read(task.sessionId)
           if (!saved.ok) return saved
@@ -224,7 +223,7 @@ function buildFileTools(source: FileSource): ToolDefinition[] {
             path: args.path, revision: item.revision }) })
         })
       },
-      executeApproved(args: I, token: string, { signal, task, operationId }: ToolContext) {
+      executeApproved(args, token, { signal, task, operationId }) {
         return withFiles(args.mountId, task, "write", async (files, target) => {
           let parsed
           try { parsed = targetSchema.parse(JSON.parse(token)) }
@@ -251,11 +250,11 @@ function buildFileTools(source: FileSource): ToolDefinition[] {
           return success({ ...(target && { mountId: target.mount.id }), path: args.path, revision: written.data.revision })
         })
       }
-    })
+    }
   }
 
   const tools: ToolDefinition[] = []
-  if (scoped) tools.push(defineTool({
+  if (scoped) tools.push({
     name: "list_mounts", category: smithToolCategories.file, readOnly: true, inputSchema: mountsInput,
     description: "列出本次任务可用的工作区目录、稳定 ID 和读写权限。Omit mountId in file tools to use the default workspace.",
     async execute({ cursor = "", limit }, { signal, task }) {
@@ -274,11 +273,11 @@ function buildFileTools(source: FileSource): ToolDefinition[] {
       const hasMore = ordered.length > limit
       return success({ ...(primaryMountId && { primaryMountId }), items, hasMore, ...(hasMore && { nextCursor: ordered[limit - 1].id }) })
     }
-  }))
-  if (!("files" in source) || source.files.listDirectory) tools.push(defineTool({
+  } satisfies ToolDefinition<z.output<typeof mountsInput>>)
+  if (!("files" in source) || source.files.listDirectory) tools.push({
     name: "list_files", category: smithToolCategories.file, readOnly: true,
     description: "列出工作区目录的直接子项。Browse file or directory names; continue with the same directory and nextCursor.",
-    inputSchema: (scoped ? listInput.extend(mountSelector) : listInput) as z.ZodType<z.output<typeof listInput> & SelectedMount>,
+    inputSchema: scoped ? listInput.extend(mountSelector) : listInput,
     execute: (args, { signal, task }) => withFiles(args.mountId, task, "read", async (files, target) => {
       if (!files.listDirectory) return failure("此目录未提供浏览能力", 501)
       const { directory, cursor = "", limit } = args
@@ -291,12 +290,12 @@ function buildFileTools(source: FileSource): ToolDefinition[] {
       return success({ ...(target && { mountId: target.mount.id }), items, hasMore,
         ...(hasMore && { nextCursor: ordered[limit - 1].key }) })
     })
-  }))
-  tools.push(defineTool({
+  } satisfies ToolDefinition<z.output<typeof listInput> & SelectedMount>)
+  tools.push({
     name: "read_file", category: smithToolCategories.file, readOnly: true,
     receipt: (_args, result) => fileReceipt(result),
     description: "分段读取工作区文本文件。Read text, then continue with nextOffset and revision.",
-    inputSchema: (scoped ? readInput.extend(mountSelector) : readInput) as z.ZodType<z.output<typeof readInput> & SelectedMount>,
+    inputSchema: scoped ? readInput.extend(mountSelector) : readInput,
     execute: (args, { signal, task }) => withFiles(args.mountId, task, "read", async (files, target) => {
       const { path, offset, length, revision } = args
       const file = await waitWithSignal(signal, () => files.readText(path, signal))
@@ -309,9 +308,9 @@ function buildFileTools(source: FileSource): ToolDefinition[] {
       return success({ ...(target && { mountId: target.mount.id }), path, text: text.slice(offset, end),
         revision: file.data.revision, offset, totalLength: text.length, nextOffset: end < text.length ? end : null })
     })
-  }))
+  } satisfies ToolDefinition<z.output<typeof readInput> & SelectedMount>)
   tools.push(changeTool("write_file", "新建或替换工作区文本文件。Write complete file text; use expectedRevision for edits.",
-    (scoped ? writeInput.extend(mountSelector) : writeInput) as z.ZodType<z.output<typeof writeInput> & SelectedMount>))
+    scoped ? writeInput.extend(mountSelector) : writeInput))
   tools.push(changeTool("edit_file", "局部编辑已有工作区文件。Use read_file first, then replace one unique literal match at its revision.",
     (scoped ? editInput.extend(mountSelector) : editInput) as z.ZodType<EditInput & SelectedMount>))
   return tools

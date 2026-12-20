@@ -7,11 +7,6 @@ import type { ToolDefinition } from "../../interfaces/tools.js"
 
 const toolName = /^[A-Za-z0-9_-]{1,64}$/
 
-/** 让 TypeScript 从 inputSchema 推出 args 的类型，再以统一类型放进目录。 */
-export function defineTool<A, R>(def: ToolDefinition<A, R>): ToolDefinition {
-  return def as unknown as ToolDefinition
-}
-
 /** 检查一份定义能否安全执行，返回给模型看的说明。 */
 export function inspectDefinition(def: ToolDefinition): Result<ToolSpec> {
   if (!def || typeof def.name !== "string" || !toolName.test(def.name)) return failure("工具名称无效：" + String(def?.name), 400)

@@ -1,15 +1,16 @@
+import type { z } from "zod"
 import { failure, success } from "../../kernel/result.js"
 import { memoryDeleteSchema, memoryEntrySchema, memoryQuerySchema, memoryScopeSchema,
   type MemoryChange, type MemoryEntry, type MemoryScope, type MemoryOptions } from "../../interfaces/memory.js"
-import { TOOL_ERRORS, type TaskScope, type ToolContext, type ToolPreviewContext, type ToolDefinition, type OperationOutcome } from "../../interfaces/tools.js"
+import { TOOL_ERRORS, type TaskScope, type ToolDefinition, type OperationOutcome } from "../../interfaces/tools.js"
 import type { Result } from "../../interfaces/result.js"
 import { owners, rank } from "../../kernel/memory/retrieval.js"
 import { smithToolCategories } from "../../kernel/tools/categories.js"
-import { defineTool } from "../../kernel/tools/definition.js"
 
 const unavailable = () => failure("当前任务未获此记忆范围", 403)
 const receipt = (change: MemoryChange) => ({ key: change.key, deleted: change.value === null })
 const scope = memoryScopeSchema.optional().describe("默认 session，project 和 user 需由宿主开放")
+const searchSchema = memoryQuerySchema.extend({ scope })
 const saveSchema = memoryEntrySchema.extend({ scope })
 const deleteSchema = memoryDeleteSchema.extend({ scope })
 type Mutation = { key: string; scope?: MemoryScope } & Partial<MemoryEntry>
@@ -23,9 +24,9 @@ export function memoryTools(options: MemoryOptions): ToolDefinition[] {
     if (!task?.sessionId || !task.taskId) return
     return (await owners(options, task.sessionId)).find(o => o.scope === scope)
   }
-  const search = defineTool({
+  const search: ToolDefinition<z.output<typeof searchSchema>> = {
     name: "search_memory", description: "检索记忆，支持按键、内容或语义查询", category: smithToolCategories.memory,
-    inputSchema: memoryQuerySchema.extend({ scope }), readOnly: true,
+    inputSchema: searchSchema, readOnly: true,
     async execute({ scope, ...query }, { signal, task, allowNetwork }) {
       const owner = await resolve(task, scope)
       if (!owner) return unavailable()
@@ -41,17 +42,17 @@ export function memoryTools(options: MemoryOptions): ToolDefinition[] {
       const { cursor = 0, limit = 8 } = query
       return success({ items: ranked.slice(cursor, cursor + limit), nextCursor: cursor + limit < ranked.length ? cursor + limit : null })
     }
-  })
+  }
 
-  function mutationTool(name: "save_memory" | "delete_memory"): ToolDefinition {
+  function mutationTool(name: "save_memory" | "delete_memory"): ToolDefinition<Mutation> {
     const save = name === "save_memory"
-    return defineTool({
+    return {
       name, category: smithToolCategories.memory,
       description: save ? "保存记忆，同一范围内按键更新" : "按范围和键删除记忆",
       inputSchema: save ? saveSchema : deleteSchema,
       capabilities: save ? [] : ["delete"],
       ...(approvalScope && { revision: JSON.stringify([name, approvalScope]) }),
-      async prepare(args: Mutation, { task }: ToolPreviewContext) {
+      async prepare(args, { task }) {
         const target = await resolve(task, args.scope)
         if (!target) return unavailable()
         const current = await store.snapshot(target)
@@ -62,7 +63,7 @@ export function memoryTools(options: MemoryOptions): ToolDefinition[] {
         return success({ preview: action + "\n" + JSON.stringify(change, null, 2),
           preconditionToken: JSON.stringify([current.data.revision, target, change]) })
       },
-      async executeApproved(args: Mutation, token: string, { task, operationId, signal }: ToolContext) {
+      async executeApproved(args, token, { task, operationId, signal }) {
         const target = await resolve(task, args.scope)
         if (!target) return unavailable()
         const change = mutation(args)
@@ -72,7 +73,7 @@ export function memoryTools(options: MemoryOptions): ToolDefinition[] {
         const saved = await store.change(target, change, { operationId, revision, signal })
         return saved.ok ? success(receipt(change)) : saved
       },
-      async checkOutcome(args: Mutation, { task, operationId }: ToolContext): Promise<Result<OperationOutcome>> {
+      async checkOutcome(args, { task, operationId }): Promise<Result<OperationOutcome>> {
         const owner = await resolve(task, args.scope)
         if (!owner) return unavailable()
         const change = mutation(args)
@@ -80,7 +81,7 @@ export function memoryTools(options: MemoryOptions): ToolDefinition[] {
         if (!committed.ok) return committed
         return success(committed.data ? { status: "completed", result: success(receipt(change)) } : { status: "unknown" })
       }
-    })
+    }
   }
   return [search, mutationTool("save_memory"), mutationTool("delete_memory")]
 }
