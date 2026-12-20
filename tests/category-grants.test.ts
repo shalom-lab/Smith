@@ -42,7 +42,7 @@ test("a role's category tools stay subject to the parent's current grants throug
   const parent = new Map<string, Grant>([["read_file", "resident"]])
   let requests = 0, reads = 0
   const binding: ModelBinding = {
-    model: { providerId: "fixture", modelName: "test" }, supportsTools: true,
+    model: { providerId: "fixture", modelId: "test" }, capabilities: { tools: true, vision: false },
     budget: { window: 65536, reserve: 128, count: request => JSON.stringify(request).length },
     adapter: { async generate(request) {
       requests++
@@ -80,7 +80,7 @@ test("category grants cannot authorize another registry's names, directly or thr
   const foreignGrants = createToolGrants(foreign, rules)
   const observed: string[][] = []
   const binding: ModelBinding = {
-    model: { providerId: "fixture", modelName: "test" }, supportsTools: true,
+    model: { providerId: "fixture", modelId: "test" }, capabilities: { tools: true, vision: false },
     budget: { window: 65536, reserve: 128, count: request => JSON.stringify(request).length },
     adapter: { async generate({ messages, tools }) {
       const first = messages[0]

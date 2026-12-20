@@ -5,7 +5,7 @@ import type { AgentEvent, EventOrigin, EventSink } from "../interfaces/events.js
 import type { Result } from "../interfaces/result.js"
 import type { ToolCall } from "../interfaces/model.js"
 import type { Delegation } from "../interfaces/orchestration.js"
-import type { ToolScope, ExecutionScope, ScopedTools } from "../interfaces/tools.js"
+import type { ToolScope, ExecutionScope, ToolInvocation, ScopedTools } from "../interfaces/tools.js"
 import type { ContextUsageSnapshot, Session, SessionStore } from "../interfaces/session.js"
 
 /**
@@ -19,6 +19,7 @@ export type RuntimeServices = {
   readonly tools: ScopedTools
   readonly events?: EventSink
   readonly allowAskUser?: boolean
+  readonly allowToolDiscovery?: boolean
   readonly delegation?: Delegation
   origin: EventOrigin | undefined
   startedTask?: string
@@ -37,6 +38,11 @@ export function persistInterruptionWithServices(services: RuntimeServices, state
 /** Keep the legacy alias for hosts implementing ScopedTools directly. */
 export function executionScope(services: RuntimeServices, taskId: string, toolScope?: ToolScope): ExecutionScope {
   return { sessionId: services.sessionId, taskId, executionId: taskId, ...(toolScope && { toolScope }) }
+}
+
+export function toolInvocation(services: RuntimeServices, state: Session, call: ToolCall): ToolInvocation {
+  return { ...executionScope(services, state.taskId!, state.toolScope), denied: state.denied,
+    onStart: () => emitToolEvent(services, "tool_start", call, call.name) }
 }
 
 export type RuntimeEventSource = Pick<RuntimeServices, "sessionId" | "events" | "origin">
@@ -68,7 +74,7 @@ export function emitContextReady(
 
 export function emitToolEvent(
   services: RuntimeEventSource,
-  type: "tool_call" | "tool_progress",
+  type: "tool_call" | "tool_start" | "tool_progress",
   call: ToolCall,
   detail: string
 ): void {

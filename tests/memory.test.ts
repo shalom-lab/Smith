@@ -195,7 +195,7 @@ test("keyword, pin and semantic recall share one ranking per task, with no previ
 
 test("embedding adapter restores order, fails closed on malformed batches and falls back to local matches", async () => {
   let broken = false
-  const embedding = new OpenAICompatibleEmbeddings({ baseUrl: "https://fixture.invalid", modelName: "vector",
+  const embedding = new OpenAICompatibleEmbeddings({ baseUrl: "https://fixture.invalid", modelId: "vector",
     fetch: async (url, init) => {
       assert.equal(String(url), "https://fixture.invalid/embeddings")
       assert.equal(JSON.parse(String(init?.body)).model, "vector")

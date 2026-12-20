@@ -19,7 +19,7 @@ const categories = {
   model_capabilities: "status_change",
   context_ready: "think",
   model_start: "status_change", model_end: "status_change", model_delta: "message", done: "message", output_truncated: "message",
-  tool_call: "tool_call", tool_progress: "tool_call", tool_result: "tool_call"
+  tool_call: "tool_call", tool_start: "tool_call", tool_progress: "tool_call", tool_result: "tool_call"
 } as const satisfies Record<AgentEvent["type"], AgentStandardEvent["type"]>
 export class EventBus implements EventSink {
   private listeners = new Map<(event: AgentEvent, standard: AgentStandardEvent) => unknown, symbol>()

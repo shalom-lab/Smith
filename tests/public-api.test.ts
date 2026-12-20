@@ -9,6 +9,10 @@ import { readFileSync } from "node:fs"
 
 test("optional entry points are independent of core and available through the compatibility entry", async () => {
   const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"))
+  const entrypoint = await import(pkg.name)
+  assert.equal(entrypoint.SMITH_VERSION, pkg.version)
+  assert.equal(entrypoint.getProviderPresets, root.getProviderPresets)
+  assert.equal(entrypoint.classifyModelError, root.classifyModelError)
   for (const [name, api] of Object.entries({ core, mcp, orchestration, host })) {
     const entry = await import(pkg.name + "/" + name)
     assert.equal(entry, api)

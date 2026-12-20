@@ -12,7 +12,7 @@ import type { WorkspaceMount } from "../interfaces/workspace.js"
 import type { ToolScope } from "../interfaces/tools.js"
 import type { z } from "zod"
 
-export const sessionWorkspaceLock = (id: string) => JSON.stringify(["smith:session-workspaces", id])
+export const sessionWorkspaceLock = (sessionId: string) => JSON.stringify(["smith:session-workspaces", sessionId])
 
 function directMounts(session: SessionMeta, project?: Project) {
   const enabled = session.workspaces.filter(m => m.builtIn !== "disabled")
@@ -22,8 +22,8 @@ function directMounts(session: SessionMeta, project?: Project) {
 }
 
 function defaultMount(session: SessionMeta, project: Project | undefined, direct = directMounts(session, project)) {
-  const id = session.defaultMountId
-  if (id && (direct.some(m => m.id === id) || project?.workspaces.some(m => m.id === id && m.builtIn !== "disabled"))) return id
+  const defaultMountId = session.defaultMountId
+  if (defaultMountId && (direct.some(m => m.id === defaultMountId) || project?.workspaces.some(m => m.id === defaultMountId && m.builtIn !== "disabled"))) return defaultMountId
   return project?.defaultMountId ?? direct.find(m => m.builtIn === "enabled")?.id ?? null
 }
 
@@ -32,12 +32,12 @@ export class ManagedSessionWorkspaces implements SessionWorkspaces {
     private readonly projects?: Pick<ProjectManager, "withActive" | "withProject" | "listMounts" | "list">, private readonly events?: EventSink,
     private readonly projectLinks: Pick<ProjectManager, "list"> | undefined = projects) {}
 
-  private async access<T>(id: string, work: (session: SessionMeta, project?: Project) => Promise<Result<T>>, active = true): Promise<Result<T>> {
+  private async access<T>(sessionId: string, work: (session: SessionMeta, project?: Project) => Promise<Result<T>>, active = true): Promise<Result<T>> {
     if (!this.owner) return failure("会话工作区需要共享会话锁")
-    return this.owner.runExclusive(sessionWorkspaceLock(id), async () => {
+    return this.owner.runExclusive(sessionWorkspaceLock(sessionId), async () => {
       const rows = await this.directory.read()
       if (!rows.ok) return rows
-      const session = rows.data.find(item => item.id === id)
+      const session = rows.data.find(item => item.id === sessionId)
       if (!session || session.deleting) return failure("会话不存在或正在删除", 404)
       if (active && session.archived) return failure("对话已归档，请先恢复", 403)
       if (!session.projectId) return work(session)
@@ -46,31 +46,31 @@ export class ManagedSessionWorkspaces implements SessionWorkspaces {
     })
   }
 
-  private edit<T>(id: string, change: (session: SessionMeta) => Result<T>) {
+  private edit<T>(sessionId: string, change: (session: SessionMeta) => Result<T>) {
     return this.directory.edit(rows => {
-      const session = rows.find(item => item.id === id)
+      const session = rows.find(item => item.id === sessionId)
       return session ? change(session) : failure("会话不存在", 404)
-    }, () => emitSafely(this.events, { type: "session_workspaces_changed", sessionId: id, detail: "会话关联目录已更新" }))
+    }, () => emitSafely(this.events, { type: "session_workspaces_changed", sessionId, detail: "会话关联目录已更新" }))
   }
 
-  async attach(id: string, input: z.input<typeof workspaceMountInputSchema>) {
+  async attach(sessionId: string, input: z.input<typeof workspaceMountInputSchema>) {
     const parsed = workspaceMountInputSchema.safeParse(input)
     if (!parsed.success) return failure("会话工作区配置无效", 400)
     return withWorkspaceLinks(this.owner, this.directory, this.projectLinks, [parsed.data], () =>
-      this.access(id, async (session, project) => {
+      this.access(sessionId, async (session, project) => {
         if (parsed.data.builtIn && session.workspaces.some(m => m.builtIn)) return failure("会话已有自带工作区", 409)
         const matches = (mount: { workspaceId: string }) => mount.workspaceId === parsed.data.workspaceId
         if (session.workspaces.some(matches) || project?.workspaces.some(matches)) return failure("会话已有这个工作区", 409)
         const mount = { ...parsed.data, id: crypto.randomUUID() }
-        return this.edit(id, entry => {
+        return this.edit(sessionId, entry => {
           entry.workspaces.push(mount)
           return success(mount)
         })
       }))
   }
 
-  detach(id: string, mountId: string) {
-    return this.access(id, () => this.edit(id, entry => {
+  detach(sessionId: string, mountId: string) {
+    return this.access(sessionId, () => this.edit(sessionId, entry => {
       const index = entry.workspaces.findIndex(mount => mount.id === mountId)
       if (index < 0) return failure("会话没有直接关联这个目录", 404)
       if (entry.workspaces[index].builtIn) return failure("请先转为独立工作区", 409)
@@ -80,12 +80,12 @@ export class ManagedSessionWorkspaces implements SessionWorkspaces {
     }), false)
   }
 
-  setDefaultMount(id: string, mountId: string | null) {
-    return this.access(id, (session, project) => {
+  setDefaultMount(sessionId: string, mountId: string | null) {
+    return this.access(sessionId, (session, project) => {
       if (mountId && !directMounts(session, project).some(m => m.id === mountId) &&
         !project?.workspaces.some(m => m.id === mountId && m.builtIn !== "disabled"))
         return Promise.resolve(failure("目录不可用", 404))
-      return this.edit(id, entry => {
+      return this.edit(sessionId, entry => {
         if (mountId) entry.defaultMountId = mountId
         else delete entry.defaultMountId
         return success(undefined)
@@ -93,10 +93,10 @@ export class ManagedSessionWorkspaces implements SessionWorkspaces {
     })
   }
 
-  update(id: string, mountId: string, patch: { makeIndependent?: true; enabled?: boolean; label?: string; mode?: WorkspaceMount["mode"] }) {
+  update(sessionId: string, mountId: string, patch: { makeIndependent?: true; enabled?: boolean; label?: string; mode?: WorkspaceMount["mode"] }) {
     const parsed = mountPatchSchema.safeParse(patch)
     if (!parsed.success) return Promise.resolve(failure("目录设置无效", 400))
-    return this.access(id, (session, project) => this.edit(id, entry => {
+    return this.access(sessionId, (session, project) => this.edit(sessionId, entry => {
       const mount = entry.workspaces.find(m => m.id === mountId)
       if (!mount) return failure("会话没有直接关联这个目录", 404)
       if (parsed.data.makeIndependent) {
@@ -118,18 +118,18 @@ export class ManagedSessionWorkspaces implements SessionWorkspaces {
     }), false)
   }
 
-  snapshot(id: string) {
-    return this.access(id, async (session, project) => {
+  snapshot(sessionId: string) {
+    return this.access(sessionId, async (session, project) => {
       const direct = directMounts(session, project)
       const defaultMountId = defaultMount(session, project, direct)
-      return success({ id, version: project?.version ?? 0,
+      return success({ id: sessionId, version: project?.version ?? 0,
         ...(session.membershipVersion && { membershipVersion: session.membershipVersion }),
         sessionMounts: direct.map(mount => mount.id), defaultMountId })
     })
   }
 
-  private resolve<T>(id: string, scope: ToolScope | undefined, work: (mounts: SessionWorkspace[]) => Promise<Result<T>>) {
-    return this.access(id, async (session, project) => {
+  private resolve<T>(sessionId: string, scope: ToolScope | undefined, work: (mounts: SessionWorkspace[]) => Promise<Result<T>>) {
+    return this.access(sessionId, async (session, project) => {
       if (scope && scope.membershipVersion !== session.membershipVersion) return failure("会话所属项目已变更，请在新任务中访问目录", 403)
       if (scope && (!scope.sessionMounts || (!project && scope.version !== 0))) return failure("任务的会话目录授权无效", 403)
       let inherited = project?.workspaces.filter(m => m.builtIn !== "disabled") ?? []
@@ -145,7 +145,7 @@ export class ManagedSessionWorkspaces implements SessionWorkspaces {
     })
   }
 
-  list(id: string) { return this.resolve(id, undefined, async mounts => success(mounts)) }
+  list(sessionId: string) { return this.resolve(sessionId, undefined, async mounts => success(mounts)) }
 
   listMounts(scope: ToolScope) { return this.resolve(scope.id, scope, async mounts => success(mounts)) }
 

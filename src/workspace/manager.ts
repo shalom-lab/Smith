@@ -11,9 +11,9 @@ export class WorkspaceManager<Binding> implements Manager<Binding> {
     return this.store.add({ ...record, name: record.name.trim() })
   }
 
-  update(id: string, { name }: { name: string }): Promise<Result<void>> {
+  update(workspaceId: string, { name }: { name: string }): Promise<Result<void>> {
     if (!name?.trim()) return Promise.resolve(failure("工作区名称不能为空", 400))
-    return this.store.update(id, { name: name.trim() })
+    return this.store.update(workspaceId, { name: name.trim() })
   }
 
   /** Only pass freshly allocated resources. The store must guard deletion of referenced workspaces. */
@@ -21,16 +21,16 @@ export class WorkspaceManager<Binding> implements Manager<Binding> {
     link: (workspace: W) => Promise<Result<T>>): Promise<Result<T>> {
     const created = await create().catch(error => failure(describe(error)))
     if (!created.ok) return created
-    const id = created.data.id
+    const workspaceId = created.data.id
     const linked = await Promise.resolve().then(() => link(created.data)).catch(error => failure(describe(error)))
     if (linked.ok) return linked
-    const cleanup = await this.delete(id).catch(error => failure(describe(error)))
-    return cleanup.ok ? linked : failure(linked.msg + "。待清理工作区 " + id + "：" + cleanup.msg, linked.code)
+    const cleanup = await this.delete(workspaceId).catch(error => failure(describe(error)))
+    return cleanup.ok ? linked : failure(linked.msg + "。待清理工作区 " + workspaceId + "：" + cleanup.msg, linked.code)
   }
 
-  delete(id: string) { return this.store.delete(id) }
+  delete(workspaceId: string) { return this.store.delete(workspaceId) }
 
-  get(id: string) { return this.store.get(id) }
+  get(workspaceId: string) { return this.store.get(workspaceId) }
   async list() {
     const records = await this.store.list()
     return records.ok ? success(records.data.map(({ id, name }) => ({ id, name }))) : records

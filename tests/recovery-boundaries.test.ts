@@ -352,7 +352,7 @@ test("batch queue commits once, survives restart and consumes independent turns 
   const records = value(await inputQueue.read("s"))
   assert.deepEqual(records.map(row => row.text), ["one", "two", "three"])
   assert.equal(new Set(records.map(row => row.id)).size, 3)
-  assert.ok(records.every(row => row.expectedModel?.modelName === route.modelName && row.taskId === null))
+  assert.ok(records.every(row => row.expectedModel?.modelId === route.modelId && row.taskId === null))
   value(await inputQueue.acknowledge("s", ["absent"]))
   value(await inputQueue.defer!("s", records.map(row => row.id)))
   assert.equal(writes, 2, "repeated maintenance must not rewrite identical records")

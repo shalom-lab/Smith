@@ -4,7 +4,7 @@ import type { Result } from "../interfaces/result.js"
 import type { McpCatalogOptions, McpToolClient } from "../interfaces/mcp.js"
 import type { Grant, ToolGrants } from "../interfaces/tools.js"
 import type { ToolRegistry } from "./registry.js"
-import { discoverMcpTools } from "./mcp.js"
+import { loadMcpCatalog } from "./mcp.js"
 import { ToolPermissions } from "./permissions.js"
 
 type Entry = Parameters<ToolRegistry["registerCatalog"]>[0][number]
@@ -44,12 +44,12 @@ export class McpConnections {
   private install(registry: ToolRegistry, owner: AbortController, connection: Connection, entries: readonly Entry[]) {
     const result = registry.registerCatalog(entries, AbortSignal.any([owner.signal, connection.controller.signal]))
     if (result.ok) {
-      const ids = new Map<string, string>()
+      const registrationIds = new Map<string, string>()
       for (const tool of entries) {
-        const id = registry.registrationId(tool.name)
-        if (id) ids.set(tool.name, id)
+        const registrationId = registry.registrationId(tool.name)
+        if (registrationId) registrationIds.set(tool.name, registrationId)
       }
-      connection.registrations.set(registry, ids)
+      connection.registrations.set(registry, registrationIds)
     }
     return result
   }
@@ -87,7 +87,7 @@ export class McpConnections {
         return opened
       })
       controller.signal.throwIfAborted()
-      const catalog = await discoverMcpTools(namespace, client, controller.signal, { ...options, connectionSignal: controller.signal })
+      const catalog = await loadMcpCatalog(namespace, client, controller.signal, { ...options, connectionSignal: controller.signal })
       if (!catalog.ok) return catalog
       controller.signal.throwIfAborted()
       for (const [registry, owner] of this.registries) {

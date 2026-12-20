@@ -4,8 +4,8 @@ import { Smith, STALE_APPROVAL, failure, success } from 'smith-agent-harness'
 
 // #region model
 const binding = {
-  model: { providerId: 'local', modelName: 'demo' },
-  supportsTools: true,
+  model: { providerId: 'local', modelId: 'demo' },
+  capabilities: { tools: true, vision: false },
   budget: { window: 32000, reserve: 256, count: r => JSON.stringify(r).length },
   adapter: {
     async generate({ messages }) {

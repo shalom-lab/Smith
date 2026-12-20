@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { OpenAIResponsesAdapter, success, type Message } from "../src/index.js"
 
-const model = { providerId: "official", modelName: "fixture" }
+const model = { providerId: "official", modelId: "fixture" }
 const signal = new AbortController().signal
 const request = { model, messages: [{ role: "user" as const, content: "start" }], tools: [] }
 const baseUrl = "https://api.openai.com/v1"
@@ -37,7 +37,7 @@ test("Responses replays interleaved items and uses Smith's accepted call IDs for
   }
   assert.equal(items[0].phase, "commentary")
   assert.deepEqual(items[1], reasoning)
-  const changed = await adapter.generate({ ...request, model: { ...model, modelName: "other" }, messages }, signal)
+  const changed = await adapter.generate({ ...request, model: { ...model, modelId: "other" }, messages }, signal)
   assert.ok(changed.ok)
   assert.ok(!JSON.stringify(requests[2]).includes(reasoning.encrypted_content))
 })

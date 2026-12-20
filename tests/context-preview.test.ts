@@ -8,7 +8,7 @@ import {
 
 function value<T>(result: Result<T>) { assert.ok(result.ok, result.msg); return result.data }
 function binding(name: string, window: number, generate: ModelBinding["adapter"]["generate"]): ModelBinding {
-  return { model: { providerId: "fixture", modelName: name }, adapter: { generate }, supportsTools: true,
+  return { model: { providerId: "fixture", modelId: name }, adapter: { generate }, capabilities: { tools: true, vision: false },
     budget: { window, reserve: 1000, unit: "bytes", monotonic: true,
       count: request => Buffer.byteLength(JSON.stringify(request), "utf8") } }
 }
@@ -74,14 +74,14 @@ test("previewing a paged conversation reads the needed pages and leaves the pers
 
 test("managed previews honor model changes, read cancellation, and deleted sessions", async () => {
   const sessions = new MemorySessions(), chats = new SessionManager(new MemoryStorage(), sessions)
-  const chat = value(await chats.create({ providerId: "fixture", modelName: "alpha" }))
+  const chat = value(await chats.create({ providerId: "fixture", modelId: "alpha" }))
   const model = (name: string) => binding(name, name === "alpha" ? 16_000 : 64_000, async () => { throw Error("unexpected generate") })
   let entered!: () => void, unblock!: () => void, blocking = false
   const started = new Promise<void>(r => { entered = r }), gate = new Promise<void>(r => { unblock = r })
   const smith = new Smith({ sessions, currentModel: () => model("alpha"), sessionModels: {
     directory: chats, resolve: async selection => {
       if (blocking) { entered(); await gate }
-      return success(model(selection.modelName))
+      return success(model(selection.modelId))
     }
   } })
   const options = { sessionId: chat.id, systemPrompt: "" }

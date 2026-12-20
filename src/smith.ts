@@ -46,14 +46,19 @@ export class Smith {
   async resolveSessionModel(sessionId: string, signal: AbortSignal) {
     const models = this.options.sessionModels
     if (!models) return success(this.model())
-    const selected = await models.directory.getModel(sessionId)
+    let selected = await models.directory.getModel(sessionId)
     signal.throwIfAborted()
     if (!selected.ok) return selected
+    if (!selected.data && models.getDefault) {
+      selected = await models.getDefault()
+      signal.throwIfAborted()
+      if (!selected.ok) return selected
+    }
     if (!selected.data) return success(this.model())
-    const { providerId, modelName } = selected.data
-    const binding = await models.resolve({ providerId, modelName }, signal)
+    const { providerId, modelId } = selected.data
+    const binding = await models.resolve({ providerId, modelId }, signal)
     if (!binding.ok) return binding
-    if (binding.data.model.providerId !== providerId || binding.data.model.modelName !== modelName)
+    if (binding.data.model.providerId !== providerId || binding.data.model.modelId !== modelId)
       return failure("模型绑定与当前会话选择不一致")
     return binding
   }

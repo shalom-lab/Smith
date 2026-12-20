@@ -38,11 +38,11 @@ async function evaluate(phase, file) {
     const owner = new MemoryOwnership()
     const sessions = new StoredSessions(storage, undefined, owner)
     const plans = new PlanStore(storage, owner)
-    const { SMITH_BASE_URL: baseUrl, SMITH_MODEL_NAME: modelName, SMITH_API_PROTOCOL: protocol } = process.env
-    if (!baseUrl || !modelName) throw Error("请配置 SMITH_BASE_URL 和 SMITH_MODEL_NAME")
+    const { SMITH_BASE_URL: baseUrl, SMITH_MODEL_NAME: modelId, SMITH_API_PROTOCOL: protocol } = process.env
+    if (!baseUrl || !modelId) throw Error("请配置 SMITH_BASE_URL 和 SMITH_MODEL_NAME")
     if (protocol && !["chat-completions", "responses"].includes(protocol)) throw Error("SMITH_API_PROTOCOL 无效")
     const adapter = createOpenAIAdapter({ baseUrl, getApiKey: () => process.env.SMITH_API_KEY, timeoutMs: 60000 }, protocol || undefined)
-    const binding = { adapter, model: { providerId: "eval", modelName }, supportsTools: true,
+    const binding = { adapter, model: { providerId: "eval", modelId }, capabilities: { tools: true, vision: false },
       budget: { window: 64000, reserve: 4096, count: req => Buffer.byteLength(JSON.stringify(req)) } }
     const smith = new Smith({ sessions, currentModel: () => binding })
     value(registerPlanTool(smith.registry, plans))
@@ -103,7 +103,7 @@ async function evaluate(phase, file) {
       finalPlanCompleted: plan.steps.length > 0 && plan.steps.every(step => step.status === "completed"),
       finished: result.ok && result.data.status === "done"
     }
-    console.log(JSON.stringify({ modelName,
+    console.log(JSON.stringify({ modelId,
       roundsBeforeCrash: before.rounds, finalTaskRounds: final.rounds, tiers,
       planBeforeCrash: originalPlan.steps, finalPlan: plan.steps, checks }, null, 2))
     if (!result.ok) throw Error(result.msg)

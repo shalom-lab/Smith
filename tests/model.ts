@@ -19,9 +19,9 @@ const history: Message[] = [
   { role: "tool", callId: "a", result: success("A 文件") }
 ]
 const model: ModelBinding = {
-  model: { providerId: "p", modelName: "test", maxTokens: 1 },
+  model: { providerId: "p", modelId: "test", maxTokens: 1 },
   adapter: { async generate() { return success({ role: "assistant", content: "ok" }) } },
-  supportsTools: true,
+  capabilities: { tools: true, vision: false },
   budget: { window: 7, reserve: 1, count: request => request.messages.length + request.tools.length }
 }
 const compact = buildContext("system", history, tools, model)
@@ -33,7 +33,7 @@ assert(compact.data.model === model.model, "模型参数必须与计数器共用
 const smaller = { ...model, budget: { ...model.budget, window: 6 } }
 assert(!buildContext("system", history, tools, smaller).ok, "最近一次工具批次放不下时不可静默截断")
 
-const textOnly = buildContext("system", history, tools, { ...model, supportsTools: false })
+const textOnly = buildContext("system", history, tools, { ...model, capabilities: { tools: false, vision: false } })
 assert(textOnly.ok && textOnly.data.tools.length === 0, "纯聊天模型应隐藏工具定义")
 assert(textOnly.data.messages.every(m => m.role !== "tool" && !(m.role === "assistant" && m.calls)),
   "纯聊天模型不应收到工具协议字段")

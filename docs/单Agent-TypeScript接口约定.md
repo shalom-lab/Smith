@@ -49,25 +49,27 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 
 - `ConfigManager.get/set/remove` 管理应用 JSON 设置，成功写入和删除会发布 `config_changed`。模型服务配置归 `ProviderManager`，可复用的提示词文本归 `PromptManager`。
 - `OPENAI_COMPATIBLE_PRESETS` 为 CLI、Web、Tauri 提供只读配置模板，每项包含 `id`、`name`、`baseUrl`、`protocol`。OpenAI 预设使用 `responses`，DeepSeek 和 OpenRouter 预设使用 `chat-completions`。保存连接时可另行选择协议并分配独立的提供方 ID。模型目录按需查询。[提供方预设](../src/config/provider-presets.ts)
+- `getProviderPresets()` 还提供免密的 Ollama 模板。宿主可按 ID 排序并插入自己的模板。模型请求失败时用 `classifyModelError(result)` 判断原因。[用法与兼容范围](../CHANGELOG.md)
 - `new PromptManager(storage, owner?, events?, kind?)` 的 `kind` 默认为 `"system"`。另建 `"user"` 实例可管理快捷输入。两类目录共享 `create/update/delete/list/get/setDefault/getDefault` 接口，各有存储键和默认项。删除默认项后 `getDefault()` 返回空值，直到宿主再指定默认项。[预设目录](../src/config/prompts.ts)
-- `ProviderManager.test(config, signal)` 将同一个有效信号传给 `CredentialResolver(ref, providerId, signal?)` 和 `ConnectionProbe(info, apiKey, signal)`。配置 `timeoutMs` 后，读凭据和探测共用这段时间。旧的双参数凭据解析器仍可直接注入。取消或超时会立即结束等待，迟到的凭据无法触发探测。`saveAfterTest` 只在测连成功后提交。宿主升级时，可用 `importExisting(config)` 离线导入原来已经保存的配置，此操作校验结构、保留当前默认选项，并对已存在或已删除的 ID 返回 409。持久化记录可保存不透明的 `credentialRef`。UI 获取的 `ProviderInfo` 带 `hasCredential`。宿主通过 `connect` 组装 Adapter。默认 Provider、模型可通过 `setDefault/getDefault` 管理。
-- `ProviderInput.protocol` 可省略。读取旧配置时，`ProviderInfo.protocol` 返回按根地址确定的协议。显式指定的协议优先。`createOpenAIAdapter(options, info.protocol)` 按选定协议处理对话与工具调用。两种适配器均提供 `listModels(signal)`。需要验证所选模型能否回复文本时，宿主显式调用 `testModel({ model, adapter }, signal)`。它发送一次独立的生成请求，可能产生费用。[模型协议](../src/model/openai-protocol.ts) · [对话测试](../src/model/test-model.ts)
-- `ProviderInput.textOnlyModels` 可指定按纯文本模式运行的模型 ID，必须是 `models` 的子集且无重复。已有连接缺省时，`ProviderInfo.textOnlyModels` 返回空数组。宿主根据当前选中的模型构造 `ModelBinding.supportsTools`，以便内核在该模型的请求中省略工具声明。[提供方配置](../src/config/providers.ts)
+- `ProviderPreset.id` 选模板（如 `deepseek`）。`ProviderConfig.id` 是保存后的连接 ID（如 `deepseek-my`），用于 `get(providerId)` 和 `remove(providerId)`。`ModelDefinition.id` 是传给服务商的调用 ID（如 `deepseek-chat`）。`setDefault(providerId, modelId)` 同时指定连接和模型。`sessionId` 只标识会话。
+- `ProviderManager.test(config, signal)` 将同一个有效信号传给 `CredentialResolver(ref, providerId, signal?)` 和 `ConnectionProbe(info, apiKey, signal)`。配置 `timeoutMs` 后，读凭据和探测共用这段时间。旧的双参数凭据解析器仍可直接注入。取消或超时会立即结束等待，迟到的凭据无法触发探测。`save` 新建和改连接先测连。只改显示名称时允许离线保存。编辑或删除时带上原来的 `expectedRevision`，版本冲突返回 409。[保存示例](../CHANGELOG.md#离线改名和版本冲突)宿主升级时，可用 `importExisting(config)` 离线导入原来已经保存的配置，此操作校验结构、保留当前默认选项，并对已存在或已删除的 ID 返回 409。持久化记录可保存不透明的 `credentialRef`。UI 获取的 `ProviderInfo` 带 `hasCredential`。宿主通过 `bind(selection, create, signal)` 提供适配器和预算。默认 Provider、模型可通过 `setDefault/getDefault` 管理。
+- `ProviderConfig.protocol` 可省略。读取旧配置时，`ProviderInfo.protocol` 返回按根地址确定的协议。显式指定的协议优先。`createOpenAIAdapter(options, info.protocol)` 按选定协议处理对话与工具调用。两种适配器均提供 `listModels(signal)`。需要验证所选模型能否回复文本时，宿主显式调用 `testModel({ model, adapter }, signal)`。它发送一次独立的生成请求，可能产生费用。[模型协议](../src/model/openai-protocol.ts) · [对话测试](../src/model/test-model.ts)
+- 模型的 `id` 用于调用，`name` 是用户别名，空值回退到 ID。模型 `protocol` 缺省时继承连接协议。`capabilities.tools` 默认开启，`capabilities.vision` 默认关闭，也可以通过 `inputModalities` 声明图片输入。`run`、`send`、`inputQueue.add` 和 `context.previewUsage` 接受原来的字符串或 `{ text, images }`。推理强度和结构化输出可通过 `bind` 第四个参数设置。[图文与结构化输出](../CHANGELOG.md#图文与结构化输出) 可用 `contextWindowTokens` 和 `maxOutputTokens` 限制窗口及回复长度。[配置示例](../CHANGELOG.md)
 - `LLMAdapter.generate(request, signal, onTextDelta?)` 返回 `Promise<Result<Reply>>`。Runtime 校验所有适配器返回的 Result 和 assistant 回复，再加入正式历史。assistant 的 `calls` 含 `id/name/args`，tool 用 `callId` 回填 Result。有截断标记的回复禁止发起工具。兼容服务适配器把同一取消信号传给 `getApiKey(signal)` 和请求，`timeoutMs` 包括等待凭据的时间。[回复校验](../src/model/reply.ts)
-- `currentModel()` 提供完整 `ModelBinding`，包括 `model`、`adapter`、`supportsTools` 和 `budget`。配置 `SmithOptions.sessionModels` 后，每次请求从会话目录读取所选标识，再通过 `resolve(selection, signal)` 获取绑定。未指定会话模型时使用宿主默认值。已经选择的模型无法解析或返回的标识不匹配时，本次请求失败。`open({currentModel})` 可为角色显式固定绑定。[模型选择用法](创建与运行Agent.md#在同一段聊天里切模型)
+- `currentModel()` 提供完整 `ModelBinding`，包括 `model`、`adapter`、`capabilities.tools` 和 `budget`。配置 `SmithOptions.sessionModels` 后，每次请求从会话目录读取所选标识，再通过 `resolve(selection, signal)` 获取绑定。未指定会话模型时优先读取可选的 `sessionModels.getDefault()`，没有选择才使用宿主默认值。已经选择的模型无法解析或返回的标识不匹配时，本次请求失败。`open({currentModel})` 可为角色显式固定绑定。[模型选择用法](创建与运行Agent.md#在同一段聊天里切模型)
 - `buildContext` 使用绑定的 `budget.count(request)` 计算系统指令、消息和当前工具定义占用的窗口。当前任务的原始输入、steer 补充和必要的最近工具交换超限时返回错误。可通过 `createSummarizingContextBuilder(summarize)` 总结已经裁去的完整旧轮次，摘要也须满足本次请求预算；两种策略都保留正式历史。[Provider](../src/config/providers.ts) · [模型接口](../src/model/adapter.ts) · [上下文](../src/model/context.ts) · [摘要策略](../src/model/summary.ts)
 
 ## 正式会话与消息
 
 `Budget.unit` 可为 `tokens`、`bytes` 或 `units`。现有未声明单位的计数器显示为宿主计量单位。`ContextUsage` 给出 `used/window/usedPercent/reserved/remaining/breakdown`，`estimated` 标记本地估算。运行中订阅 `context_ready` 即可接收快照，重开实例后用 `context.getUsage()` 查询同一会话。宿主可用 `contextSections` 提供可信任务指导或带来源分类的参考材料。[用量接口与草稿预估](创建与运行Agent.md#查看发给模型的上下文占用)
 
-`SessionStore.load/save` 是完整会话的读写接口。宿主可以另外实现一组分页方法。`loadRecent` 读取带 `historyOffset` 的消息后缀，`prependHistory` 在同一对象上补入上一页，`saveRecent` 提交运行状态和追加消息，`archivedCallIds` 提供跨页去重所需的工具调用标识。运行时要求四个方法全部实现或全部省略。只实现部分方法时，任务读写返回 400 并列出缺失方法。宿主可以在装配时调用 `sessionPaging(store)`，成功结果中的 `data` 为分页仓库或 `null`（完整快照）。单独查询会话状态仍可只提供 `loadRecent`。历史检索还可使用 `readPreviousHistoryPage(id, snapshot, beforeOffset)` 逐页读取同一快照，释放已经扫描的正文。修改旧消息使用完整读写接口。[会话契约](../src/session/store.ts)
+`SessionStore.load/save` 是完整会话的读写接口。宿主可以另外实现一组分页方法。`loadRecent` 读取带 `historyOffset` 的消息后缀，`prependHistory` 在同一对象上补入上一页，`saveRecent` 提交运行状态和追加消息，`archivedCallIds` 提供跨页去重所需的工具调用标识。运行时要求四个方法全部实现或全部省略。只实现部分方法时，任务读写返回 400 并列出缺失方法。宿主可以在装配时调用 `sessionPaging(store)`，成功结果中的 `data` 为分页仓库或 `null`（完整快照）。单独查询会话状态仍可只提供 `loadRecent`。历史检索还可使用 `readPreviousHistoryPage(sessionId, snapshot, beforeOffset)` 逐页读取同一快照，释放已经扫描的正文。修改旧消息使用完整读写接口。[会话契约](../src/session/store.ts)
 
 当预算计数器保证插入消息后计数单调不减时，宿主可声明 `Budget.monotonic: true`。默认上下文构建器据此在确定窗口后结束读取。未声明该性质的计数器保留全量选取语义；宿主注入的 `ContextBuilder`（包括摘要器）获得完整历史的独立副本。[预算与分页选取](../src/model/context.ts)
 
 `SessionManager(metadataStorage, sessions, prompts?, resources?, events?)` 管理目录，`StoredSessions` 校验并保存运行快照。新建会话时将系统模板文本复制入 `Session.prompt`。修改模板只影响后续创建或显式 `applyPrompt(sessionId, templateId)` 的会话。修改提示词或编辑消息要求会话空闲。宿主可以把 `PlanStore` 等 `SessionResource` 加入 `resources`，会话删除时在共享锁内先清理关联数据。[会话管理](../src/session/manager.ts)
 
-`setModel(id, providerId, modelName)` 在目录中保存当前聊天的模型覆盖，`setModel(id, null)` 清除覆盖，两者均可在执行期间使用。`getModel(id)` 返回 `Result<ProviderSelection | null>`。目录中缺少完整选择时返回 `null`。实际变更成功后，经注入的事件总线发出带 `sessionId` 的 `session_model_changed`。`getSessionStatus(sessions, id)` 只读最新检查点并返回待办或执行状态，供宿主重建交互界面。[状态接口](../src/session/status.ts)
+`setModel(sessionId, providerId, modelId)` 在目录中保存当前聊天的模型覆盖，`setModel(sessionId, null)` 清除覆盖，两者均可在执行期间使用。`getModel(sessionId)` 返回 `Result<ModelSelection | null>`。目录中缺少完整选择时返回 `null`。实际变更成功后，经注入的事件总线发出带 `sessionId` 的 `session_model_changed`。`getSessionStatus(sessions, sessionId)` 只读最新检查点并返回待办或执行状态，供宿主重建交互界面。[状态接口](../src/session/status.ts)
 
 `getHistory` 返回带稳定 ID 的正式消息，旧数据在共享锁内补齐 ID。`addMessage/addMessages/deleteMessage/clearMessages` 操作同一份正式历史。删除一条工具结果会同时删除对应的 assistant 调用批次和结果，保留其他回合的有效配对。应用可将相同方法接到界面、快捷指令或受限工具上。[会话管理](../src/session/manager.ts)
 
@@ -77,7 +79,9 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 
 | 场景 | 实际签名或调用点 |
 | --- | --- |
-| 本地工具 | `register(name, description, zodSchema, handler, preHook?, capabilities?)` |
+| 声明式工具 | `defineTool({ name, title?, description, inputSchema, outputSchema?, execute })`，条件写入使用 `prepare` 和 `executeApproved` 替换 `execute`。单个工具用 `register(definition)` |
+| 成组安装本地工具 | `registerGroup({ category, tools })` 原子安装并返回 `Result<{ dispose(): void }>`。[示例](创建与运行Agent.md#自定义工具) |
+| 位置参数形式 | `register(name, description, zodSchema, handler, preHook?, capabilities?)` |
 | 需要具体预览的写操作 | `registerGuarded(name, description, zodSchema, { revision?, prepare, executeApproved }, capabilities?)` |
 | 只读核实已派发的外部操作 | `registerOutcomeCheck(name, check)` |
 | 按模块安装内核工具 | `registerHistoryTools`、`registerStatusTool`、`registerDiagnosticsTool`、`registerModelCatalogTool`、`registerPromptPresetTools` 均返回 `Result<void>`。每组原子注册，来源为 `builtin`。[参数与作用域](../ARCHITECTURE.md#工具如何暴露校验与审批) |
@@ -88,6 +92,8 @@ export async function readPreference(storage: IStorage): Promise<Result<JsonValu
 | 计划扩展 | `registerPlanTool(registry, plans)` 接受 `new PlanStore(storage, ownership)`，也可使用原有的三个参数。宿主按需授予 `plan` |
 
 宿主使用 `{ sessionId, taskId }` 标识工具所属任务。注册表兼容旧参数 `executionId`，两个标识冲突时返回 400。注册表将同时包含两个同值字段的 `BoundExecutionScope` 传给 `prepare(args, signal, execution?)`、工具执行上下文以及 `checkOutcome(args, operationId, signal, execution?)`。审批绑定预览时的会话和执行，跨任务核实回执使用原操作保存的任务 ID。旧版审批令牌、文件回执和待核实记录沿用 `executionId` 存储字段。旧回执未记录该 ID 时，检查器收到 `undefined`；依赖作用域的检查器应保留待核实状态。
+
+`ToolInfo` 提供 `title`、`readOnly`、`capabilities` 与 `approvalKind`。后者区分 `none`、`invocation`、`conditional`。是否需要询问由当前授权决定。模型请求中的工具定义只含 `name`、`description` 和 `inputSchema`。直接实现 `ScopedTools` 的宿主可以在启动处理器时调用 `ToolInvocation.onStart`，并用 `denied` 核对本任务已拒绝的调用。
 
 模型适配器将工具参数 JSON 解析成值。对于 `register` 注册的工具，执行器用该工具的 Zod Schema 校验值，通过后把解析好的参数交给可选的 `preHook`。只有前置条件通过才执行 `handler`。这些检查随调用自动运行。
 
@@ -117,7 +123,7 @@ export function submitAnswers(runtime: AgentRuntime, callId: string, answers: An
 - `ask_user` 接受一组题目。文本答案为 `{questionId, text}`，选择答案为 `{questionId, optionIds, otherText?}`。人类回答和角色回答共用结构及选项校验，未填写的可选字段在保存前移除。单选自填可替代已有选项，多选自填可补充选项。问题用 callId 恢复，每题按 questionId 核对。
 - `Outcome` 区分 `done`、`truncated`、`waiting_user_reply` 和 `waiting_approval`。截断且已有正文时，历史消息带有 `stopReason: "length"`，工具调用会被丢弃。提交答案调用 `resume`，审批用 `approve/deny`。保存待办后才发布等待事件。
 - `stop()` 会结束对上下文构造器和模型回复的等待，保留正式历史和已接收的输入。排队任务使用新的运行信号。`inputQueue.drain()` 遇到已持久化并结束的失败任务时继续后续独立任务，并向调用方返回首个错误。存储拒绝记下输入时，原项留下待恢复。宿主传入的外部 `abortSignal` 取消该实例的后续工作，包括新的补充和排队输入。
-- Runtime 在向 handler 派发前保存 `operationId` 与调用快照。中断后通过 `operations.check(id)` 只读核实。`completed` 回填历史，`not_completed` 与 `unknown` 保留记录供用户决定。`operations.retry(id)` 显式发起一次新调用，保留旧操作的核实入口，并关联重试调用和实际派发 ID。等待重试审批时若原操作已核实完成，旧预览失效。[恢复回归](../tests/interaction.ts)
+- Runtime 在向 handler 派发前保存 `operationId` 与调用快照。中断后通过 `operations.check(operationId)` 只读核实。`completed` 回填历史，`not_completed` 与 `unknown` 保留记录供用户决定。`operations.retry(operationId)` 显式发起一次新调用，保留旧操作的核实入口，并关联重试调用和实际派发 ID。等待重试审批时若原操作已核实完成，旧预览失效。[恢复回归](../tests/interaction.ts)
 
 ## 事件、日志与多 Agent 扩展
 

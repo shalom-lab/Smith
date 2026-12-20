@@ -3,9 +3,9 @@ import type { MemoryEntry, MemoryOptions, MemoryOwner, MemoryScope, VectorIndex 
 
 export async function owners(options: MemoryOptions, sessionId: string): Promise<MemoryOwner[]> {
   const result: MemoryOwner[] = [{ scope: "session", id: sessionId }]
-  const ids = await options.resolve?.(sessionId)
-  if (ids?.projectId) result.push({ scope: "project", id: ids.projectId })
-  if (ids?.userId) result.push({ scope: "user", id: ids.userId })
+  const scopeIds = await options.resolve?.(sessionId)
+  if (scopeIds?.projectId) result.push({ scope: "project", id: scopeIds.projectId })
+  if (scopeIds?.userId) result.push({ scope: "user", id: scopeIds.userId })
   return result
 }
 

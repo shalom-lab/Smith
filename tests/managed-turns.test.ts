@@ -5,13 +5,13 @@ import { countConversationProgress, Smith, Orchestrator, SessionManager, MemoryS
   type LLMAdapter, type ModelBinding, type Result } from "../src/index.js"
 
 const budget = { window: 16000, reserve: 500, count: () => 10 }
-const route = { providerId: "fixture", modelName: "one" }
+const route = { providerId: "fixture", modelId: "one" }
 function value<T>(result: Result<T>): T {
   assert.ok(result.ok, result.msg)
   return result.data
 }
-function binding(generate: LLMAdapter["generate"], name = route.modelName): ModelBinding {
-  return { budget, model: { ...route, modelName: name }, supportsTools: true, adapter: { generate } }
+function binding(generate: LLMAdapter["generate"], name = route.modelId): ModelBinding {
+  return { budget, model: { ...route, modelId: name }, capabilities: { tools: true, vision: false }, adapter: { generate } }
 }
 
 test("old managed handles cannot run or leave queued input after deletion; direct Smith sessions still start lazily", async () => {

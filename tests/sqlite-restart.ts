@@ -17,7 +17,7 @@ async function runPhase(mode: string, file: string) {
     const sessions = new StoredSessions(opened.data, undefined, new MemoryOwnership())
     let runtime: AgentRuntime
     const binding: ModelBinding = {
-      model: { providerId: "test", modelName: "fixture" }, supportsTools: true,
+      model: { providerId: "test", modelId: "fixture" }, capabilities: { tools: true, vision: false },
       budget: { window: 16000, reserve: 256, monotonic: true, count: r => JSON.stringify(r).length },
       adapter: { async generate(request) {
         if (mode.startsWith("crash-")) {

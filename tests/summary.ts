@@ -23,7 +23,7 @@ const prompt = "active system prompt"
 
 for (const supportsTools of [true, false]) {
   test("summarizes only omitted complete turns with supportsTools=" + supportsTools, async () => {
-    const binding: ModelBinding = { budget, supportsTools, model: { modelName: "m", providerId: "p", maxTokens: 24 },
+    const binding: ModelBinding = { budget, capabilities: { tools: supportsTools, vision: false }, model: { modelId: "m", providerId: "p", maxTokens: 24 },
       adapter: { async generate() { throw new Error("local test must not call an LLM") } } }
     const baseline = buildContext(prompt, history, tools, binding)
     assert(baseline.ok)

@@ -16,6 +16,8 @@ export interface IStorage {
   /** 读取一个键。读取成功但键不存在时，返回成功结果，data 为 null。 */
   get(key: string): Promise<Result<JsonValue | null>>
   set(key: string, value: JsonValue): Promise<Result<void>>
+  /** 可选原子写入。仅当当前值与先前 get 的快照相同才写入，否则返回 409。null 包括不存在的键。 */
+  compareAndSet?(key: string, expected: JsonValue, value: JsonValue): Promise<Result<void>>
   remove(key: string): Promise<Result<void>>
   /** 可选能力。列出以指定文字开头的键，区分大小写。 */
   keys?(prefix: string): Promise<Result<string[]>>

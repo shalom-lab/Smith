@@ -27,7 +27,7 @@ test("a follow-up in a reopened chat can locate the article from the previous la
   let step = 0
   function host() {
     const smith = new Smith({ sessions, currentModel: () => ({
-      model: { providerId: "fixture", modelName: "editor" }, supportsTools: true,
+      model: { providerId: "fixture", modelId: "editor" }, capabilities: { tools: true, vision: false },
       budget: { window: windowBytes, reserve, count, monotonic: true },
       adapter: { async generate(request) {
         assert.ok(count(request) <= windowBytes - reserve)
@@ -87,7 +87,7 @@ test("compact history keeps confirmed paths and failure status while leaving pri
   ]
   for (const supportsTools of [true, false]) {
     const selection: ModelBinding = {
-      model: { providerId: "fixture", modelName: "test" }, supportsTools,
+      model: { providerId: "fixture", modelId: "test" }, capabilities: { tools: supportsTools, vision: false },
       adapter: { continuationScope: () => "connection", async generate() { return failure("unused") } },
       budget: { window: 4096, reserve: 500, count }
     }

@@ -15,9 +15,15 @@
 | `ToolRegistry.scope(grants, policy)` | 生成 `ScopedTools`，供运行时列举、发现和调用工具。网络、删除能力还受会话策略约束 |
 | `OperationContext` | 处理函数通过 `operationId` 识别副作用，通过 `execution` 获取会话和任务范围；`invoke` 用于授权范围内的嵌套调用 |
 
+## 本地业务工具
+
+`defineTool` 为 `execute(args, ctx)` 推导参数类型。需要对资源版本做条件提交时，改用一对 `prepare(args, ctx)` 和 `executeApproved(args, token, ctx)`。可选的 `outputSchema` 校验成功结果中的 `data`。`registry.register(definition)` 安装单个工具，`registry.registerGroup({ category, tools })` 原子安装本地工具组，成功结果的 `data.dispose()` 可卸载本次安装。
+
+`allowToolDiscovery: false` 关闭工具检索和展开。`allowAskUser: false` 独立关闭主动提问。界面用 `tool_call` 标记调用请求，用 `tool_start` 标记处理器启动，按 `callId` 关联进度与结果。
+
 ## 调用确认与变更审批
 
-本地普通工具和 MCP 工具配置为 `ask` 时，运行时先展示工具名和 JSON 参数。批准后会核对工具注册实例、执行范围和参数，再通过普通执行路径调用工具。重新注册或重连后需重新确认。参数确认只约束调用内容，资源版本由下面的受控工具核对。
+本地普通工具和 MCP 工具配置为 `ask` 时，运行时先校验参数，再展示工具名和实际使用的 JSON 参数。批准后会核对工具注册实例、执行范围和参数，再通过普通执行路径调用工具。重新注册或重连后需重新确认。参数确认只约束调用内容，资源版本由下面的受控工具核对。
 
 ## 写入审批
 

@@ -7,12 +7,21 @@ import { registerHistoryTools } from "../src/tools/history.js"
 import { registerStatusTool } from "../src/tools/host-services.js"
 import { registerPlanTool, type PlanStore } from "../src/tools/plan.js"
 import { registerPromptPresetTools } from "../src/tools/prompt-presets.js"
+import { defineTool } from "../src/tools/definition.js"
 import type { Grant } from "../src/tools/registry.js"
 import { registerFileTools } from "../src/tools/workspace.js"
 import type { WorkspaceFiles } from "../src/workspace/files.js"
 
 export const metric = z.enum(["characters", "lines"])
 const statsSchema = z.strictObject({ text: z.string(), metric })
+
+const textStats = defineTool({
+  name: "text_stats", title: "文本统计", description: "统计文本的 Unicode 码点数或行数",
+  category: "text", readOnly: true, inputSchema: statsSchema, outputSchema: z.string(),
+  execute: ({ text, metric }) => success(metric === "characters"
+      ? `字符数（Unicode 码点）：${Array.from(text).length}`
+      : `行数：${text ? text.split(/\r\n|\n|\r/).length : 0}`)
+})
 
 export function installTools(smith: Smith, plans: PlanStore, prompts: PromptManager,
   files?: WorkspaceFiles): Result<Map<string, Grant>> {
@@ -27,10 +36,7 @@ export function installTools(smith: Smith, plans: PlanStore, prompts: PromptMana
     const result = install()
     if (!result.ok) return result
   }
-  const stats = registry.register("text_stats", "统计文本的 Unicode 码点数或行数", statsSchema,
-    async ({ text, metric }) => success(metric === "characters"
-      ? `字符数（Unicode 码点）：${Array.from(text).length}`
-      : `行数：${text ? text.split(/\r\n|\n|\r/).length : 0}`), undefined, { category: "text" })
+  const stats = registry.register(textStats)
   if (!stats.ok) return stats
 
   const grants = new Map<string, Grant>([["text_stats", "resident"], ["save_memory", { visibility: "resident", permission: "ask" }]])

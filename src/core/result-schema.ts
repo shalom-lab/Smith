@@ -1,9 +1,9 @@
 import { z } from "zod"
 import { failure } from "./result.js"
-import type { Result } from "../interfaces/result.js"
+import { modelErrorKinds, type Result } from "../interfaces/result.js"
 
 export const failedResultSchema = z.object({
-  ok: z.literal(false), code: z.number().refine(code => code !== 0),
+  ok: z.literal(false), errorKind: z.enum(modelErrorKinds).optional().catch(undefined), code: z.number().refine(code => code !== 0),
   data: z.null(), msg: z.string(), notifyType: z.enum(["toast", "alert"])
 })
 

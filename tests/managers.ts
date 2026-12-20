@@ -43,24 +43,28 @@ const providers = new ProviderManager(storage, async (value, id) => {
   assert(info.id === "test" && apiKey === key && signal === received, "incorrect probe inputs")
   return reject ? failure(key) : success(undefined)
 })
-const input = { id: "test", name: "example", baseUrl: "https://example.invalid/v1", models: ["test-model"], credentialRef: ref }
-data(await providers.saveAfterTest(input, signal))
+const input = { id: "test", name: "example", baseUrl: "https://example.invalid/v1", models: [{ id: "test-model" }], credentialRef: ref }
+data(await providers.save(input, signal))
 const publicRows = JSON.stringify(data(await providers.list()))
 assert(!publicRows.includes(ref) && !publicRows.includes(key), "public provider listing leaked secret or reference")
 assert(!JSON.stringify(data(await storage.get("smith:providers"))).includes(key), "credential persisted in public config")
-assert(data(await providers.connect("test", async (info, secret) => success(info.hasCredential && secret === key))), "cannot bind saved provider")
+const bound = data(await providers.bind({ providerId: "test", modelId: "test-model" }, (info, _, secret) => {
+  assert(info.hasCredential && secret === key, "cannot bind saved provider")
+  return { adapter: { async generate() { return failure("unused") } }, budget: { window: 100, reserve: 1, count: () => 1 } }
+}, signal))
+assert(bound.capabilities.tools && !bound.capabilities.vision, "default capabilities")
 data(await providers.setDefault("test", "test-model"))
 reject = true
-const failed = await providers.saveAfterTest({ ...input, models: ["replacement"] }, signal)
+const failed = await providers.save({ ...input, models: [{ id: "replacement" }] }, signal)
 assert(!failed.ok && !failed.msg.includes(key), "raw provider error leaked")
-assert(data(await providers.get("test"))?.models[0] === "test-model" && data(await providers.getDefault())?.modelName === "test-model", "failed probe changed existing config")
+assert(data(await providers.get("test"))?.models[0].id === "test-model" && data(await providers.getDefault())?.modelId === "test-model", "failed probe changed existing config")
 reject = false
-data(await providers.saveAfterTest({ ...input, models: ["replacement"] }, signal))
+data(await providers.save({ ...input, models: [{ id: "replacement" }] }, signal))
 assert(data(await providers.getDefault()) === null, "provider update left stale model selection")
 assert(!(await providers.setDefault("unknown", "replacement")).ok, "accepted unknown default")
 assert(!(await providers.test({ ...input, baseUrl: "https://u:pw@example.invalid" }, signal)).ok, "public endpoint included credentials")
 controller.abort()
-assert(!(await providers.saveAfterTest(input, signal)).ok, "cancelled probe persisted")
+assert(!(await providers.save(input, signal)).ok, "cancelled probe persisted")
 data(await providers.remove("test"))
 assert(data(await providers.list()).length === 0, "provider not removed")
 
@@ -103,7 +107,7 @@ async function testInterruptedConnections() {
         if (stage === "probe") { entered(); await late }
         return success(undefined)
       })
-      const pending = manager.saveAfterTest({ ...input, timeoutMs: stop === "timeout" ? 20 : undefined }, cancellation.signal)
+      const pending = manager.save({ ...input, timeoutMs: stop === "timeout" ? 20 : undefined }, cancellation.signal)
       await started
       if (stop === "cancel") cancellation.abort()
       const result = await pending
@@ -137,7 +141,7 @@ const selectable = new ProviderManager(settingsStore, async () => success(key),
 data(await settings.set("test-private-setting", "test-private-value"))
 data(await templates.create({ name: "private-name", content: "test-private-prompt" }))
 const signal2 = new AbortController().signal
-data(await selectable.saveAfterTest(input, signal2))
+data(await selectable.save(input, signal2))
 data(await selectable.setDefault("test", "test-model"))
 settingsStore.rejectWrites = true
 assert(!(await templates.create({ name: "new", content: "text" })).ok && !(await selectable.remove("test")).ok &&
@@ -156,7 +160,7 @@ assert(seen.every(event => event.type === "status_change") &&
 for (const action of ["remove", "replace", "recreate", "other", "create-delete"] as const) {
   const store = new MemoryStorage()
   if (action !== "create-delete") {
-    data(await store.set("smith:providers", { providers: [input], selection: { providerId: input.id, modelName: input.models[0] } }))
+    data(await store.set("smith:providers", { providers: [input], selection: { providerId: input.id, modelId: input.models[0].id } }))
   }
   const bus = new EventBus()
   let committed = 0
@@ -170,14 +174,14 @@ for (const action of ["remove", "replace", "recreate", "other", "create-delete"]
     return success(undefined)
   }, undefined, bus)
   const peer = new ProviderManager(store, async () => success(key), async () => success(undefined))
-  const saving = old.saveAfterTest({ ...input, name: "slow" }, signal2)
+  const saving = old.save({ ...input, name: "slow", baseUrl: "https://changed.invalid/v1" }, signal2)
   await started
   if (action === "remove" || action === "recreate") data(await peer.remove(input.id))
-  if (action === "recreate") data(await peer.saveAfterTest(input, signal2))
-  if (action === "replace") data(await peer.saveAfterTest({ ...input, name: "newer" }, signal2))
-  if (action === "other") data(await peer.saveAfterTest({ ...input, id: "another" }, signal2))
+  if (action === "recreate") data(await peer.save(input, signal2, { expectedRevision: null }))
+  if (action === "replace") data(await peer.save({ ...input, name: "newer" }, signal2))
+  if (action === "other") data(await peer.save({ ...input, id: "another" }, signal2))
   if (action === "create-delete") {
-    data(await peer.saveAfterTest(input, signal2))
+    data(await peer.save(input, signal2))
     data(await peer.remove(input.id))
     const deleted = JSON.stringify(data(await store.get("smith:providers")))
     data(await peer.remove(input.id))

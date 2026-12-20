@@ -3,7 +3,7 @@ import { saveSession } from "./session-io.js"
 import { failure, success } from "../core/result.js"
 import { markOperation } from "./operations.js"
 import type { RuntimeServices } from "./services.js"
-import { emitRuntime } from "./services.js"
+import { emitToolEvent, emitRuntime } from "./services.js"
 import { invokeDelegation, parseAnswers } from "./tool-builtins.js"
 import type { Result } from "../interfaces/result.js"
 import type { ToolCall } from "../interfaces/model.js"
@@ -40,6 +40,8 @@ export async function handleAskUser(
     if (!services.origin) return failure("缺少事件来源")
     const marked = await markOperation(services, state, call)
     if (!marked.ok) return marked
+    emitToolEvent(services, "tool_start", call, call.name)
+    signal.throwIfAborted()
     const reply = await invokeDelegation("ask_user.answer", parseAnswers,
       () => answer.call(delegation, responder, parsed.data, services.origin!, signal, services.tools.permission,
         state.toolScope && Object.freeze({ ...state.toolScope })))
@@ -51,6 +53,8 @@ export async function handleAskUser(
     setCheckpoint(state, { kind: "running" })
     return success({ status: "continued", result })
   }
+  emitToolEvent(services, "tool_start", call, call.name)
+  signal.throwIfAborted()
   const pending = { callId: call.id, questions: parsed.data.questions }
   setCheckpoint(state, { kind: "question", pending })
   const saved = await saveSession(services, state)

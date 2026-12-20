@@ -9,8 +9,8 @@ const defaultBudget: Budget = {
 /** Wrap a bare Budget for context builders that now require ModelBinding. */
 export function budgetBinding(budget: Budget, supportsTools = true): ModelBinding {
   return {
-    model: { providerId: "local", modelName: "budget" },
-    supportsTools,
+    model: { providerId: "local", modelId: "budget" },
+    capabilities: { tools: supportsTools, vision: false },
     budget,
     adapter: { async generate() { return failure("budget-only fixture") } }
   }
@@ -29,8 +29,8 @@ export function testBinding(
   return {
     adapter,
     budget: options.budget ?? defaultBudget,
-    model: options.model ?? { providerId: "test", modelName: "test" },
-    supportsTools: options.supportsTools ?? true,
+    model: options.model ?? { providerId: "test", modelId: "test" },
+    capabilities: { tools: options.supportsTools ?? true, vision: false },
     ...(options.routeKey !== undefined && { routeKey: options.routeKey })
   }
 }

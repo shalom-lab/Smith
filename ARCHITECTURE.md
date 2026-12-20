@@ -105,7 +105,7 @@ Provider 测连与持久化分两步进行。保存前会再次核对同一个 P
 
 Responses 适配器使用 `store: false`，从 Smith 会话历史构造每次请求。工具返回时按 `call_id` 配对；推理模型所需的加密续接数据随工具批次保存，只有原连接和模型可以取回。切换模型、转为纯文本对话或生成历史摘要时，内核会过滤这部分数据。CLI 按序列化字节估算预算，宿主也可以注入适合模型的 token 计数器。[Responses 适配器](src/model/openai-responses.ts) · [上下文构建](src/model/context.ts)
 
-提供方配置中的 `textOnlyModels` 可声明仅支持文本的模型。保存配置时，宿主可以用 `listModels` 验证模型目录；要验证某个模型能生成文本，可显式调用 `testModel(binding, signal)`，它会单独发送一条短消息。HTTP 错误报告请求路径和状态，并在服务端返回已识别的错误代码或参数时显示它们。[提供方管理](src/config/providers.ts) · [文本对话测试](src/model/test-model.ts)
+模型定义的 `capabilities.tools: false` 可关闭工具调用。保存配置时，宿主可以用 `listModels` 验证模型目录；要验证某个模型能生成文本，可显式调用 `testModel(binding, signal)`，它会单独发送一条短消息。HTTP 错误报告请求路径和状态，并在服务端返回已识别的错误代码或参数时显示它们。[提供方管理](src/config/providers.ts) · [文本对话测试](src/model/test-model.ts)
 
 一次对话可以产生远大于模型窗口的文件。下一轮追问时，默认上下文构建器先尝试带上完整历史。已完成的旧工具轮超出预算时，会尝试保留用户要求、最终回复和小型工具回执，例如成功写入的文件路径与版本。完整参数和正文仍留在会话与工作区里。宿主可授权 `search_history` 浏览近期发言，并用 `read_file` 分段回读文件。[长文件追问回归](tests/artifact-followup.ts)
 
@@ -166,6 +166,8 @@ CLI 按最近轮次向前取页，并为模型输出预留空间。当前轮的�
 
 ## 工具如何暴露、校验与审批
 
+本地工具使用 `defineTool` 描述参数与执行逻辑，`ToolRegistry.registerGroup` 复用注册表的原子安装和按安装实例卸载机制。注册、分类和会话授权分别生效。[自定义工具示例](docs/创建与运行Agent.md#自定义工具)
+
 内核为下列模块提供可选工具。宿主注册一组工具后，可以对组内每个工具分别授权。标记为 `discoverable` 时，模型先检索工具，再按需获取其参数定义。
 
 | 模块与注册入口 | 模型能做什么 | 范围 |
@@ -189,9 +191,9 @@ CLI 默认装配了会话、记忆、进度、用户快捷提示词和计划。�
 
 宿主用 `registry.list("file")` 查已安装的文件工具，用 `agent.listTools("file")` 查当前实例可发现的文件工具。模型用 `search_tools({ category: "file" })` 获取已授权的目录简卡，继续翻页时沿用分类和搜索词，选中具体工具后再展开参数。`createToolGrants` 能把类别规则和按名称的例外组合成实例或角色的授权；类别规则只覆盖创建授权时的注册实例。子 Agent 的实际可用范围仍取角色、父 Agent 与本次委派的交集。[按分类授权示例](docs/创建与运行Agent.md#按工具分类给角色授权)
 
-- **默认能力**　支持工具调用的模型可以看到 `search_tools`、`expand_tool`，以及默认开启的 `ask_user`。业务工具先注册到宿主的 `ToolRegistry`，再由 `smith.open({ grants, … })` 授予当前实例。模型要读取设置、日志或其他数据时，同样需要宿主提供并授权相应工具。[内建工具定义](src/tools/builtins.ts) · [运行时派发](src/runtime/tool-builtins.ts) · [工具注册表](src/tools/registry.ts)
+- **默认能力**　支持工具调用的模型可以看到 `search_tools`、`expand_tool`，以及默认开启的 `ask_user`。宿主可用 `allowToolDiscovery: false` 关闭前两项，用 `allowAskUser: false` 关闭提问。业务工具先注册到宿主的 `ToolRegistry`，再由 `smith.open({ grants, … })` 授予当前实例。模型要读取设置、日志或其他数据时，同样需要宿主提供并授权相应工具。[内建工具定义](src/tools/builtins.ts) · [运行时派发](src/runtime/tool-builtins.ts) · [工具注册表](src/tools/registry.ts)
 - **渐进披露**　`resident` 工具直接出现在模型请求中。`discoverable` 工具可先检索名称和说明，再展开本次执行需要的完整参数定义。`internal` 工具供已授权的工具在内部调用。`allow / ask / deny` 控制执行权限，`allowNetwork`、`allowDelete` 可进一步禁止声明了相应能力的工具。工具实际可访问的资源由宿主控制。[授权与可见性](src/tools/registry.ts)
-- **输入和输出**　本地工具用 Zod 定义参数，同时生成给模型的 JSON Schema。派发时先解析参数，普通工具可再用 `preHook` 校验当前业务条件。工具异步返回 `Promise<Result<T>>`，外层字段统一为 `ok / code / data / msg / notifyType`。成功时 `code = 0`，失败时 `data = null`。边界会校验返回形状，格式错误会成为该 `callId` 的失败结果。[Result 类型](src/core/result.ts) · [工具返回规范化](src/tools/results.ts)
+- **输入和输出**　本地工具用 Zod 定义参数，同时生成给模型的 JSON Schema。派发时先解析参数，普通工具可再用 `preHook` 校验当前业务条件。声明式工具返回 `Result<T>` 或 `Promise<Result<T>>`，可用 `outputSchema` 校验成功结果的数据，外层字段统一为 `ok / code / data / msg / notifyType`。成功时 `code = 0`，失败时 `data = null`。边界会校验返回形状，格式错误会成为该 `callId` 的失败结果。[Result 类型](src/core/result.ts) · [工具返回规范化](src/tools/results.ts)
 - **需要确认的写操作**　用 `registerGuarded` 注册，配上 `ask` 权限。`prepare` 只读地产生预览和版本标记，批准时复核授权，工具提交时须原子校验版本。目标变化后重新生成预览和 `approvalId`。若派发后发生中断，可通过 `operations.check(operationId)` 核实结果。结果不明时由宿主决定是否显式重试。[审批与恢复](tests/approval.ts) · [中断与重试](tests/interaction.ts)
 
 ## 对象与 ID 对照
@@ -203,7 +205,7 @@ CLI 默认装配了会话、记忆、进度、用户快捷提示词和计划。�
 | `mountId` / `workspaceId` | 一个目录在项目中的挂载标识 / 宿主给底层文件空间分配的标识 | 文件工具接受前者，宿主用后者找到 IndexedDB 空间、目录句柄或桌面文件驱动 |
 | `agentId` | 事件来源的 Agent，单 Agent 默认取 `sessionId`，子 Agent 取角色名 | 识别发言或执行的角色，同一角色可以有多个实例 |
 | `taskId` | 会话与工具共享的任务标识，旧工具仍可读取同值的 `executionId` | 补充输入、问答恢复、关联 Plan 步骤 |
-| `InputRoute` / `routeKey` | `{ providerId, modelName, routeKey? }`，标识会话绑定的模型路由 | 排队输入、切模型核对；`routeKey` 区分同模型不同端点 |
+| `InputRoute` / `routeKey` | `{ providerId, modelId, routeKey? }`，标识会话绑定的模型路由 | 排队输入、切模型核对；`routeKey` 区分同模型不同端点 |
 | `traceId` / `subTraceId` | 根链路 / 子 Agent 链路 | 把一次执行的事件和日志串起来，区分并行子实例 |
 | `messageIds` / `StoredMessage.id` | 正式历史中每条消息的稳定 ID | 查询消息、编辑历史 |
 | `ToolCall.id` / `callId` | 模型发起的一次工具调用 | 把调用和返回值配对，也用于恢复 `ask_user` |

@@ -1,3 +1,4 @@
+import { agentInputSchema, type AgentInput } from "../interfaces/model.js"
 import { alertFailure, describe, failure, success } from "../core/result.js"
 import { emitSafely } from "../core/events.js"
 import { releaseContextUsage } from "../session/context-usage.js"
@@ -79,6 +80,7 @@ export class AgentRuntime {
       tools: this.options.tools,
       events: this.options.events,
       allowAskUser: this.options.allowAskUser,
+      allowToolDiscovery: this.options.allowToolDiscovery,
       delegation: this.options.delegation,
       origin: undefined,
       onActiveCheckpoint: () => this.markInputReady?.(),
@@ -89,7 +91,7 @@ export class AgentRuntime {
   private services(): RuntimeServices { return this.execution?.services ?? this.hostServices }
 
   readonly context: AgentContext = {
-    previewUsage: (draft = "", abort?: AbortSignal) => previewContextUsage(this.options, draft, abort),
+    previewUsage: (draft: AgentInput = "", abort?: AbortSignal) => previewContextUsage(this.options, draft, abort),
     getUsage: () => getSessionContextUsage(this.options.sessions, this.sessionId)
   }
   get mode() { return this.hostServices.mode }
@@ -106,8 +108,7 @@ export class AgentRuntime {
 
   listTools(category?: ToolCategory) { return listTools(this.options, category) }
 
-  private async supplement(text: string): Promise<Result<void>> {
-    if (typeof text !== "string" || !text.trim()) return failure("补充输入需要非空文本")
+  private async supplement(text: AgentInput): Promise<Result<void>> {
     if (this.options.abortSignal?.aborted) return failure("执行已停止")
     await this.inputReady
     if (!this.options.sessions.inputQueue) return failure("会话仓库未配置输入队列")
@@ -192,7 +193,10 @@ export class AgentRuntime {
     } catch (error) { return failure(describe(error)) }
   }
 
-  run(input: string) { return this.start({ kind: "input", input }) }
+  run(input: AgentInput): Promise<Result<Outcome>> {
+    const parsed = agentInputSchema.safeParse(input)
+    return parsed.success ? this.start({ kind: "input", input: parsed.data }) : Promise.resolve(failure("输入需要非空文本或有效图片", 400))
+  }
   /** Continue an unfinished checkpoint under its original task ID and request budget. */
   resumeTask(taskId: string) { return this.start({ kind: "resumeTask", taskId }) }
   resume(callId: string, answers: Answer[]) { return this.start({ kind: "answer", callId, answers }) }
@@ -222,9 +226,11 @@ export class AgentRuntime {
     })
   }
 
-  async send(text: string): Promise<Result<Outcome | { status: "steered" }>> {
+  async send(text: AgentInput): Promise<Result<Outcome | { status: "steered" }>> {
     if (this.lifetime.signal.aborted) return failure("执行器已关闭", 409)
-    if (typeof text !== "string" || !text.trim()) return failure("输入需要非空文本")
+    const parsed = agentInputSchema.safeParse(text)
+    if (!parsed.success) return failure("输入需要非空文本或有效图片", 400)
+    text = parsed.data
     const { sessions, sessionId } = this.options
     const loaded = await this.readRecent()
     if (!loaded.ok) return loaded

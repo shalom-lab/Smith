@@ -3,7 +3,7 @@ import test from "node:test"
 import { MemoryOwnership, MemoryStorage, Smith, StoredSessions, success, type ModelBinding, type Result } from "../src/index.js"
 import { currentTestModel } from "./fixtures/binding.js"
 
-const route = (routeKey: string) => ({ providerId: "test", modelName: "same-model", routeKey })
+const route = (routeKey: string) => ({ providerId: "test", modelId: "same-model", routeKey })
 const good = <T>(r: Result<T>) => { assert.ok(r.ok, r.msg); return r.data }
 function gate() {
   let release!: () => void
@@ -14,7 +14,7 @@ function hosts() {
   const calls: { key: string; text: string[] }[] = []
   const store = () => new StoredSessions(db, undefined, lock)
   const open = (key: string, expected?: string, before?: () => Promise<void>) => {
-    const binding: ModelBinding = { model: route(key), routeKey: key, supportsTools: true,
+    const binding: ModelBinding = { model: route(key), routeKey: key, capabilities: { tools: true, vision: false },
       budget: { window: 10000, reserve: 100, count: () => 10 }, adapter: {
         async generate(request) {
           const text = request.messages.flatMap(m => m.role === "user" ? [m.content] : [])
@@ -117,7 +117,7 @@ test("a queued receipt retains its expected route after the accepting process di
 test("the original queued route survives a pending question and a fresh runtime with no displayed route", async () => {
   const db = new MemoryStorage(), lock = new MemoryOwnership(), calls: string[] = []
   const open = (key: string) => new Smith({ sessions: new StoredSessions(db, undefined, lock), currentModel: () => ({
-    routeKey: key, model: route(key), supportsTools: true, budget: { window: 5000, reserve: 50, count: () => 10 },
+    routeKey: key, model: route(key), capabilities: { tools: true, vision: false }, budget: { window: 5000, reserve: 50, count: () => 10 },
     adapter: { async generate(request) {
       calls.push(key)
       return success(request.messages.at(-1)?.role === "user" ? { role: "assistant", content: "", calls: [

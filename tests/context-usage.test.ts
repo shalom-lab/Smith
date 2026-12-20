@@ -21,7 +21,7 @@ test("usage accounts for the exact final request with its host unit and without 
     return message
   })
   const request: ModelRequest = {
-    model: { providerId: "p", modelName: "m", maxTokens: 2000 },
+    model: { providerId: "p", modelId: "m", maxTokens: 2000 },
     tools: [{ name: "find", description: "private-tool", inputSchema: { type: "object" } }],
     messages: [{ role: "system", content: "private-prompt" }, ...injected,
       { role: "user", content: "private-正文" }, { role: "assistant", content: "",
@@ -49,8 +49,8 @@ test("usage accounts for the exact final request with its host unit and without 
 test("token, byte, unit, and legacy counters reserve the same amount in selection and inspection", () => {
   for (const unit of ["tokens", "bytes", "units", undefined] as const) {
     const budget: Budget = { unit, window: 8, reserve: 2, count: req => req.messages.length }
-    const binding: ModelBinding = { budget, model: { providerId: "p", modelName: "m", maxTokens: 6 },
-      supportsTools: false, adapter: { async generate() { throw Error("unused") } } }
+    const binding: ModelBinding = { budget, model: { providerId: "p", modelId: "m", maxTokens: 6 },
+      capabilities: { tools: false, vision: false }, adapter: { async generate() { throw Error("unused") } } }
     const history: Message[] = [{ role: "user", content: "A" }, { role: "assistant", content: "A" },
       { role: "user", content: "B" }]
     const request = data(buildContext("system", history, [], binding))

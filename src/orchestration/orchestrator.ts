@@ -116,7 +116,7 @@ export class Orchestrator {
         ...(inherited && { captureToolScope: async () => success(inherited) }),
         systemPrompt: [profile.systemPrompt, request.systemPrompt].filter(Boolean).join("\n\n"),
         maxModelRequests: Math.min(profile.maxModelRequests, request.maxModelRequests ?? profile.maxModelRequests),
-        allowAskUser: profile.allowAskUser ?? false,
+        allowAskUser: profile.allowAskUser ?? false, allowToolDiscovery: profile.allowToolDiscovery,
         allowNetwork: profile.allowNetwork, allowDelete: profile.allowDelete,
         currentModel: () => {
           const binding = profile.currentModel?.() ?? selected?.data ?? this.smith.model()

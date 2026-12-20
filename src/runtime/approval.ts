@@ -8,7 +8,7 @@ import type { RuntimeServices } from "./services.js"
 import {
   emitRuntime,
   emitToolEvent,
-  executionScope
+  toolInvocation
 } from "./services.js"
 import type { Result } from "../interfaces/result.js"
 import type { ToolCall } from "../interfaces/model.js"
@@ -71,9 +71,10 @@ export async function decide(
   if (!approved) {
     state.denied ??= []
     state.denied.push(callKey(call))
+    if (pending.inputKey) state.denied.push(pending.inputKey)
     result = failure("用户拒绝了本次操作")
   } else {
-    const execution = executionScope(services, state.taskId!, state.toolScope)
+    const execution = toolInvocation(services, state, call)
     const preview = await tools.prepare(call.name, call.args, state.expanded, signal, pending.preconditionToken, execution)
     if (!preview.ok) {
       result = preview
@@ -85,16 +86,17 @@ export async function decide(
       const claimed = await markOperation(services, state, call)
       if (!claimed.ok) return claimed
       signal.throwIfAborted()
+      let running = true
       result = await tools.executeApproved(
         call.name,
         call.args,
         pending.preconditionToken,
         state.expanded,
         signal,
-        text => emitToolEvent(services, "tool_progress", call, text),
+        text => { if (running && !signal.aborted) emitToolEvent(services, "tool_progress", call, text) },
         state.operationId,
         execution
-      )
+      ).finally(() => { running = false })
       if (!result.ok && result.code === STALE_APPROVAL && preview.data.kind !== "invocation") {
         const original = state.pendingOperations?.find(op => op.retryOperationId === state.operationId)
         if (original) delete original.retryOperationId

@@ -10,7 +10,7 @@
 
 `ProjectManager` 通过 `ProjectStore` 保存项目的目录成员和授权版本，默认实现是 `StoredProjects`。从项目移除一个目录只会更新这份关联。
 
-`WorkspaceManager` 管理工作区清单。用 `add(record)` 添加工作区，用 `update(id, { name })` 改名，`delete(id)` 调用宿主提供的删除实现。Web 断开本地文件夹时只移除记录，删除浏览器工作区时也会移除其中的文件。`list()` 返回每条记录的 `id` 和 `name`，适合工作区选择器。`get(id)` 返回含 `binding` 的完整记录，找不到时返回 `null`。
+`WorkspaceManager` 管理工作区清单。用 `add(record)` 添加工作区，用 `update(workspaceId, { name })` 改名，`delete(workspaceId)` 调用宿主提供的删除实现。Web 断开本地文件夹时只移除记录，删除浏览器工作区时也会移除其中的文件。`list()` 返回每条记录的 `id` 和 `name`，适合工作区选择器。`get(workspaceId)` 返回含 `binding` 的完整记录，找不到时返回 `null`。
 
 打开目录由宿主负责。Web 根据记录查找 OPFS 目录或取出保存在 IndexedDB 的本地目录句柄，检查目录和读取权限，需要授权时由用户点击重新连接。文件工具通过 `WorkspaceFiles` 读写。
 
@@ -72,8 +72,8 @@ interface WorkspaceFiles extends Partial<WorkspaceDirectoryListing> {
 
 归档保留对话和文件。归档项目仍可通过 `detach()` 解除独立工作区关联，恢复后需要新任务取得授权。
 
-- 只移除记录时调用 `chats.delete(id)` 或 `projects.delete(id)`。后者要求项目没有成员对话。
-- Web 删除对话时调用 `chats.deleteWithContents(session, removeWorkspace)`。删除整个项目时先用 `projects.previewDeletion(id)` 展示范围，用户确认后调用 `projects.deleteWithContents(preview, chats, removeWorkspace)`。范围包含已归档对话和已停用的专属自带目录。项目中有待核实操作时会拦截批量删除。若旧操作无法核实，宿主须提示用户核实记录将丢失，用户明确确认后才可在单独删除对话时传入第三个参数 `discardUnresolved = true`。
+- 只移除记录时调用 `chats.delete(sessionId)` 或 `projects.delete(projectId)`。后者要求项目没有成员对话。
+- Web 删除对话时调用 `chats.deleteWithContents(session, removeWorkspace)`。删除整个项目时先用 `projects.previewDeletion(projectId)` 展示范围，用户确认后调用 `projects.deleteWithContents(preview, chats, removeWorkspace)`。范围包含已归档对话和已停用的专属自带目录。项目中有待核实操作时会拦截批量删除。若旧操作无法核实，宿主须提示用户核实记录将丢失，用户明确确认后才可在单独删除对话时传入第三个参数 `discardUnresolved = true`。
 - 宿主须在目录锁内复查引用，保留独立工作区、仍被其他对象使用的目录和本地文件夹。删除跨越多种存储，部分清理失败时应提示用户检查剩余记录。
 
 会话直接关联的工作区通过 `chats.workspaces.update()` 修改名称或权限。权限变化会更换关联 ID，旧任务不能使用新的授权。同一目录同时直接关联并由项目继承时，以项目设置为准；直接关联仍保存，移出项目后恢复，管理界面应标明这一规则。

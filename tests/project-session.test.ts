@@ -187,8 +187,8 @@ test("a task snapshots roots before generation and cannot regain write permissio
   const grants = new Map<string, Grant>([["list_mounts", "resident"], ["write_file", { visibility: "resident", permission: "ask" }]])
   let snapshots = 0
   function open(generate: LLMAdapter["generate"]) {
-    const smith = new Smith({ sessions, currentModel: () => ({ adapter: { generate }, supportsTools: true,
-      model: { modelName: "test", providerId: "local" }, budget: { window: 9000, reserve: 100, count: () => 10 } }) })
+    const smith = new Smith({ sessions, currentModel: () => ({ adapter: { generate }, capabilities: { tools: true, vision: false },
+      model: { modelId: "test", providerId: "local" }, budget: { window: 9000, reserve: 100, count: () => 10 } }) })
     value(registerSessionFileTools(smith.registry, chats.workspaces, chat.id, files, { approvalScope: "db:" + p.id }))
     return smith.open({ sessionId: chat.id, systemPrompt: "", grants, captureToolScope: () => {
       snapshots++

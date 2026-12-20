@@ -12,7 +12,7 @@ export type AgentEvent =
   | { sessionId: string; type: "session_loaded" | "session_saved" | "session_error" | "session_model_changed" | "input_queue_changed"
       | "session_project_changed" | "session_workspaces_changed" | "session_created" | "session_pin_changed" | "session_archive_changed" | "session_renamed" | "session_cleared" | "session_deleted"; detail: string }
   | { owner: import("./memory.js").MemoryOwner; type: "memory_changed"; detail: "saved" | "deleted" | "cleared" }
-  | { sessionId: string; type: "tool_call" | "tool_progress"; callId: string; detail: string }
+  | { sessionId: string; type: "tool_call" | "tool_start" | "tool_progress"; callId: string; detail: string }
   | { sessionId: string; type: "tool_result"; callId: string; detail: string; code: number }
 /** 标明事件来自哪个 Agent、属于哪次执行链路。子任务可用 subTraceId 单独追踪。 */
 export interface EventOrigin { agentId: string; traceId: string; subTraceId?: string }

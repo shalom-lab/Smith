@@ -4,7 +4,7 @@ import { Smith, EventBus, MemorySessions, MemoryStorage, MemoryOwnership, Stored
   type LLMAdapter, type ModelBinding, type Session } from "../src/index.js"
 
 function binding(adapter: LLMAdapter): ModelBinding {
-  return { model: { providerId: "test", modelName: "script" }, adapter, supportsTools: true,
+  return { model: { providerId: "test", modelId: "script" }, adapter, capabilities: { tools: true, vision: false },
     budget: { window: 100_000, reserve: 500, count: r => JSON.stringify(r).length } }
 }
 function gate() {

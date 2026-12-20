@@ -1,3 +1,4 @@
+import { prepareRequest, validateReply } from "../model/features.js"
 import { waitWithSignal } from "../core/abort.js"
 import { failure, success } from "../core/result.js"
 import { measureContextUsage } from "../model/context-usage.js"
@@ -19,19 +20,41 @@ export async function runModelRound(
 ): Promise<Result<ModelOutcome | null>> {
   const model = selection.adapter
   signal.throwIfAborted()
-  const allowsToolReply = selection.supportsTools && request.tools.length > 0
+  // A builder can omit the model. Resolve that omission before checking a pinned route.
+  const { reasoningEffort, responseFormat } = selection.model
+  if (!request.model) request = { ...request, model: selection.model }
+  else if (reasoningEffort !== undefined || responseFormat !== undefined) {
+    request = { ...request, model: { ...request.model,
+      ...(reasoningEffort !== undefined && { reasoningEffort }), ...(responseFormat && { responseFormat }) } }
+  }
+  // A builder can lower the output limit, but cannot raise the binding ceiling.
+  if (selection.capabilities.maxOutputTokens !== undefined) {
+    const requested = request.model ?? selection.model
+    const limit = selection.model.maxTokens ?? selection.capabilities.maxOutputTokens
+    const maxTokens = Math.min(limit, requested.maxTokens ?? limit)
+    if (!Number.isSafeInteger(maxTokens) || maxTokens <= 0) return failure("模型输出长度无效", 400)
+    request = { ...request, model: { ...requested, maxTokens } }
+  }
+  const allowsToolReply = selection.capabilities.tools && request.tools.length > 0
   if (expectedModel && (request.model?.providerId !== expectedModel.providerId ||
-    request.model?.modelName !== expectedModel.modelName))
+    request.model?.modelId !== expectedModel.modelId))
     return failure("请求模型与已确认的会话模型不一致", 409)
-  const scope = selection.supportsTools ? model.continuationScope?.(request.model) : undefined
-  const modelRequest = finalModelRequest(request, scope)
-  let streaming = true
+  const scope = selection.capabilities.tools ? model.continuationScope?.(request.model) : undefined
+  const modelRequest = finalModelRequest(selection.capabilities.tools ? request : { ...request, tools: [] }, scope)
+  const prepared = prepareRequest(modelRequest, selection.capabilities)
+  if (!prepared.ok) return prepared
+  let streaming = !prepared.data.format
   let streamedText = ""
   const rawReply = await waitWithSignal(signal, () => {
     const measured = measureContextUsage(modelRequest, selection.budget)
+    if (selection.budget.unit === "tokens" && selection.capabilities.contextWindowTokens !== undefined) {
+      if (!measured.ok) return measured
+      if (measured.data.used + measured.data.reserved > selection.budget.window)
+        return failure("模型请求超出上下文窗口", 413)
+    }
     const identity = modelRequest.model
     const snapshot = measured.ok ? { usage: measured.data, measuredAt: Date.now(),
-      ...(identity && { providerId: identity.providerId, modelName: identity.modelName }) } : null
+      ...(identity && { providerId: identity.providerId, modelId: identity.modelId }) } : null
     emitContextReady(services,
       `第 ${state.rounds + 1} 轮，发送 ${modelRequest.messages.length} 条消息和 ${modelRequest.tools.length} 个工具定义`,
       structuredClone(snapshot))
@@ -46,7 +69,7 @@ export async function runModelRound(
     })
   }).finally(() => { streaming = false })
   signal.throwIfAborted()
-  const reply = parseModelReply(rawReply, "LLMAdapter.generate")
+  const reply = validateReply(parseModelReply(rawReply, "LLMAdapter.generate"), prepared.data)
   if (!reply.ok) return reply
   emitRuntimeEvent(services, { type: "model_end", sessionId: services.sessionId, detail: "",
     ...(reply.data.usage && { usage: reply.data.usage }) })
@@ -73,5 +96,6 @@ export async function runModelRound(
     state.remaining = [...calls]
     return success(null)
   }
-  return success({ status: truncated ? "truncated" : "done", text: content })
+  return truncated ? success({ status: "truncated", text: content })
+    : success({ status: "done", text: content, ...(reply.data.structured && { structured: reply.data.structured }) })
 }

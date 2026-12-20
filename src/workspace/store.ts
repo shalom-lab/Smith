@@ -16,9 +16,9 @@ export class StoredWorkspaces implements WorkspaceStore<JsonValue> {
 
   list() { return this.catalog.read() }
 
-  async get(id: string) {
+  async get(workspaceId: string) {
     const rows = await this.list()
-    return rows.ok ? success(rows.data.find(row => row.id === id) ?? null) : rows
+    return rows.ok ? success(rows.data.find(row => row.id === workspaceId) ?? null) : rows
   }
 
   add(record: WorkspaceRecord<JsonValue>) {
@@ -29,18 +29,18 @@ export class StoredWorkspaces implements WorkspaceStore<JsonValue> {
     })
   }
 
-  update(id: string, { name }: { name: string }) {
+  update(workspaceId: string, { name }: { name: string }) {
     return this.catalog.edit(rows => {
-      const record = rows.find(row => row.id === id)
+      const record = rows.find(row => row.id === workspaceId)
       if (!record) return failure("工作区尚未登记", 404)
       record.name = name
       return success(undefined)
     })
   }
 
-  delete(id: string) {
+  delete(workspaceId: string) {
     return this.catalog.edit(rows => {
-      const index = rows.findIndex(row => row.id === id)
+      const index = rows.findIndex(row => row.id === workspaceId)
       if (index === -1) return failure("工作区尚未登记", 404)
       rows.splice(index, 1)
       return success(undefined)

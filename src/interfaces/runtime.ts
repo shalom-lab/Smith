@@ -6,12 +6,13 @@ import type { EventSink } from "./events.js"
 import type { Logger } from "./logging.js"
 import type { ContextUsageSnapshot, Pending, InputQueueEntry, InputRoute, PendingApproval, SessionStore } from "./session.js"
 import type { OperationOutcome, ToolScope, ScopedTools, ToolGrants } from "./tools.js"
-import type { ProviderSelection, ContextBuilder, ContextSections, ContextUsage, ModelBinding } from "./model.js"
+import type { JsonValue } from "./storage.js"
+import type { AgentInput, ModelSelection, ContextBuilder, ContextSections, ContextUsage, ModelBinding } from "./model.js"
 import type { ToolRegistry } from "../tools/registry.js"
 
 /** 一次执行返回给宿主的状态。完成或截断时读取正文，等待回答或审批时读取 pending。 */
 export type Outcome =
-  | { status: "done"; text: string }
+  | { status: "done"; text: string; structured?: Record<string, JsonValue> }
   | { status: "truncated"; text: string }
   | { status: "waiting_user_reply"; pending: Pending }
   | { status: "waiting_approval"; pending: PendingApproval }
@@ -22,7 +23,7 @@ export type AgentInputQueue = InputQueue
 /** 宿主操作当前会话的待处理输入，输入 ID 在编辑和立即发送时保持不变。 */
 export interface InputQueue {
   /** 保存普通输入，由运行时依序领取。成功表示已经入队。 */
-  add(text: string | readonly string[]): Promise<Result<void>>
+  add(input: AgentInput | readonly AgentInput[]): Promise<Result<void>>
   list(): Promise<Result<InputQueueEntry[]>>
   update(inputId: string, text: string): Promise<Result<void>>
   delete(inputId: string): Promise<Result<void>>
@@ -47,7 +48,7 @@ export interface AgentOperations {
 /** 读取最近一次请求的实际用量快照，或估算输入草稿的用量。 */
 export interface AgentContext {
   getUsage(): Promise<Result<ContextUsageSnapshot | null>>
-  previewUsage(draft?: string, signal?: AbortSignal): Promise<Result<ContextUsage>>
+  previewUsage(draft?: AgentInput, signal?: AbortSignal): Promise<Result<ContextUsage>>
 }
 
 interface CommonOptions {
@@ -57,6 +58,8 @@ interface CommonOptions {
   subTraceId?: string
   abortSignal?: AbortSignal
   allowAskUser?: boolean
+  /** 关闭后不提供 search_tools 和 expand_tool，也拒绝模型直接请求这两项。 */
+  allowToolDiscovery?: boolean
   delegation?: Delegation
   buildContext?: ContextBuilder
   contextSections?: ContextSections
@@ -85,13 +88,15 @@ export type ModelSource = (
   | { resolveModel(signal: AbortSignal): Promise<Result<ModelBinding>>; currentModel?: never }
 )
 
-/** 宿主先读取会话保存的模型选择，再把服务商 ID 和模型名解析为可调用的模型绑定。 */
+/** 宿主先读取会话保存的模型选择，再把服务商 ID 和模型 ID 解析为可调用的模型绑定。 */
 export interface SessionModels {
   directory: {
     readonly requireExisting?: boolean
-    getModel(id: string): Promise<Result<ProviderSelection | null>>
+    getModel(sessionId: string): Promise<Result<ModelSelection | null>>
   }
-  resolve(selection: ProviderSelection, signal: AbortSignal): Result<ModelBinding> | Promise<Result<ModelBinding>>
+  /** 未指定会话模型时，可按需读取持久化的默认选择。 */
+  getDefault?(): Promise<Result<ModelSelection | null>>
+  resolve(selection: ModelSelection, signal: AbortSignal): Result<ModelBinding> | Promise<Result<ModelBinding>>
 }
 
 /** 宿主创建 Smith 时装配的共享依赖。currentModel 提供默认模型，也可以传入仓库、工具注册表和日志。 */

@@ -1,10 +1,25 @@
 import { failure, success } from "../core/result.js"
 import type { Result } from "../interfaces/result.js"
-import { budgetUnits, type ModelConfig, type ModelRequest, type Budget } from "../interfaces/model.js"
+import { budgetUnits, type ModelBinding, type ModelConfig, type ModelRequest, type Budget } from "../interfaces/model.js"
 
 export { budgetUnits } from "../interfaces/model.js"
 
 export type { BudgetUnit } from "../interfaces/model.js"
+
+/** Model limits may tighten the host budget. A byte or unit count cannot be converted to tokens. */
+export function applyModelLimits(binding: ModelBinding): ModelBinding {
+  const { capabilities: { contextWindowTokens, maxOutputTokens }, budget, model } = binding
+  const limitWindow = budget.unit === "tokens" && contextWindowTokens !== undefined && contextWindowTokens < budget.window
+  const reservedTokens = budget.unit === "tokens" && budget.reserve > 0 ? budget.reserve : undefined
+  const maxTokens = maxOutputTokens === undefined ? model.maxTokens :
+    Math.min(maxOutputTokens, model.maxTokens ?? reservedTokens ?? maxOutputTokens)
+  if (!limitWindow && maxTokens === model.maxTokens) return binding
+  return {
+    ...binding,
+    budget: limitWindow ? { ...budget, window: contextWindowTokens, count: request => budget.count(request) } : budget,
+    model: maxTokens === model.maxTokens ? model : { ...model, maxTokens }
+  }
+}
 
 /** Legacy counters historically treated maxTokens as part of the output reserve. */
 export function outputReserve(budget: Budget, model?: ModelConfig): Result<number> {

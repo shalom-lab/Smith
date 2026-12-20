@@ -1,3 +1,4 @@
+import { queuedInput, userMessage } from "../model/input.js"
 import { setCheckpoint } from "../session/checkpoint.js"
 import { failure } from "../core/result.js"
 import type { Result } from "../interfaces/result.js"
@@ -47,7 +48,7 @@ export function persistInterruption(
   return sessions.inputQueue.interrupt(sessionId, state.taskId, async inputs => {
     const receipts = new Set(state.consumedInputIds ?? [])
     for (const item of inputs) {
-      if (!receipts.has(item.id)) state.history.push({ role: "user", content: item.text, steer: true })
+      if (!receipts.has(item.id)) state.history.push(userMessage(queuedInput(item), true))
       receipts.add(item.id)
     }
     state.consumedInputIds = [...receipts]

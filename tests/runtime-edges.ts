@@ -3,8 +3,8 @@ import { MemorySessions, Smith, buildContext, failure, success, type LLMAdapter,
   type ToolSpec } from "../src/index.js"
 
 function fixture(adapter: LLMAdapter) {
-  const smith = new Smith({ currentModel: () => ({ model: { providerId: "test", modelName: "edge" }, adapter,
-    supportsTools: true, budget: { window: 100_000, reserve: 1000, count: request => JSON.stringify(request).length } }) })
+  const smith = new Smith({ currentModel: () => ({ model: { providerId: "test", modelId: "edge" }, adapter,
+    capabilities: { tools: true, vision: false }, budget: { window: 100_000, reserve: 1000, count: request => JSON.stringify(request).length } }) })
   const open = () => smith.open({ sessionId: "edge", systemPrompt: "Test" })
   return { smith, open }
 }
@@ -203,7 +203,7 @@ async function isolateModelInput() {
   assert.equal((await runtime.run("original")).data?.status, "done")
   assert.deepEqual((await smith.sessions.load("edge")).data?.history[0], { role: "user", content: "original" })
 
-  const plain = new Smith({ currentModel: () => ({ ...smith.model(), supportsTools: false, adapter: {
+  const plain = new Smith({ currentModel: () => ({ ...smith.model(), capabilities: { tools: false, vision: false }, adapter: {
     async generate(request) {
       assert.equal(request.tools.length, 0)
       const mutableTools = request.tools as ToolSpec[]

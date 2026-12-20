@@ -7,9 +7,9 @@ export type { SessionOwnership } from "../interfaces/session.js"
 export class MemoryOwnership implements SessionOwnership {
   private readonly tails = new Map<string, Promise<void>>()
 
-  async tryRunExclusive<T>(id: string, action: () => Promise<Result<T>>) {
-    if (this.tails.has(id)) return undefined
-    return this.runExclusive(id, action)
+  async tryRunExclusive<T>(sessionId: string, action: () => Promise<Result<T>>) {
+    if (this.tails.has(sessionId)) return undefined
+    return this.runExclusive(sessionId, action)
   }
 
   async runExclusive<T>(sessionId: string, action: () => Promise<Result<T>>): Promise<Result<T>> {

@@ -68,20 +68,20 @@ function chooseModel(): ModelBinding {
   // This demo budgets one unit per serialized UTF-8 byte. Hosts can inject the model's tokenizer.
   const budget: ModelBinding["budget"] = { window: 16000, reserve: 1024, unit: "bytes", monotonic: true,
     count: request => new TextEncoder().encode(JSON.stringify({ ...request, messages: request.messages.map(modelMessage) })).length }
-  if (mode === "offline") return { model: { providerId: "local", modelName: "offline-text-stats" },
-    adapter: offlineAdapter, supportsTools: true, budget }
+  if (mode === "offline") return { model: { providerId: "local", modelId: "offline-text-stats" },
+    adapter: offlineAdapter, capabilities: { tools: true, vision: false }, budget }
   if (mode !== "openai-compatible") throw new Error("SMITH_MODEL_MODE 仅支持 offline 或 openai-compatible")
-  const modelName = process.env.SMITH_MODEL_NAME?.trim()
+  const modelId = process.env.SMITH_MODEL_NAME?.trim()
   const baseUrl = process.env.SMITH_BASE_URL?.trim()
-  if (!modelName || !baseUrl) throw new Error("远程模式需要设置 SMITH_MODEL_NAME 与 SMITH_BASE_URL")
+  if (!modelId || !baseUrl) throw new Error("远程模式需要设置 SMITH_MODEL_NAME 与 SMITH_BASE_URL")
   if (new URL(baseUrl).hostname === "api.openai.com" && !process.env.SMITH_API_KEY?.trim()) {
     throw new Error("请在项目根目录 .env 的 SMITH_API_KEY 中填写 OpenAI API Key。")
   }
   const protocol = z.enum(OPENAI_PROTOCOLS).optional().safeParse(process.env.SMITH_API_PROTOCOL?.trim() || undefined)
   if (!protocol.success) throw new Error("SMITH_API_PROTOCOL 仅支持 " + OPENAI_PROTOCOLS.join(" 或 "))
-  return { model: { providerId: "openai-compatible", modelName, maxTokens: 1024 },
+  return { model: { providerId: "openai-compatible", modelId, maxTokens: 1024 },
     adapter: createOpenAIAdapter({ baseUrl, getApiKey: () => process.env.SMITH_API_KEY }, protocol.data),
-    supportsTools: true, budget }
+    capabilities: { tools: true, vision: false }, budget }
 }
 
 type ReadLine = (prompt: string) => Promise<string>
@@ -190,7 +190,7 @@ async function main() {
       if (answer.trim() === "//exit") return answer.replace("//exit", "/exit")
       return answer
     }
-    console.log("Smith · " + binding.model.modelName)
+    console.log("Smith · " + binding.model.modelId)
     if (workspaceRoot) console.log("工作区 " + workspaceRoot)
     if (process.stdin.isTTY) console.log("输入 /help 查看命令，/exit 结束对话。")
     let firstMessage: string | undefined = args.join(" ") || undefined

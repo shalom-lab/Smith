@@ -20,7 +20,7 @@
 
 > **通俗解释**：会话仓库像一本对话记录本，既存聊天内容，也存还没完成的工作。
 
-实现 `SessionStore.load(id, origin?)` 和 `save(id, session)`。加载一个尚未创建的普通会话返回成功的 `null`；受管会话设置 `requireExisting` 后，已删除的会话返回 404。一个快照里的历史、待执行调用和审批记录必须对应同一进度，否则重新打开时会重复或跳过动作。
+实现 `SessionStore.load(sessionId, origin?)` 和 `save(sessionId, session)`。加载一个尚未创建的普通会话返回成功的 `null`；受管会话设置 `requireExisting` 后，已删除的会话返回 404。一个快照里的历史、待执行调用和审批记录必须对应同一进度，否则重新打开时会重复或跳过动作。
 
 `PagedSessionStore` 增加 `loadRecent`、`saveRecent`、`prependHistory`、`archivedCallIds`。运行时要求四项齐全或全部省略。全部省略时读写完整快照，只实现部分方法时返回 400 并列出缺失项。增量保存适用于尾部追加与执行元数据。修改旧消息时要完整加载并保存。[会话仓库](https://github.com/shalom-lab/Smith/blob/83b3636/src/session/store.ts)
 
@@ -33,7 +33,7 @@
 | `IStorage` | 必须实现 JSON 值的 `get/set/remove`。键不存在时 `get` 返回成功的 `null` |
 | `keys(prefix)?` | 按区分大小写的字面前缀枚举键 |
 | `applyBatch(changes)?` | 一次提交主记录和索引。若任意一项失败，整批键保持提交前的值 |
-| `SessionOwnership.runExclusive(id, action)` | 所有访问同一后端的协作写入方须共享同一锁域 |
+| `SessionOwnership.runExclusive(sessionId, action)` | 所有访问同一后端的协作写入方须共享同一锁域 |
 | `tryRunExclusive?` | 已有所有者时立即返回 `undefined`，调用方可以推迟执行 |
 
 单进程演示可以用内存实现；浏览器持久化可以选 IndexedDB，Node 宿主可以选 SQLite。后端存储和并发协调是两个独立契约。[存储签名](https://github.com/shalom-lab/Smith/blob/83b3636/src/storage/storage.ts) · [会话所有权](https://github.com/shalom-lab/Smith/blob/83b3636/src/session/ownership.ts)

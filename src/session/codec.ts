@@ -1,3 +1,4 @@
+import { storedSelection } from "../storage/model-selection.js"
 import { checkCheckpoint } from "./checkpoint.js"
 import { z } from "zod"
 import { failure, success } from "../core/result.js"
@@ -8,6 +9,7 @@ import type { JsonValue } from "../interfaces/storage.js"
 import {
   agentModeSchema, contextUsageSnapshotSchema, expectedModelSchema, pendingQuestionSchema, type Session
 } from "../interfaces/session.js"
+import { messageImagesSchema } from "../interfaces/model.js"
 import { toolScopeSchema } from "../interfaces/tools.js"
 
 export { pendingQuestionSchema, type Pending } from "../interfaces/session.js"
@@ -20,19 +22,20 @@ const toolResult = z.discriminatedUnion("ok", [
 ])
 export const storedMessageSchema = z.discriminatedUnion("role", [
   z.object({ role: z.literal("system"), content: z.string() }),
-  z.object({ role: z.literal("user"), content: z.string(), steer: z.literal(true).optional(), retry: z.literal(true).optional() }),
+  z.object({ role: z.literal("user"), content: z.string(), images: messageImagesSchema.optional(), steer: z.literal(true).optional(), retry: z.literal(true).optional() }),
   assistantMessageSchema,
   z.object({ role: z.literal("tool"), callId: z.string(), result: toolResult })
 ])
 export const pendingApprovalSchema = z.object({
+  inputKey: z.string().optional(), kind: z.enum(["invocation", "conditional"]).optional(),
   approvalId: z.string(), call: toolCall, preview: z.string(), preconditionToken: z.string()
 })
 const session = z.object({
   mode: agentModeSchema.optional(),
-  contextUsage: contextUsageSnapshotSchema.optional().catch(undefined),
+  contextUsage: z.preprocess(storedSelection, contextUsageSnapshotSchema).optional().catch(undefined),
   taskId: z.string().optional(),
   toolScope: toolScopeSchema.optional(),
-  expectedModel: expectedModelSchema.optional(),
+  expectedModel: z.preprocess(storedSelection, expectedModelSchema).optional(),
   consumedInputIds: z.array(z.string()).optional(),
   operationId: z.string().optional(),
   pendingOperations: z.array(z.object({ operationId: z.string(), call: toolCall, historyIndex: z.number().int().nonnegative(),

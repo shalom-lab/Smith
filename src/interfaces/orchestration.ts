@@ -37,6 +37,8 @@ export interface AgentRole {
   /** 此角色可以委派给哪些角色。无需再向下委派时可省略。 */
   delegates?: readonly string[]
   allowAskUser?: boolean
+  /** 关闭后不提供 search_tools 和 expand_tool，也拒绝模型直接请求这两项。 */
+  allowToolDiscovery?: boolean
   allowNetwork?: boolean
   allowDelete?: boolean
 }

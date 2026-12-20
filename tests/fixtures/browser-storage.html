@@ -23,18 +23,18 @@
     const fileStore = value(await IndexedDBStorage.open({ name: "smith-browser-workspace" }))
     const files = new StorageWorkspaceFiles(fileStore, "shared project")
     const signal = new AbortController().signal
-    const binding = modelName => ({
-      model: { providerId: "fixture", modelName }, supportsTools: true,
+    const binding = modelId => ({
+      model: { providerId: "fixture", modelId }, capabilities: { tools: true, vision: false },
       budget: { window: 16000, reserve: 128, monotonic: true, count: r => JSON.stringify(r).length },
       adapter: { async generate() {
-        return success(modelName === "second" ? { role: "assistant", content: "finished" } : {
+        return success(modelId === "second" ? { role: "assistant", content: "finished" } : {
           role: "assistant", content: "", calls: [{ id: "q", name: "ask_user",
             args: { questions: [{ kind: "text", id: "message", prompt: "Continue?" }] } }]
         })
       } }
     })
     const runtime = new Smith({ sessions, currentModel: () => binding("first"),
-      sessionModels: { directory: chats, resolve: selected => success(binding(selected.modelName)) }
+      sessionModels: { directory: chats, resolve: selected => success(binding(selected.modelId)) }
     }).open({ sessionId: id, systemPrompt: "test" })
 
     if (!resumeId) {

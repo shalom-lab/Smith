@@ -1,3 +1,4 @@
+import { queuedInput } from "../model/input.js"
 import { describe, failure, success } from "../core/result.js"
 import { emitSafely } from "../core/events.js"
 import type { Result } from "../interfaces/result.js"
@@ -145,7 +146,7 @@ async function drainQueuedInputs(host: DrainQueueHost, signal: AbortSignal): Pro
     if (!next || next.id === failedReceipt) return success(undefined)
     if ((next.mode ?? "execute") !== services.mode) return failure("请使用排队消息原有的模式继续", 409)
     const result = await host.executeAction(
-      { kind: "input", input: next.text, receipt: next.id, expectedModel: next.expectedModel }, signal)
+      { kind: "input", input: queuedInput(next), receipt: next.id, expectedModel: next.expectedModel }, signal)
     if (!result.ok) {
       if (result === inputWithdrawn) continue
       host.onTaskFailure(result)

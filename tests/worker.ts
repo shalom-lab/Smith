@@ -9,7 +9,7 @@ function check(condition: unknown, why: string): asserts condition { if (!condit
 if (!isMainThread) {
   const port: MessagePort = workerData.port
   const model: ModelBinding = {
-    model: { providerId: "fixture", modelName: "worker" }, supportsTools: true,
+    model: { providerId: "fixture", modelId: "worker" }, capabilities: { tools: true, vision: false },
     budget: { window: 16000, reserve: 500, count: input => JSON.stringify(input).length },
     adapter: { async generate({ messages }, signal, textDelta) {
       const last = messages.at(-1)
@@ -66,7 +66,7 @@ if (!isMainThread) {
   }
   // Disconnecting a worker must not decide a pending question or start the next input.
   const local = new Smith({ currentModel: () => ({
-    model: { providerId: "fixture", modelName: "local" }, supportsTools: true,
+    model: { providerId: "fixture", modelId: "local" }, capabilities: { tools: true, vision: false },
     budget: { window: 16000, reserve: 500, count: () => 1 },
     adapter: { async generate() {
       return success({ role: "assistant", content: "", calls: [{ id: "pending", name: "ask_user",

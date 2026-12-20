@@ -33,8 +33,9 @@ function projectView(project: StoredProject): Project {
 }
 const missing = () => failure("项目不存在", 404)
 const archived = () => failure("项目已归档", 403)
-const policyLock = (id: string) => JSON.stringify(["smith:project-roots", id])
+const policyLock = (projectId: string) => JSON.stringify(["smith:project-roots", projectId])
 
+/** id 为 projectId，sessionRoots 用 sessionId 查找该会话自带的 workspaceId。 */
 export type ProjectDeletion = {
   id: string
   name: string
@@ -45,7 +46,7 @@ export type ProjectDeletion = {
   retained: number
 }
 
-interface ProjectResource { removeProject(id: string): Promise<Result<void>> }
+interface ProjectResource { removeProject(projectId: string): Promise<Result<void>> }
 
 /** Stores only project membership and access policy. The host owns the underlying files and handles. */
 export class ProjectManager implements Manager {
@@ -80,15 +81,15 @@ export class ProjectManager implements Manager {
     return items.ok ? success(items.data.filter(p => includeArchived || !p.archived).map(projectView)) : items
   }
 
-  private async record(id: string): Promise<Result<StoredProject>> {
+  private async record(projectId: string): Promise<Result<StoredProject>> {
     const items = await this.store.read()
     if (!items.ok) return items
-    const project = items.data.find(p => p.id === id)
+    const project = items.data.find(p => p.id === projectId)
     return project ? success(project) : missing()
   }
 
-  async get(id: string): Promise<Result<Project>> {
-    const project = await this.record(id)
+  async get(projectId: string): Promise<Result<Project>> {
+    const project = await this.record(projectId)
     return project.ok ? success(projectView(project.data)) : project
   }
 
@@ -110,9 +111,9 @@ export class ProjectManager implements Manager {
     }))
   }
 
-  private change(id: string, edit: (project: StoredProject) => Result<void>, allowArchived = false): Promise<Result<Project>> {
-    return this.store.ownership.runExclusive(policyLock(id), () => this.edit(items => {
-      const project = items.find(p => p.id === id)
+  private change(projectId: string, edit: (project: StoredProject) => Result<void>, allowArchived = false): Promise<Result<Project>> {
+    return this.store.ownership.runExclusive(policyLock(projectId), () => this.edit(items => {
+      const project = items.find(p => p.id === projectId)
       if (!project) return missing()
       if (project.archived && !allowArchived) return archived()
       const result = edit(project)
@@ -120,8 +121,8 @@ export class ProjectManager implements Manager {
     }))
   }
 
-  setPinned(id: string, pinned: boolean) {
-    return this.change(id, project => {
+  setPinned(projectId: string, pinned: boolean) {
+    return this.change(projectId, project => {
       if (typeof pinned !== "boolean") return failure("置顶状态无效", 400)
       if (pinned) project.pinned = true
       else delete project.pinned
@@ -129,8 +130,8 @@ export class ProjectManager implements Manager {
     })
   }
 
-  rename(id: string, title: string) {
-    return this.change(id, project => {
+  rename(projectId: string, title: string) {
+    return this.change(projectId, project => {
       const parsed = projectNameSchema.safeParse(title)
       if (!parsed.success) return failure("项目名称不能为空", 400)
       project.name = parsed.data
@@ -138,10 +139,10 @@ export class ProjectManager implements Manager {
     })
   }
 
-  attach(id: string, mount: z.input<typeof workspaceMountInputSchema>) {
+  attach(projectId: string, mount: z.input<typeof workspaceMountInputSchema>) {
     const input = workspaceMountInputSchema.safeParse(mount)
     if (!input.success) return Promise.resolve(failure("附加目录配置无效", 400))
-    return withWorkspaceLinks(this.store.ownership, this.sessionLinks, this, [input.data], () => this.change(id, project => {
+    return withWorkspaceLinks(this.store.ownership, this.sessionLinks, this, [input.data], () => this.change(projectId, project => {
       if (input.data.builtIn && project.workspaces.some(m => m.builtIn)) return failure("项目已有自带工作区", 409)
       if (project.workspaces.some(r => r.workspaceId === input.data.workspaceId)) return failure("目录已加入这个项目", 409)
       project.version++
@@ -151,8 +152,8 @@ export class ProjectManager implements Manager {
     }))
   }
 
-  updateMount(id: string, mountId: string, patch: z.input<typeof mountPatchSchema>) {
-    return this.change(id, project => {
+  updateMount(projectId: string, mountId: string, patch: z.input<typeof mountPatchSchema>) {
+    return this.change(projectId, project => {
       const input = mountPatchSchema.safeParse(patch)
       if (!input.success) return failure("目录设置无效", 400)
       const mount = project.workspaces.find(r => r.id === mountId)
@@ -181,8 +182,8 @@ export class ProjectManager implements Manager {
     })
   }
 
-  detach(id: string, mountId: string) {
-    return this.change(id, project => {
+  detach(projectId: string, mountId: string) {
+    return this.change(projectId, project => {
       const index = project.workspaces.findIndex(r => r.id === mountId)
       if (index === -1) return failure("项目目录不存在", 404)
       if (project.workspaces[index].builtIn) return failure("请先转为独立工作区", 409)
@@ -193,8 +194,8 @@ export class ProjectManager implements Manager {
     }, true)
   }
 
-  archive(id: string) {
-    return this.change(id, project => {
+  archive(projectId: string) {
+    return this.change(projectId, project => {
       project.archived = true
       project.version++
       project.revokedThrough = project.version
@@ -202,15 +203,15 @@ export class ProjectManager implements Manager {
     })
   }
 
-  restore(id: string) {
-    return this.change(id, project => {
+  restore(projectId: string) {
+    return this.change(projectId, project => {
       if (project.archived) { project.archived = false; project.version++ }
       return success(undefined)
     }, true)
   }
 
-  setDefaultMount(id: string, mountId: string | null) {
-    return this.change(id, project => {
+  setDefaultMount(projectId: string, mountId: string | null) {
+    return this.change(projectId, project => {
       if (mountId !== null && !project.workspaces.some(m => m.id === mountId && m.builtIn !== "disabled")) return failure("项目目录不存在", 404)
       if (project.defaultMountId !== mountId) { project.defaultMountId = mountId; project.version++ }
       return success(undefined)
@@ -218,11 +219,11 @@ export class ProjectManager implements Manager {
   }
 
   /** Include archived members. Only exclusive project-owned workspaces are removal candidates. */
-  async previewDeletion(id: string): Promise<Result<ProjectDeletion>> {
+  async previewDeletion(projectId: string): Promise<Result<ProjectDeletion>> {
     if (!this.sessions) return failure("删除项目需要会话目录", 400)
     const projects = await this.list(true)
     if (!projects.ok) return projects
-    const project = projects.data.find(item => item.id === id)
+    const project = projects.data.find(item => item.id === projectId)
     if (!project) return missing()
     const entries = await this.sessions.read()
     if (!entries.ok) return entries
@@ -230,37 +231,37 @@ export class ProjectManager implements Manager {
     const references = new Map<string, number>()
     for (const row of [...projects.data, ...entries.data]) for (const { workspaceId } of row.workspaces)
       references.set(workspaceId, (references.get(workspaceId) ?? 0) + 1)
-    const members = entries.data.filter(row => row.projectId === id)
+    const members = entries.data.filter(row => row.projectId === projectId)
     const sessionIds = members.map(row => row.id).sort()
     const sessionRoots = Object.fromEntries(members.map(row => [row.id, row.workspaces.find(m => m.builtIn)?.workspaceId ?? null]))
     const exclusive = (mount: ProjectWorkspace) => !!mount.builtIn && references.get(mount.workspaceId) === 1
     const workspaceIds = [project, ...members].flatMap(row => row.workspaces.filter(exclusive).map(m => m.workspaceId)).sort()
-    return success({ id, name: project.name, version: project.version, sessionIds, sessionRoots,
+    return success({ id: projectId, name: project.name, version: project.version, sessionIds, sessionRoots,
       workspaceIds, retained: project.workspaces.filter(m => !exclusive(m)).length })
   }
 
   /** Accept only the confirmed set. Never hold a project lock while acquiring member or file locks. */
   async deleteWithContents(preview: ProjectDeletion, chats: Pick<SessionManager, "checkDeletion" | "delete">,
-    removeWorkspace: (id: string) => Promise<Result<void>>): Promise<Result<void>> {
-    const signature = ({ id, version, name, sessionIds, sessionRoots, workspaceIds, retained }: ProjectDeletion) =>
-      JSON.stringify([id, version, name, sessionIds.map(key => [key, sessionRoots[key]]), workspaceIds, retained])
+    removeWorkspace: (workspaceId: string) => Promise<Result<void>>): Promise<Result<void>> {
+    const signature = ({ id: projectId, version, name, sessionIds, sessionRoots, workspaceIds, retained }: ProjectDeletion) =>
+      JSON.stringify([projectId, version, name, sessionIds.map(key => [key, sessionRoots[key]]), workspaceIds, retained])
     const expected = signature(preview)
     const current = await this.previewDeletion(preview.id)
     if (!current.ok) return current
     if (signature(current.data) !== expected) return failure("项目内容已变化，请重新确认删除范围", 409)
-    const { id, sessionIds, workspaceIds, version } = current.data
+    const { id: projectId, sessionIds, workspaceIds, version } = current.data
     for (const member of sessionIds) {
       const checked = await chats.checkDeletion(member)
       if (!checked.ok) return checked
     }
-    const verified = await this.previewDeletion(id)
+    const verified = await this.previewDeletion(projectId)
     if (!verified.ok) return verified
     if (signature(verified.data) !== expected) return failure("项目内容已变化，请重新确认删除范围", 409)
     for (const member of sessionIds) {
-      const deleted = await chats.delete(member, id, current.data.sessionRoots[member])
+      const deleted = await chats.delete(member, projectId, current.data.sessionRoots[member])
       if (!deleted.ok) return deleted
     }
-    const removed = await this.delete(id, version)
+    const removed = await this.delete(projectId, version)
     if (!removed.ok) return removed
     const errors: string[] = []
     for (const workspaceId of workspaceIds) {
@@ -271,21 +272,21 @@ export class ProjectManager implements Manager {
       : success(undefined)
   }
 
-  delete(id: string, expectedVersion?: number): Promise<Result<void>> {
-    return this.store.ownership.runExclusive(policyLock(id), async () => {
+  delete(projectId: string, expectedVersion?: number): Promise<Result<void>> {
+    return this.store.ownership.runExclusive(policyLock(projectId), async () => {
       if (!this.sessions) return failure("删除项目需要会话目录", 400)
       const sessions = await this.sessions.read()
       if (!sessions.ok) return sessions
-      if (sessions.data.some(s => s.projectId === id)) return failure("请先移出或删除项目中的会话", 409)
+      if (sessions.data.some(s => s.projectId === projectId)) return failure("请先移出或删除项目中的会话", 409)
       if (this.resource) {
-        const current = await this.record(id)
+        const current = await this.record(projectId)
         if (!current.ok) return current
         if (expectedVersion !== undefined && current.data.version !== expectedVersion) return failure("项目已变化，请重新确认", 409)
-        const cleared = await this.resource.removeProject(id)
+        const cleared = await this.resource.removeProject(projectId)
         if (!cleared.ok) return cleared
       }
       return this.edit(items => {
-        const index = items.findIndex(p => p.id === id)
+        const index = items.findIndex(p => p.id === projectId)
         if (expectedVersion !== undefined && items[index]?.version !== expectedVersion)
           return failure("项目已变化，请重新确认", 409)
         if (index !== -1) items.splice(index, 1)
@@ -294,26 +295,26 @@ export class ProjectManager implements Manager {
     })
   }
 
-  async snapshot(id: string): Promise<Result<ProjectAccessSnapshot>> {
-    const record = await this.record(id)
+  async snapshot(projectId: string): Promise<Result<ProjectAccessSnapshot>> {
+    const record = await this.record(projectId)
     if (!record.ok) return record
     if (record.data.archived) return archived()
-    return success({ id, version: record.data.version, defaultMountId: projectView(record.data).defaultMountId })
+    return success({ id: projectId, version: record.data.version, defaultMountId: projectView(record.data).defaultMountId })
   }
 
-  withProject<T>(id: string, work: (project: Project) => Promise<Result<T>>): Promise<Result<T>> {
-    return this.store.ownership.runExclusive(policyLock(id), async () => {
-      const project = await this.get(id)
+  withProject<T>(projectId: string, work: (project: Project) => Promise<Result<T>>): Promise<Result<T>> {
+    return this.store.ownership.runExclusive(policyLock(projectId), async () => {
+      const project = await this.get(projectId)
       return project.ok ? work(project.data) : project
     })
   }
 
-  withActive<T>(id: string, work: (project: Project) => Promise<Result<T>>): Promise<Result<T>> {
-    return this.withProject(id, async project => project.archived ? archived() : work(project))
+  withActive<T>(projectId: string, work: (project: Project) => Promise<Result<T>>): Promise<Result<T>> {
+    return this.withProject(projectId, async project => project.archived ? archived() : work(project))
   }
 
-  private async authorizedProject(id: string, version: number): Promise<Result<StoredProject>> {
-    const record = await this.record(id)
+  private async authorizedProject(projectId: string, version: number): Promise<Result<StoredProject>> {
+    const record = await this.record(projectId)
     if (!record.ok) return record
     const project = record.data
     if (project.archived) return archived()
@@ -323,16 +324,16 @@ export class ProjectManager implements Manager {
   }
 
   /** The primary mount is first. Revocations apply immediately, including to running or restored tasks. */
-  async listMounts({ id, version }: ProjectAccessSnapshot): Promise<Result<ProjectWorkspace[]>> {
-    const project = await this.authorizedProject(id, version)
+  async listMounts({ id: projectId, version }: ProjectAccessSnapshot): Promise<Result<ProjectWorkspace[]>> {
+    const project = await this.authorizedProject(projectId, version)
     return project.ok ? success(project.data.workspaces.filter(mount => mount.builtIn !== "disabled" && mount.attachedAt <= version).map(mount => visibleMount(mount, version))) : project
   }
 
   /** Serializes a bounded file operation with policy changes to this project, including across tabs with a shared owner. */
-  withMount<T>({ id, version, defaultMountId }: ProjectAccessSnapshot, mountId: string | undefined, access: "read" | "write",
+  withMount<T>({ id: projectId, version, defaultMountId }: ProjectAccessSnapshot, mountId: string | undefined, access: "read" | "write",
     operation: (mount: ProjectWorkspace) => Promise<Result<T>>): Promise<Result<T>> {
-    return this.store.ownership.runExclusive(policyLock(id), async () => {
-      const project = await this.authorizedProject(id, version)
+    return this.store.ownership.runExclusive(policyLock(projectId), async () => {
+      const project = await this.authorizedProject(projectId, version)
       if (!project.ok) return project
       const { workspaces } = project.data
       const selected = mountId ?? (defaultMountId === undefined

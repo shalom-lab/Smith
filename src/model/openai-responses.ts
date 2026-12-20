@@ -1,25 +1,27 @@
+import { prepareRequest, validateReply } from "./features.js"
+import { abortedRequest, modelFailure } from "./errors.js"
 import { modelMessage } from "./adapter.js"
 import { z } from "zod"
 import { failure, success } from "../core/result.js"
-import { isEventStream, ModelResponseError, OpenAITransport, readJson, readSseData, safeProviderDiagnostic } from "./openai-transport.js"
+import { isEventStream, ModelResponseError, OpenAITransport, readJson, readSseData, hasProviderError, providerFailure } from "./openai-transport.js"
 import type { Result } from "../interfaces/result.js"
 import type { LLMAdapter, Message, ModelConfig, ModelRequest, Reply, ToolCall } from "../interfaces/model.js"
 
-const id = z.string().min(1)
+const nonEmptyString = z.string().min(1)
 const phase = z.enum(["commentary", "final_answer"])
 const contentPart = z.discriminatedUnion("type", [
   z.object({ type: z.literal("output_text"), text: z.string() }),
   z.object({ type: z.literal("refusal"), refusal: z.string() })
 ])
 const messageItem = z.object({
-  type: z.literal("message"), role: z.literal("assistant"), id: id.optional(),
+  type: z.literal("message"), role: z.literal("assistant"), id: nonEmptyString.optional(),
   phase: phase.nullish(), content: z.array(contentPart), status: z.string().optional()
 })
 const callItem = z.object({
-  type: z.literal("function_call"), call_id: id, id: id.optional(),
-  name: id, arguments: z.string(), status: z.string().optional()
+  type: z.literal("function_call"), call_id: nonEmptyString, id: nonEmptyString.optional(),
+  name: nonEmptyString, arguments: z.string(), status: z.string().optional()
 })
-const reasoningItem = z.object({ type: z.literal("reasoning"), id, encrypted_content: id.nullish() })
+const reasoningItem = z.object({ type: z.literal("reasoning"), id: nonEmptyString, encrypted_content: nonEmptyString.nullish() })
 const outputItem = z.discriminatedUnion("type", [messageItem, callItem, reasoningItem])
 const envelope = z.object({
   usage: z.object({ input_tokens: z.int().nonnegative(), output_tokens: z.int().nonnegative() }).optional().catch(undefined),
@@ -31,9 +33,9 @@ const envelope = z.object({
 // item boundaries, identifiers and opaque reasoning needed to replay the same tool exchange.
 const replayPart = z.discriminatedUnion("type", [
   z.object({ type: z.literal("message"), length: z.number().int().nonnegative(),
-    id: id.optional(), phase: phase.optional() }),
-  z.object({ type: z.literal("function_call"), id: id.optional() }),
-  z.object({ type: z.literal("reasoning"), id, encrypted_content: id })
+    id: nonEmptyString.optional(), phase: phase.optional() }),
+  z.object({ type: z.literal("function_call"), id: nonEmptyString.optional() }),
+  z.object({ type: z.literal("reasoning"), id: nonEmptyString, encrypted_content: nonEmptyString })
 ])
 type ReplayPart = z.infer<typeof replayPart>
 
@@ -46,6 +48,10 @@ function wireItems(source: Message, scope: string, usedItemIds: Set<string>): ob
   const message = modelMessage(source)
   if (message.role === "tool") return [{ type: "function_call_output",
     call_id: message.callId, output: JSON.stringify(message.result) }]
+  if (message.role === "user" && message.images) return [{ role: message.role, content: [
+    ...(message.content ? [{ type: "input_text", text: message.content }] : []),
+    ...message.images.map(({ url, detail = "auto" }) => ({ type: "input_image", image_url: url, detail }))
+  ] }]
   if (message.role !== "assistant") return [{ role: message.role, content: message.content }]
   const calls = message.calls ?? []
   if (message.continuation?.scope !== scope || !calls.length) {
@@ -84,12 +90,13 @@ function messageText(message: z.infer<typeof messageItem>) {
   return message.content.map(part => part.type === "refusal" ? part.refusal : part.text).join("")
 }
 
-function readReply(payload: unknown, scope: string): Result<Reply> {
+function readReply(payload: unknown, scope: string, structured: boolean): Result<Reply> {
+  if (hasProviderError(payload)) return providerFailure(payload)
   const result = envelope.safeParse(payload)
   if (!result.success) return failure("模型 Responses 响应格式无效")
   const response = result.data
   const usage = response.usage && { inputTokens: response.usage.input_tokens, outputTokens: response.usage.output_tokens }
-  if (response.status === "failed") return failure("模型生成失败" + safeProviderDiagnostic(response))
+  if (response.status === "failed") return providerFailure(response)
   if (response.status === "incomplete") {
     if (response.incomplete_details?.reason !== "max_output_tokens") return failure("模型回复未正常结束")
     const text = (response.output ?? []).flatMap(item => {
@@ -102,7 +109,7 @@ function readReply(payload: unknown, scope: string): Result<Reply> {
 
   const layout: ReplayPart[] = []
   const calls: ToolCall[] = []
-  const ids = new Set<string>()
+  const callIds = new Set<string>()
   let content = ""
   let missingReasoning = false
   for (const raw of response.output) {
@@ -117,12 +124,13 @@ function readReply(payload: unknown, scope: string): Result<Reply> {
     if (item.status && item.status !== "completed") return failure("模型输出项目未完成")
     const itemId = item.id ? { id: item.id } : {}
     if (item.type === "message") {
+      if (structured && item.content.some(part => part.type === "refusal")) return failure("模型拒绝了结构化输出请求")
       const text = messageText(item)
       layout.push({ type: "message", length: text.length, ...itemId, ...(item.phase && { phase: item.phase }) })
       content += text
     } else {
-      if (ids.has(item.call_id)) return failure("模型工具调用标识重复")
-      ids.add(item.call_id)
+      if (callIds.has(item.call_id)) return failure("模型工具调用标识重复")
+      callIds.add(item.call_id)
       let args: unknown
       try { args = JSON.parse(item.arguments) } catch { return failure("模型工具参数不是合法 JSON") }
       if (!args || typeof args !== "object" || Array.isArray(args)) return failure("模型工具参数必须为对象")
@@ -140,15 +148,16 @@ function readReply(payload: unknown, scope: string): Result<Reply> {
 }
 
 const eventHeader = z.object({ type: z.string(), delta: z.string().optional(), response: z.unknown().optional() })
-async function streamReply(response: Response, signal: AbortSignal, scope: string, onText?: (text: string) => void) {
+async function streamReply(response: Response, signal: AbortSignal, scope: string, structured: boolean, onText?: (text: string) => void) {
   let emitted = ""
   for await (const frame of readSseData(response, signal)) {
     if (frame === "[DONE]") break
     const raw: unknown = JSON.parse(frame)
+    if (hasProviderError(raw)) return providerFailure(raw)
     const parsed = eventHeader.safeParse(raw)
     if (!parsed.success) return failure("模型 Responses 流事件无效")
     const event = parsed.data
-    if (event.type === "error") return failure("模型生成失败" + safeProviderDiagnostic({ error: raw }))
+    if (event.type === "error") return providerFailure({ error: raw })
     if (event.type === "response.output_text.delta" || event.type === "response.refusal.delta") {
       if (event.delta === undefined) return failure("模型文本增量无效")
       emitted += event.delta
@@ -158,7 +167,7 @@ async function streamReply(response: Response, signal: AbortSignal, scope: strin
     const terminal = envelope.safeParse(event.response)
     if (!terminal.success || event.type !== "response." + terminal.data.status) return failure("模型结束标记无效")
     // The terminal snapshot contains complete output items, including all parallel call arguments.
-    const reply = readReply(terminal.data, scope)
+    const reply = readReply(terminal.data, scope, structured)
     if (!reply.ok) return reply
     if (reply.data.stopReason === "length" && emitted.startsWith(reply.data.content))
       return success({ ...reply.data, content: emitted })
@@ -177,28 +186,36 @@ export class OpenAIResponsesAdapter extends OpenAITransport implements LLMAdapte
       const url = new URL(this.options.baseUrl)
       endpoint = url.origin + url.pathname.replace(/\/+$/, "")
     } catch { /* Invalid URLs produce a normal request error during generation. */ }
-    return JSON.stringify(["openai-responses", endpoint, model?.providerId ?? "", model?.modelName ?? this.options.modelName ?? ""])
+    return JSON.stringify(["openai-responses", endpoint, model?.providerId ?? "", model?.modelId ?? this.options.modelId ?? ""])
   }
 
   async generate(request: ModelRequest, signal: AbortSignal, onTextDelta?: (text: string) => void): Promise<Result<Reply>> {
-    if (signal.aborted) return failure("模型请求已取消")
-    const model = request?.model?.modelName ?? this.options.modelName
-    if (typeof model !== "string" || !model.trim()) return failure("缺少模型名称")
+    if (signal.aborted) return abortedRequest(signal)
+    const model = request?.model?.modelId ?? this.options.modelId
+    if (typeof model !== "string" || !model.trim()) return modelFailure("configuration", "缺少模型名称")
+    const prepared = prepareRequest(request, this.options.capabilities)
+    if (!prepared.ok) return prepared
+    const { format } = prepared.data
+    const effort = request.model?.reasoningEffort
     const stream = this.options.stream ?? Boolean(onTextDelta)
+    if (format) onTextDelta = undefined
     const scope = this.continuationScope(request.model)
     const usedItemIds = new Set<string>()
-    return this.request("/responses", signal, async (response, active) => {
-      if (isEventStream(response, stream)) return streamReply(response, active, scope, onTextDelta)
-      const reply = readReply(await readJson(response, active), scope)
+    const result = await this.request<Reply>("/responses", signal, async (response, active) => {
+      if (isEventStream(response, stream)) return streamReply(response, active, scope, !!format, onTextDelta)
+      const reply = readReply(await readJson(response, active), scope, !!format)
       if (reply.ok && reply.data.content) onTextDelta?.(reply.data.content)
       return reply
     }, () => JSON.stringify({
       model, stream, store: false, include: ["reasoning.encrypted_content"],
       input: request.messages.flatMap(message => wireItems(message, scope, usedItemIds)),
+      reasoning: effort ? { effort } : undefined,
+      text: format ? { format: format.type === "json_schema" ? { ...format, strict: true } : format } : undefined,
       temperature: request.model?.temperature, top_p: request.model?.topP, max_output_tokens: request.model?.maxTokens,
       tools: request.tools.length ? request.tools.map(tool => ({
         type: "function", name: tool.name, description: tool.description, parameters: tool.inputSchema, strict: false
       })) : undefined
     }))
+    return validateReply(result, prepared.data)
   }
 }

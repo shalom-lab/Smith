@@ -27,7 +27,7 @@ export function registerStatusTool(registry: ToolRegistry): Result<void> {
 const diagnosticPhases: ReadonlySet<string> = new Set<AgentEvent["type"]>([
   "session_loaded", "session_saved", "session_model_changed", "session_project_changed", "session_workspaces_changed", "session_error", "memory_changed",
   "context_ready", "model_capabilities", "model_start", "model_end", "waiting_user_reply",
-  "waiting_approval", "tool_call", "tool_progress", "tool_result", "error", "stopped", "done", "output_truncated"
+  "waiting_approval", "tool_call", "tool_start", "tool_progress", "tool_result", "error", "stopped", "done", "output_truncated"
 ])
 
 function diagnosticEntry({ timestamp, level, data }: LogEntry) {
@@ -66,7 +66,7 @@ function displayName(value: string) {
 }
 
 interface ModelCatalogPage {
-  items: { providerId: string; providerName: string; modelName: string }[]
+  items: { providerId: string; providerName: string; modelId: string; modelName: string }[]
   nextCursor: number | null
 }
 
@@ -80,14 +80,16 @@ export function registerModelCatalogTool(registry: ToolRegistry, providers: Pick
         if (!result.ok) return failure("读取模型目录失败")
         const items: ModelCatalogPage["items"] = []
         let offset = cursor
-        for (const { id, name, models } of result.data) {
+        for (const { id: providerId, name, models } of result.data) {
           if (offset >= models.length) {
             offset -= models.length
             continue
           }
           for (let index = offset; index < models.length; index++) {
             if (items.length === limit) return success({ items, nextCursor: cursor + items.length })
-            items.push({ providerId: displayName(id), providerName: displayName(name), modelName: displayName(models[index]) })
+            const model = models[index]
+            items.push({ providerId: displayName(providerId), providerName: displayName(name), modelId: displayName(model.id),
+              modelName: displayName(model.name || model.id) })
           }
           offset = 0
         }

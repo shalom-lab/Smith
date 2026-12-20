@@ -3,7 +3,7 @@ import { describe, failure, success } from "../core/result.js"
 import { createToolResultParser } from "../tools/results.js"
 import { builtinSpecs, expandToolSchema, searchToolsSchema } from "../tools/builtins.js"
 import type { RuntimeServices } from "./services.js"
-import { emitToolEvent, executionScope } from "./services.js"
+import { emitToolEvent, toolInvocation } from "./services.js"
 import type { Result } from "../interfaces/result.js"
 import type { ToolCall, ToolSpec } from "../interfaces/model.js"
 import type { Session } from "../interfaces/session.js"
@@ -25,12 +25,19 @@ export async function invokeDelegation<T>(
   catch (error) { return failure(source + " 委派调用失败：" + describe(error)) }
 }
 
+function isDiscoveryTool(name: string) {
+  return name === "search_tools" || name === "expand_tool"
+}
+
 export function listBuiltinSpecs(options: {
   allowAskUser?: boolean
+  /** 关闭后不提供 search_tools 和 expand_tool，也拒绝模型直接请求这两项。 */
+  allowToolDiscovery?: boolean
   delegation?: Delegation
 }): ToolSpec[] {
   const { allowAskUser, delegation } = options
   return builtinSpecs.flatMap(tool => {
+    if (options.allowToolDiscovery === false && isDiscoveryTool(tool.name)) return []
     if (tool.name === "ask_user" && allowAskUser === false) return []
     if (tool.name === "spawn_agent") {
       return delegation?.spawn && delegation.roles.length
@@ -52,6 +59,11 @@ export async function executeBuiltinOrHost(
   signal: AbortSignal
 ): Promise<Result<unknown>> {
   const { tools } = services
+  if (services.allowToolDiscovery === false && isDiscoveryTool(call.name)) return failure("当前实例未开放工具发现")
+  const start = () => {
+    emitToolEvent(services, "tool_start", call, call.name)
+    signal.throwIfAborted()
+  }
   if (call.name === "spawn_agent") {
     const delegation = services.delegation
     const spawn = delegation?.spawn
@@ -64,16 +76,19 @@ export async function executeBuiltinOrHost(
     const batch = spawnToolSchema.safeParse(call.args)
     if (batch.success && batch.data.tasks) {
       if (Object.keys(batch.data).length !== 1) return failure("请提交单项任务或一组 tasks")
+      start()
       const replies = await Promise.all(batch.data.tasks.map(runChild))
       return success(replies)
     }
     const parsed = spawnSchema.safeParse(call.args)
     if (!parsed.success) return failure(parsed.error.message)
+    start()
     return runChild(parsed.data)
   }
   if (call.name === "search_tools") {
     const args = searchToolsSchema.safeParse(call.args)
     if (!args.success) return failure(args.error.message)
+    start()
     const { query, category, cursor, limit } = args.data
     if (!tools.searchPage) {
       return query !== undefined && category === undefined && cursor === undefined && limit === undefined
@@ -83,7 +98,9 @@ export async function executeBuiltinOrHost(
     const page = tools.searchPage(query ?? "", { cursor, limit, category })
     if (!page.ok) return page
     if (query === undefined || category !== undefined || cursor !== undefined || limit !== undefined) {
-      const items = page.data.items.map(tool => ({ ...tool, category: tool.category ?? "other" }))
+      // Host display metadata does not belong in the model's discovery results.
+      const items = page.data.items.map(({ name, description, source, category, supportsApproval }) =>
+        ({ name, description, source, category: category ?? "other", supportsApproval }))
       if (category !== undefined && items.some(tool => tool.category !== category)) {
         return failure("宿主工具目录未按指定分类筛选", 501)
       }
@@ -100,6 +117,7 @@ export async function executeBuiltinOrHost(
   if (call.name === "expand_tool") {
     const args = expandToolSchema.safeParse(call.args)
     if (!args.success || !tools.has(args.data.name)) return failure("没有可开放的匹配工具")
+    start()
     if (!state.expanded.includes(args.data.name)) state.expanded.push(args.data.name)
     return success(args.data.name)
   }
@@ -107,7 +125,7 @@ export async function executeBuiltinOrHost(
   try {
     return await tools.execute(call.name, call.args, state.expanded, signal, text => {
       if (running && !signal.aborted) emitToolEvent(services, "tool_progress", call, text)
-    }, state.operationId, executionScope(services, state.taskId!, state.toolScope))
+    }, state.operationId, toolInvocation(services, state, call))
   } finally { running = false }
 }
 

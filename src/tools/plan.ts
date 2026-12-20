@@ -43,10 +43,10 @@ export class PlanStore {
       if (command.steps === undefined || command.expectedVersion === undefined) return failure("修改计划需要提供步骤和预期版本")
       if (command.expectedVersion !== parsed.data.version) return failure("计划版本已变化，请重新读取", 409)
       if (!this.storage.keys) {
-        const ids = await this.index(sessionId)
-        if (!ids.ok) return ids
-        if (!ids.data.includes(taskId)) {
-          const indexed = await this.storage.set(indexKey(sessionId), [...ids.data, taskId])
+        const taskIds = await this.index(sessionId)
+        if (!taskIds.ok) return taskIds
+        if (!taskIds.data.includes(taskId)) {
+          const indexed = await this.storage.set(indexKey(sessionId), [...taskIds.data, taskId])
           if (!indexed.ok) return indexed
         }
       }
@@ -57,12 +57,12 @@ export class PlanStore {
     })
   }
 
-  removeSession(sessionId: string, lastExecution?: string): Promise<Result<void>> {
+  removeSession(sessionId: string, lastTaskId?: string): Promise<Result<void>> {
     return this.ownership.runExclusive(indexKey(sessionId), async () => {
-      const ids = await this.index(sessionId)
-      if (!ids.ok) return ids
-      const keys = new Set(ids.data.map(id => planKey(sessionId, id)))
-      if (lastExecution) keys.add(planKey(sessionId, lastExecution))
+      const taskIds = await this.index(sessionId)
+      if (!taskIds.ok) return taskIds
+      const keys = new Set(taskIds.data.map(taskId => planKey(sessionId, taskId)))
+      if (lastTaskId) keys.add(planKey(sessionId, lastTaskId))
       if (this.storage.keys) {
         const prefix = JSON.stringify(["smith:plan", sessionId]).slice(0, -1) + ","
         const existing = await this.storage.keys(prefix)

@@ -13,7 +13,7 @@ const listInput = z.strictObject({
   limit: z.number().int().min(1).max(20).default(8)
 })
 const readInput = z.strictObject({
-  id: z.string().min(1).max(256).optional(),
+  id: z.string().min(1).max(256).optional().describe("list_prompt_presets 返回的用户提示词模板 ID，省略时读取默认模板"),
   offset: z.number().int().nonnegative().default(0),
   length: z.number().int().min(2).max(2048).default(1024)
 })
@@ -39,11 +39,11 @@ export function registerPromptPresetTools(registry: ToolRegistry,
     if (!listed.ok) return listed
     return group.register("read_prompt_preset",
       "读取用户快捷提示词预设。Read a shortcut as text. Omit id for the default. Continue with nextOffset.",
-      readInput, async ({ id, offset, length }, signal) => {
-        const loaded = await waitWithSignal(signal, () => id === undefined ? prompts.getDefault() : prompts.get(id))
+      readInput, async ({ id: templateId, offset, length }, signal) => {
+        const loaded = await waitWithSignal(signal, () => templateId === undefined ? prompts.getDefault() : prompts.get(templateId))
         if (!loaded.ok) return loaded
         const preset = loaded.data
-        if (!preset) return failure(id === undefined ? "没有默认用户快捷提示词" : "用户快捷提示词不存在")
+        if (!preset) return failure(templateId === undefined ? "没有默认用户快捷提示词" : "用户快捷提示词不存在")
         if (offset > preset.content.length || splitsCharacter(preset.content, offset)) return failure("正文偏移量无效")
         let end = Math.min(offset + length, preset.content.length)
         if (splitsCharacter(preset.content, end)) end--

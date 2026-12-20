@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { maxTimerMs } from "../core/abort.js"
 import type { Result } from "./result.js"
 import type { JsonValue } from "./storage.js"
 
@@ -33,7 +34,6 @@ export type ContextUsage = z.infer<typeof contextUsageSchema>
 export type ContextUsageCategory = z.infer<typeof category>
 
 const providerName = z.string().trim().min(1)
-const modelIds = z.array(providerName).refine(list => new Set(list).size === list.length)
 const endpoint = providerName.refine(value => {
   try {
     const url = new URL(value)
@@ -41,48 +41,108 @@ const endpoint = providerName.refine(value => {
   } catch { return false }
 })
 
+const modality = z.enum(["text", "image", "audio", "video", "file"])
+export type ModelModality = z.infer<typeof modality>
+const modalities = z.array(modality).nonempty().refine(list => new Set(list).size === list.length).readonly()
+export const reasoningEffortSchema = z.enum(["none", "minimal", "low", "medium", "high", "xhigh", "max"])
+export type ReasoningEffort = z.infer<typeof reasoningEffortSchema>
+
+const capabilities = z.strictObject({
+  /** 省略时按文本和 vision 处理。显式声明时必须与 vision 一致。 */
+  inputModalities: modalities.optional(),
+  /** 当前对话适配器要求输出包含 text。 */
+  outputModalities: modalities.optional(),
+  reasoning: z.boolean().optional(), structuredOutput: z.boolean().optional(),
+  tools: z.boolean(), vision: z.boolean(),
+  /** 输入与输出合计的 token 窗口，仅用于明确以 tokens 计数的预算。 */
+  contextWindowTokens: z.int().min(2).optional(),
+  /** 一次回复的 token 上限，保留宿主设置的更小上限。 */
+  maxOutputTokens: z.int().positive().optional()
+})
+export type ModelCapabilities = Readonly<z.infer<typeof capabilities>>
+
+const modelDefinition = z.strictObject({
+  id: providerName, name: z.string().trim().optional(),
+  protocol: z.enum(OPENAI_PROTOCOLS).optional(),
+  reasoningEffort: reasoningEffortSchema.optional(),
+  capabilities: capabilities.partial()
+    .refine(c => c.contextWindowTokens === undefined || c.maxOutputTokens === undefined ||
+      c.maxOutputTokens <= c.contextWindowTokens)
+    .refine(c => !c.inputModalities || c.vision === undefined || c.vision === c.inputModalities.includes("image")).optional()
+}).refine(m => m.reasoningEffort === undefined || m.capabilities?.reasoning === true)
+
+/** id 是请求使用的 modelId，name 是本地别名。协议默认继承连接，工具默认开启，视觉默认关闭。 */
+export type ModelDefinition = Readonly<z.infer<typeof modelDefinition>>
+
 export const providerSchema = z.strictObject({
-  id: providerName, name: providerName, baseUrl: endpoint, models: modelIds.nonempty(), textOnlyModels: modelIds.optional(),
-  modelProtocols: z.record(providerName, z.enum(OPENAI_PROTOCOLS)).optional(),
-  protocol: z.enum(OPENAI_PROTOCOLS).optional(), timeoutMs: z.number().int().positive().optional(), credentialRef: providerName.optional()
-}).refine(item => item.textOnlyModels?.every(id => item.models.includes(id)) ?? true)
-  .refine(item => Object.keys(item.modelProtocols ?? {}).every(id => item.models.includes(id)))
+  id: providerName, name: providerName, baseUrl: endpoint,
+  models: z.array(modelDefinition).refine(models => new Set(models.map(m => m.id)).size === models.length),
+  protocol: z.enum(OPENAI_PROTOCOLS).optional(), timeoutMs: z.number().int().positive().max(maxTimerMs).optional(), credentialRef: providerName.optional()
+})
+export const modelSelectionSchema = z.object({ providerId: providerName, modelId: providerName })
+/** providerId 引用 ProviderConfig.id，modelId 引用这条连接下的 ModelDefinition.id。 */
+export type ModelSelection = z.infer<typeof modelSelectionSchema>
 
-export const providerSelectionSchema = z.object({ providerId: providerName, modelName: providerName })
-
-/** 用服务商 ID 和模型名称记录用户的选择，供宿主下次打开会话时恢复。 */
-export type ProviderSelection = z.infer<typeof providerSelectionSchema>
-/** 宿主创建或更新模型连接时提交的配置，包含服务地址和可选模型。凭据可用引用指定。 */
-export type ProviderInput = Omit<z.input<typeof providerSchema>, "models" | "textOnlyModels"> & {
-  models: readonly string[]
-  textOnlyModels?: readonly string[]
+/** id 是这条已配置连接的 providerId。同一个预设可创建多个独立连接。凭据由宿主管理。 */
+export type ProviderConfig = Omit<z.input<typeof providerSchema>, "models"> & {
+  models: readonly ModelDefinition[]
 }
 
-/** 展示给宿主的连接信息，包含可用模型和协议。hasCredential 表示是否配置了凭据。 */
-export type ProviderInfo = Omit<ProviderInput, "credentialRef" | "protocol" | "textOnlyModels"> & {
+/** id 沿用 ProviderConfig.id。读取时隐藏凭据引用，补齐服务商协议。 */
+export type ProviderInfo = Omit<ProviderConfig, "credentialRef" | "protocol"> & {
   hasCredential: boolean
+  /** 已保存连接的编辑版本。试连和发现回调收到的临时配置不含版本。 */
+  readonly revision?: string
   protocol: OpenAIProtocol
-  textOnlyModels: readonly string[]
 }
 
 /** 发给模型的工具说明，列出工具名称、用途和参数格式。 */
 export interface ToolSpec { name: string; description: string; inputSchema: object }
-/** 模型提出的一次工具调用请求。工具结果通过同一个调用 ID 与它配对。 */
+/** 工具调用的 id 是 callId。工具结果通过同一个调用 ID 与它配对。 */
 export interface ToolCall { id: string; name: string; args: unknown }
+/** 仅传递给目标模型，不在内核下载远程图片。 */
+export const imageInputSchema = z.strictObject({
+  url: z.string().refine(value => {
+    if (value.startsWith("data:")) {
+      const prefix = /^data:image\/(?:png|jpeg|webp|gif);base64,/.exec(value)
+      if (!prefix) return false
+      const data = value.slice(prefix[0].length)
+      return data.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(data)
+    }
+    try {
+      const url = new URL(value)
+      return value.startsWith("https://") && !url.username && !url.password && !/\s/.test(value)
+    } catch { return false }
+  }),
+  detail: z.enum(["auto", "low", "high"]).optional()
+}).transform(image => image.detail === undefined ? { url: image.url } : image)
+export type ImageInput = Readonly<z.infer<typeof imageInputSchema>>
+export const messageImagesSchema = z.array(imageInputSchema).nonempty()
+/** 文本或带图消息。只发图片时将 text 设为空字符串。 */
+export type AgentInput = string | { readonly text: string; readonly images: readonly ImageInput[] }
+export const agentInputSchema = z.union([z.string().refine(s => !!s.trim()),
+  z.strictObject({ text: z.string(), images: messageImagesSchema })])
+
 /** 对话历史中的一条消息。role 决定它携带用户文字、系统指令、模型回复还是工具结果。 */
 export type Message =
-  | { role: "user"; content: string; steer?: true; retry?: true }
+  | { role: "user"; content: string; images?: readonly ImageInput[]; steer?: true; retry?: true }
   | { role: "system"; content: string }
   | { role: "assistant"; content: string; stopReason?: "complete" | "length"; calls?: ToolCall[]; continuation?: { scope: string; data: JsonValue } }
   | { role: "tool"; callId: string; result: Result<unknown> }
 /** 模型服务实际报告的输入和输出 token 数。服务支持时随回复返回。 */
 export interface TokenUsage { readonly inputTokens: number; readonly outputTokens: number }
 /** 模型适配器交回的助手消息，可带正文、工具调用和用量。正常生成结束时可省略 stopReason。 */
-export type Reply = Extract<Message, { role: "assistant" }> & { usage?: TokenUsage }
+export type Reply = Extract<Message, { role: "assistant" }> & { usage?: TokenUsage; structured?: Record<string, JsonValue> }
+
+/** json_schema 使用严格的对象结构。所有属性必填，各级对象都需禁止额外属性。 */
+export type ResponseFormat = { type: "json_object" } |
+  { type: "json_schema"; name: string; schema: Record<string, unknown> }
 /** 单次模型调用的设置，指定服务商和模型，也可设置采样参数和输出上限。 */
-export interface ModelConfig {
-  readonly providerId: string
-  readonly modelName: string
+export interface ModelConfig extends Readonly<ModelSelection> {
+  /** 省略时沿用绑定的模型默认值。 */
+  readonly reasoningEffort?: ReasoningEffort
+  /** 启用后仅在最终完整回复通过校验时返回 structured，暂停文本增量。 */
+  readonly responseFormat?: ResponseFormat
   readonly temperature?: number
   readonly topP?: number
   readonly maxTokens?: number
@@ -100,7 +160,7 @@ export interface LLMAdapter {
   /** 标识允许接收私有工具续接数据的模型连接，供内核判断能否沿用上一轮的数据。 */
   continuationScope?(model?: ModelConfig): string
 }
-/** 向服务商查询后得到的一个模型条目。id 用于调用，displayName 可用于界面展示。 */
+/** 远程候选模型的 id 对应 modelId。displayName 是远端显示名。 */
 export interface DiscoveredModel { readonly id: string; readonly displayName?: string }
 /** 可选的模型目录接口。宿主可以先列出服务商提供的模型，再选择一个生成回复。 */
 export interface ModelCatalogAdapter {
@@ -112,7 +172,7 @@ export interface ModelBinding {
   /** 宿主可用它标记实际目的地，例如服务地址和协议。标识中应排除凭据。 */
   readonly routeKey?: string
   readonly adapter: LLMAdapter
-  readonly supportsTools: boolean
+  readonly capabilities: ModelCapabilities
   readonly budget: Budget
 }
 /** 构建请求时的容量约定。window 给出总容量，reserve 给输出留空间，count 计算请求占用。 */
@@ -162,9 +222,11 @@ export type ConnectionProbe = (config: ProviderInfo, apiKey: string | undefined,
 
 /** 创建 OpenAI 协议适配器时使用的连接设置，包括 API 地址、鉴权方式、超时和流式选项。 */
 export interface OpenAICompatibleOptions {
+  /** 直接调用适配器时可提供能力约束。经 Smith 运行时调用时由绑定检查。 */
+  capabilities?: ModelCapabilities
   /** 服务的 API 根地址，例如 https://api.openai.com/v1。 */
   baseUrl: string
-  modelName?: string
+  modelId?: string
   getApiKey?: (signal: AbortSignal) => string | undefined | Promise<string | undefined>
   fetch?: typeof fetch
   timeoutMs?: number

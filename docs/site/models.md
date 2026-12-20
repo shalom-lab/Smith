@@ -8,7 +8,13 @@
 
 > **通俗解释**：同一段对话可能选了不同服务和模型。这一步确定本次请求实际发给谁。
 
-`ModelBinding` 将 `model`（提供方和模型名）、`adapter`、`supportsTools` 和 `budget` 绑定在一起。`routeKey` 可区分相同模型名指向的不同连接，内容应排除密钥。`ModelCatalogAdapter.listModels(signal)` 是独立的可选能力，适合宿主的模型选择器。
+`ModelBinding` 将 `model`（提供方和模型名）、`adapter`、`capabilities` 和 `budget` 绑定在一起。`routeKey` 可区分相同模型名指向的不同连接，内容应排除密钥。`ModelCatalogAdapter.listModels(signal)` 是独立的可选能力，适合宿主的模型选择器。
+
+## 图片和结构化回复
+
+`run`、`send`、`inputQueue.add` 和 `context.previewUsage` 都接受字符串或 `{ text, images: [{ url, detail: "auto" }] }`。在模型定义中用 `inputModalities: ["text", "image"]` 或 `vision: true` 开启图片输入。图片会随队列和会话保存。宿主需要把图片计入预算。切换到纯文本模型后，历史图片在请求中显示为占位说明，原始会话保持完整。
+
+`capabilities.reasoning` 和 `capabilities.structuredOutput` 声明可用功能。通过 `ProviderManager.bind` 的第四个参数设置 `reasoningEffort` 和 `responseFormat`。选择 `json_object` 或严格 `json_schema` 后，完整且通过验证的最终结果同时提供 `text` 与 `structured`。流式传输期间不发送未经校验的 JSON 片段。
 
 ## 请求构建与预算
 

@@ -6,6 +6,8 @@
 
 Smith 是一个可嵌入终端、浏览器和桌面应用的 TypeScript Agent 内核。宿主选择模型、存储和工具，Smith 负责维护对话并执行工具调用。遇到信息不足或需要授权的操作时，Smith 会保存进度，等用户回答或批准后继续。
 
+接入新版本前，参阅[版本与宿主升级](CHANGELOG.md)，其中包含模型配置迁移、错误分类和 Ollama 预设的用法。[架构总图和 16 张模块图](docs/blueprints/README.md)
+
 ## 嵌入已有宿主
 
 已有模型绑定 `binding: ModelBinding` 时，可以用内存会话完成第一轮对话。宿主只需给对话一个可复用的 `sessionId`。
@@ -88,5 +90,6 @@ import { NodeWorkspaceFiles } from "smith-agent-harness/workspace/node"
 
 - **选择应用能力**　查看装配全景图，对照聊天、编程、知识库和多 Agent 的组合方式。[宿主装配指南](docs/宿主装配指南.md)
 - **接入应用**　运行第一个 Agent，了解模型、存储和工具权限分别在哪里配置。[创建与运行 Agent](docs/创建与运行Agent.md) · [宿主装配示例](ARCHITECTURE.md#宿主如何组装-smith)
+- **开发自定义工具**　[工具定义、原子安装与会话授权](docs/创建与运行Agent.md#自定义工具)
 - **扩展内核**　查阅模型适配器、存储驱动和工具的接口签名。[TypeScript 接口约定](docs/单Agent-TypeScript接口约定.md)
 - **理解运行流程**　了解工具按需加载、用户追问和审批恢复的设计依据。[单 Agent 开发设计](docs/单Agent开发设计.md)

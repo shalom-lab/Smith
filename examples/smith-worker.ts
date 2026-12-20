@@ -22,7 +22,7 @@ if (isMainThread) {
 } else {
   const port: MessagePort = workerData.port
   const model: ModelBinding = {
-    model: { providerId: "demo", modelName: "offline" }, supportsTools: true,
+    model: { providerId: "demo", modelId: "offline" }, capabilities: { tools: true, vision: false },
     budget: { window: 16000, reserve: 500, monotonic: true, count: input => JSON.stringify(input).length },
     adapter: { async generate({ messages }) {
       const last = messages.at(-1)

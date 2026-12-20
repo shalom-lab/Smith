@@ -1,3 +1,5 @@
+export type { AgentInput, ImageInput, ModelModality, ReasoningEffort, ResponseFormat, ModelCapabilities, ModelDefinition, ModelSelection } from "./interfaces/model.js"
+export { SMITH_VERSION } from "./version.js"
 export { type NotifyType, type Result, success, failure, alertFailure, describe } from "./core/result.js"
 export { emitSafely, type AgentEvent, type AgentStandardEvent, type EventOrigin, type EventSink, EventBus } from "./core/events.js"
 export {
@@ -28,9 +30,10 @@ export {
   boundGuardRevision, toolScopeSchema, type ToolScope, type Visibility, type Permission,
   type ToolCapability, type ToolSource, type ToolInfo, type ToolSearchPage, type ToolPolicy,
   type Grant, type ToolGrants, type ExecutionScope, type BoundExecutionScope, type OperationContext, type OperationOutcome,
-  type ToolPreview, type ApprovalBinding, type GuardedTool, type ToolRegistrationOptions,
+  type ToolPreview, type ApprovalBinding, type GuardedTool, type ToolRegistrationOptions, type ToolDefinition, type ToolContext, type ToolPreviewContext, type ToolInvocation,
   type ScopedTools, STALE_APPROVAL, ToolRegistry
 } from "./tools/registry.js"
+export { defineTool } from "./tools/definition.js"
 export { standardToolGrants, toolPermissions, ToolPermissions } from "./tools/permissions.js"
 export { smithToolCategories, toolCategorySchema, type ToolCategory } from "./tools/categories.js"
 export { createToolGrants, type ToolGrantRules } from "./tools/category-grants.js"
@@ -62,3 +65,5 @@ export { localMemoryExtractor } from "./memory/extraction.js"
 export { CosineVectorIndex } from "./memory/retrieval.js"
 export { StoredMemory } from "./session/memory.js"
 export type { MemoryEntry, MemoryQuery, MemoryPage, MemoryChange, MemoryStore, MemoryOwner, MemoryScope, MemoryOptions, MemoryExtractor, EmbeddingProvider, VectorIndex, MemorySnapshot } from "./interfaces/memory.js"
+export { modelErrorKinds, type ModelErrorKind } from "./interfaces/result.js"
+export { classifyModelError, ModelRequestError } from "./model/errors.js"

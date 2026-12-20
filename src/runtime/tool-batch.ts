@@ -4,7 +4,7 @@ import { failure, success } from "../core/result.js"
 import { callKey, recordResult, waitForApproval } from "./approval.js"
 import { markOperation } from "./operations.js"
 import { handleAskUser } from "./ask-user.js"
-import { emitToolEvent, executionScope, type RuntimeServices } from "./services.js"
+import { emitToolEvent, toolInvocation, type RuntimeServices } from "./services.js"
 import { executeBuiltinOrHost, isBuiltinToolName } from "./tool-builtins.js"
 import type { Result } from "../interfaces/result.js"
 import type { Session } from "../interfaces/session.js"
@@ -31,7 +31,7 @@ export async function runToolBatch(
     } else if (tools.permission(call.name) === "ask") {
       if (!services.sessions.ownership) return failure("此存储未提供授权领取机制")
       const preview = await tools.prepare(call.name, call.args, state.expanded, signal, undefined,
-        executionScope(services, state.taskId!, state.toolScope))
+        toolInvocation(services, state, call))
       if (preview.ok) {
         const waiting = await waitForApproval(services, state, call, preview.data)
         return waiting.ok ? success({ status: "waiting_approval", pending: waiting.data }) : waiting

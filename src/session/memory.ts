@@ -32,31 +32,31 @@ export class StoredMemory implements MemoryStore {
   constructor(private readonly storage: IStorage, private readonly owner: SessionOwnership = storageOwner(storage),
     private readonly events?: EventSink) {}
 
-  private async load(id: MemoryOwner): Promise<Result<Snapshot>> {
-    const raw = await this.storage.get(key(id))
+  private async load(owner: MemoryOwner): Promise<Result<Snapshot>> {
+    const raw = await this.storage.get(key(owner))
     if (!raw.ok) return raw
     const parsed = snapshot.safeParse(raw.data ?? { items: [], receipts: [] })
     return parsed.success ? success(parsed.data) : failure("记忆数据格式无效")
   }
 
-  private withData<T>(id: MemoryOwner, work: (data: Snapshot) => Result<T> | Promise<Result<T>>): Promise<Result<T>> {
-    if (!valid(id)) return Promise.resolve(failure("无效的记忆范围"))
-    return this.owner.runExclusive<T>(key(id), async () => {
-      const loaded = await this.load(id)
+  private withData<T>(owner: MemoryOwner, work: (data: Snapshot) => Result<T> | Promise<Result<T>>): Promise<Result<T>> {
+    if (!valid(owner)) return Promise.resolve(failure("无效的记忆范围"))
+    return this.owner.runExclusive<T>(key(owner), async () => {
+      const loaded = await this.load(owner)
       return loaded.ok ? work(loaded.data) : loaded
     })
   }
 
-  snapshot(id: MemoryOwner) {
-    return this.withData(id, data => success({ revision: revision(data), items: data.items }))
+  snapshot(owner: MemoryOwner) {
+    return this.withData(owner, data => success({ revision: revision(data), items: data.items }))
   }
 
-  search(id: MemoryOwner, query: MemoryQuery = {}): Promise<Result<MemoryPage>> {
+  search(owner: MemoryOwner, query: MemoryQuery = {}): Promise<Result<MemoryPage>> {
     const parsed = memoryQuerySchema.safeParse(query)
     if (!parsed.success) return Promise.resolve(failure(parsed.error.message, 400))
     const { query: text, cursor = 0, limit = 8 } = parsed.data
     const term = text?.toLowerCase()
-    return this.withData(id, data => {
+    return this.withData(owner, data => {
       const matches = term ? data.items.filter(item =>
         item.key.toLowerCase().includes(term) || item.value.toLowerCase().includes(term)) : data.items
       const items = matches.slice(cursor, cursor + limit)
@@ -65,14 +65,14 @@ export class StoredMemory implements MemoryStore {
     })
   }
 
-  async committed(id: MemoryOwner, operationId: string, input: MemoryChange): Promise<Result<boolean>> {
+  async committed(owner: MemoryOwner, operationId: string, input: MemoryChange): Promise<Result<boolean>> {
     const parsed = changeSchema.safeParse(input)
     if (!parsed.success) return failure(parsed.error.message, 400)
     const hash = await digest(parsed.data)
-    return this.withData(id, data => success(data.receipts.some(r => r.id === operationId && r.digest === hash)))
+    return this.withData(owner, data => success(data.receipts.some(r => r.id === operationId && r.digest === hash)))
   }
 
-  async change(id: MemoryOwner, input: MemoryChange,
+  async change(owner: MemoryOwner, input: MemoryChange,
     options: { operationId?: string; revision?: string; signal?: AbortSignal } = {}): Promise<Result<void>> {
     const parsed = changeSchema.safeParse(input)
     if (!parsed.success) return failure(parsed.error.message, 400)
@@ -80,7 +80,7 @@ export class StoredMemory implements MemoryStore {
     const op = options.operationId ?? crypto.randomUUID()
     if (!operation.safeParse(op).success) return failure("记忆操作标识无效", 400)
     const hash = await digest(change)
-    return this.withData<void>(id, async data => {
+    return this.withData<void>(owner, async data => {
       options.signal?.throwIfAborted()
       const prior = data.receipts.find(r => r.id === op)
       if (prior) return prior.digest === hash ? success(undefined) : failure("操作标识已用于其他记忆变更", 409)
@@ -91,20 +91,20 @@ export class StoredMemory implements MemoryStore {
         if (items.length === data.items.length) return failure("此记忆不存在", 404)
       } else items.unshift(change)
       const receipts = [{ id: op, digest: hash }, ...data.receipts.slice(0, 63)]
-      const saved = await this.storage.set(key(id), { items, receipts }).catch(err => failure(describe(err)))
+      const saved = await this.storage.set(key(owner), { items, receipts }).catch(err => failure(describe(err)))
       if (!saved.ok) {
-        const confirmed = await this.load(id)
+        const confirmed = await this.load(owner)
         if (!confirmed.ok || revision(confirmed.data) !== op) return saved
       }
-      emitSafely(this.events, { type: "memory_changed", owner: id, detail: change.value === null ? "deleted" : "saved" })
+      emitSafely(this.events, { type: "memory_changed", owner, detail: change.value === null ? "deleted" : "saved" })
       return success(undefined)
     })
   }
 
-  async learn(id: MemoryOwner, entries: MemoryEntry[], expected: string, signal: AbortSignal): Promise<Result<void>> {
+  async learn(owner: MemoryOwner, entries: MemoryEntry[], expected: string, signal: AbortSignal): Promise<Result<void>> {
     const parsed = z.array(memoryEntrySchema).max(8).safeParse(entries)
     if (!parsed.success) return failure("提取的记忆格式无效", 400)
-    return this.withData<void>(id, async data => {
+    return this.withData<void>(owner, async data => {
       signal.throwIfAborted()
       if (revision(data) !== expected) return failure("记忆已修改，放弃旧结果", 409)
       const items = data.items
@@ -115,20 +115,20 @@ export class StoredMemory implements MemoryStore {
       }
       if (items.length === before) return success(undefined)
       const receipts = [{ id: crypto.randomUUID(), digest: "" }, ...data.receipts.slice(0, 63)]
-      const saved = await this.storage.set(key(id), { items, receipts })
-      if (saved.ok) emitSafely(this.events, { type: "memory_changed", owner: id, detail: "saved" })
+      const saved = await this.storage.set(key(owner), { items, receipts })
+      if (saved.ok) emitSafely(this.events, { type: "memory_changed", owner, detail: "saved" })
       return saved
     })
   }
 
-  removeSession(id: string) { return this.remove({ scope: "session", id }) }
-  removeProject(id: string) { return this.remove({ scope: "project", id }) }
+  removeSession(sessionId: string) { return this.remove({ scope: "session", id: sessionId }) }
+  removeProject(projectId: string) { return this.remove({ scope: "project", id: projectId }) }
 
-  private remove(id: MemoryOwner): Promise<Result<void>> {
-    if (!valid(id)) return Promise.resolve(failure("无效的记忆范围"))
-    return this.owner.runExclusive(key(id), async () => {
-      const removed = await removeIfPresent(this.storage, key(id))
-      if (removed.ok) emitSafely(this.events, { type: "memory_changed", owner: id, detail: "cleared" })
+  private remove(owner: MemoryOwner): Promise<Result<void>> {
+    if (!valid(owner)) return Promise.resolve(failure("无效的记忆范围"))
+    return this.owner.runExclusive(key(owner), async () => {
+      const removed = await removeIfPresent(this.storage, key(owner))
+      if (removed.ok) emitSafely(this.events, { type: "memory_changed", owner, detail: "cleared" })
       return removed
     })
   }

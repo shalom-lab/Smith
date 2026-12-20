@@ -19,8 +19,8 @@ function history(): Session {
 }
 
 function host(sessions: MemorySessions, adapter: LLMAdapter) {
-  return new Smith({ sessions, currentModel: () => ({ model: { providerId: "test", modelName: "test" },
-    adapter, supportsTools: true, budget: { window: 6000, reserve: 1000, monotonic: true,
+  return new Smith({ sessions, currentModel: () => ({ model: { providerId: "test", modelId: "test" },
+    adapter, capabilities: { tools: true, vision: false }, budget: { window: 6000, reserve: 1000, monotonic: true,
       count: r => JSON.stringify(r).length } }) })
 }
 

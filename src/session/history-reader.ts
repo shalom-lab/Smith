@@ -13,18 +13,18 @@ export {
 
 type IndexedSession = Session & { messageIds: string[] }
 function indexed(state: Session): Result<IndexedSession> {
-  const ids = state.messageIds ?? []
-  if (ids.length !== state.history.length || new Set(ids).size !== ids.length || ids.some(id => !id))
+  const messageIds = state.messageIds ?? []
+  if (messageIds.length !== state.history.length || new Set(messageIds).size !== messageIds.length || messageIds.some(messageId => !messageId))
     return failure("会话消息标识与历史不一致")
-  state.messageIds = ids
+  state.messageIds = messageIds
   return success(state as IndexedSession)
 }
 
 /** Legacy migration requires exclusive access. Tool calls may already hold the turn lease. */
-export async function loadIndexedHistory(sessions: SessionStore, id: string,
+export async function loadIndexedHistory(sessions: SessionStore, sessionId: string,
   mode: "full" | "recent"): Promise<Result<IndexedSession>> {
   const loaded = mode === "recent" && sessions.loadRecent && (sessions.readPreviousHistoryPage || sessions.prependHistory)
-    ? await sessions.loadRecent(id) : await sessions.load(id)
+    ? await sessions.loadRecent(sessionId) : await sessions.load(sessionId)
   if (!loaded.ok) return loaded
   if (!loaded.data) return failure("会话不存在")
   if ((loaded.data.messageIds?.length ?? 0) >= loaded.data.history.length) return indexed(loaded.data)
@@ -32,21 +32,21 @@ export async function loadIndexedHistory(sessions: SessionStore, id: string,
   const owner = sessions.ownership
   if (!owner) return failure("旧会话分配消息标识时需要共享锁")
   const migrate = async (): Promise<Result<IndexedSession>> => {
-    const latest = await sessions.load(id)
+    const latest = await sessions.load(sessionId)
     if (!latest.ok) return latest
     if (!latest.data) return failure("会话不存在")
     const state = latest.data
     if ((state.messageIds?.length ?? 0) >= state.history.length) return indexed(state)
-    const ids = [...(state.messageIds ?? [])]
-    while (ids.length < state.history.length) ids.push(crypto.randomUUID())
-    state.messageIds = ids
+    const messageIds = [...(state.messageIds ?? [])]
+    while (messageIds.length < state.history.length) messageIds.push(crypto.randomUUID())
+    state.messageIds = messageIds
     const valid = indexed(state)
     if (!valid.ok) return valid
-    const saved = await sessions.save(id, state)
+    const saved = await sessions.save(sessionId, state)
     return saved.ok ? valid : saved
   }
-  if (mode === "full") return owner.runExclusive(id, migrate)
-  return await owner.tryRunExclusive?.(id, migrate) ?? failure("旧会话需要分配消息标识，请在宿主空闲时读取完整历史后重试", 409)
+  if (mode === "full") return owner.runExclusive(sessionId, migrate)
+  return await owner.tryRunExclusive?.(sessionId, migrate) ?? failure("旧会话需要分配消息标识，请在宿主空闲时读取完整历史后重试", 409)
 }
 
 type TextRow = Pick<MessageExcerpt, "messageId" | "role" | "text">
@@ -55,9 +55,9 @@ type TextRow = Pick<MessageExcerpt, "messageId" | "role" | "text">
 export class SessionHistoryReader {
   constructor(private readonly sessions: SessionStore) {}
 
-  private async *rows(id: string, signal?: AbortSignal): AsyncGenerator<Result<TextRow>> {
+  private async *rows(sessionId: string, signal?: AbortSignal): AsyncGenerator<Result<TextRow>> {
     if (signal?.aborted) { yield failure("历史读取已取消", 499); return }
-    const loaded = await loadIndexedHistory(this.sessions, id, "recent")
+    const loaded = await loadIndexedHistory(this.sessions, sessionId, "recent")
     if (!loaded.ok) { yield loaded; return }
     const snapshot = loaded.data
     let page: Pick<IndexedSession, "history" | "messageIds" | "historyOffset"> = snapshot
@@ -73,12 +73,12 @@ export class SessionHistoryReader {
       if (!offset) return
       if (signal?.aborted) { yield failure("历史读取已取消", 499); return }
       if (this.sessions.readPreviousHistoryPage) {
-        const previous = await this.sessions.readPreviousHistoryPage(id, snapshot, offset)
+        const previous = await this.sessions.readPreviousHistoryPage(sessionId, snapshot, offset)
         if (!previous.ok) { yield previous; return }
         page = previous.data
         count = page.history.length
       } else if (this.sessions.prependHistory) {
-        const previous = await this.sessions.prependHistory(id, snapshot, 1)
+        const previous = await this.sessions.prependHistory(sessionId, snapshot, 1)
         if (!previous.ok) { yield previous; return }
         count = offset - (snapshot.historyOffset ?? 0)
       } else { yield failure("会话仓库缺少历史分页读取能力"); return }

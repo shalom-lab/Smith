@@ -1,3 +1,4 @@
+import { storedSelection } from "../storage/model-selection.js"
 import { failure, success } from "../core/result.js"
 import { emitSafely } from "../core/events.js"
 import { z } from "zod"
@@ -31,7 +32,7 @@ export function sessionPaging(store: SessionStore): Result<PagedSessionStore | n
 const localAccess = new MemoryOwnership()
 export class StoredSessionDirectory extends Catalog<SessionMeta[]> implements SessionDirectoryStore {
   constructor(storage: IStorage, ownership?: SessionOwnership) {
-    super(storage, "smith:session-directory", z.array(sessionMetaSchema), () => [], ownership)
+    super(storage, "smith:session-directory", z.array(z.preprocess(storedSelection, sessionMetaSchema)), () => [], ownership)
   }
 }
 
@@ -41,7 +42,7 @@ export class StoredSessions implements PagedSessionStore, ManagedSessionStore {
   private readonly incremental = new WeakSet<Session>()
   protected pageOwner?: SessionOwnership
   readonly activityIndex?: () => Promise<Result<Map<string, number>>>
-  readonly indexActivity?: (id: string) => Promise<Result<number | null>>
+  readonly indexActivity?: (sessionId: string) => Promise<Result<number | null>>
   constructor(private readonly storage: SessionStorage, private readonly events?: EventSink,
     readonly ownership?: SessionOwnership) {
     this.inputQueue = new StoredSessionInputQueue(storage, ownership ?? new MemoryOwnership())
@@ -49,45 +50,45 @@ export class StoredSessions implements PagedSessionStore, ManagedSessionStore {
     this.pageOwner = ownership
     if (storage.keys && storage.applyBatch) {
       this.activityIndex = () => this.pages.activityIndex()
-      this.indexActivity = id => this.access(id, () => this.pages.indexActivity(id))
+      this.indexActivity = sessionId => this.access(sessionId, () => this.pages.indexActivity(sessionId))
     }
   }
   // Short storage operations share a separate lock from the runtime's whole-turn lease.
-  private access<T>(id: string, work: () => Promise<Result<T>>) {
+  private access<T>(sessionId: string, work: () => Promise<Result<T>>) {
     if (this.pageOwner) {
       // Resource IDs of Web Storage wrappers can differ between tabs. The host's
       // shared owner already identifies the backend; only the session belongs in this key.
-      return this.pageOwner.runExclusive(JSON.stringify(["smith:history-access", id]), work)
+      return this.pageOwner.runExclusive(JSON.stringify(["smith:history-access", sessionId]), work)
     }
-    return localAccess.runExclusive(JSON.stringify(["smith:history-access", this.storage.coordinationId ?? null, id]), work)
+    return localAccess.runExclusive(JSON.stringify(["smith:history-access", this.storage.coordinationId ?? null, sessionId]), work)
   }
-  async load(id: string, origin?: EventOrigin, recent = false) {
-    const result = await this.access(id, () => this.pages.load(id, recent))
-    emitSafely(this.events, { type: result.ok ? "session_loaded" : "session_error", sessionId: id, detail: result.msg },
+  async load(sessionId: string, origin?: EventOrigin, recent = false) {
+    const result = await this.access(sessionId, () => this.pages.load(sessionId, recent))
+    emitSafely(this.events, { type: result.ok ? "session_loaded" : "session_error", sessionId, detail: result.msg },
       origin ?? result.data?.origin)
     return result
   }
-  loadRecent(id: string, origin?: EventOrigin) { return this.load(id, origin, true) }
-  inspectRecent(id: string) { return this.access(id, () => this.pages.load(id, true)) }
-  readPreviousHistoryPage(id: string, snapshot: Session, beforeOffset: number) {
-    return this.access(id, () => this.pages.previous(id, snapshot, beforeOffset))
+  loadRecent(sessionId: string, origin?: EventOrigin) { return this.load(sessionId, origin, true) }
+  inspectRecent(sessionId: string) { return this.access(sessionId, () => this.pages.load(sessionId, true)) }
+  readPreviousHistoryPage(sessionId: string, snapshot: Session, beforeOffset: number) {
+    return this.access(sessionId, () => this.pages.previous(sessionId, snapshot, beforeOffset))
   }
-  prependHistory(id: string, state: Session, pages = 1) { return this.access(id, () => this.pages.prepend(id, state, pages)) }
+  prependHistory(sessionId: string, state: Session, pages = 1) { return this.access(sessionId, () => this.pages.prepend(sessionId, state, pages)) }
   historyProgress(state: Session) { return this.pages.historyProgress(state) }
   archivedCallIds(state: Session) { return this.pages.archivedCallIds(state) }
-  async saveRecent(id: string, state: Session) {
+  async saveRecent(sessionId: string, state: Session) {
     this.incremental.add(state)
-    try { return await this.save(id, state) }
+    try { return await this.save(sessionId, state) }
     finally { this.incremental.delete(state) }
   }
-  async save(id: string, session: Session) {
+  async save(sessionId: string, session: Session) {
     const recent = this.incremental.delete(session)
-    const result = await this.access(id, () => this.pages.save(id, session, recent))
-    emitSafely(this.events, { type: result.ok ? "session_saved" : "session_error", sessionId: id, detail: result.msg }, session.origin)
+    const result = await this.access(sessionId, () => this.pages.save(sessionId, session, recent))
+    emitSafely(this.events, { type: result.ok ? "session_saved" : "session_error", sessionId, detail: result.msg }, session.origin)
     return result
   }
-  async remove(id: string): Promise<Result<void>> {
-    return this.access(id, () => this.pages.remove(id))
+  async remove(sessionId: string): Promise<Result<void>> {
+    return this.access(sessionId, () => this.pages.remove(sessionId))
   }
 }
 export class MemorySessions extends StoredSessions {

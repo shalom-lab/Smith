@@ -9,12 +9,12 @@ export type {
   DiscoveredModel, ModelCatalogAdapter, ModelBinding, Budget, ContextBuilder, BudgetUnit,
   ContextSectionKind, ContextSection, ContextSectionScope, ContextSections, HistorySummarizer,
   CredentialResolver, ConnectionProbe, OpenAICompatibleOptions, ContextUsage, ContextUsageCategory,
-  ProviderInfo, ProviderInput, ProviderSelection, OpenAIProtocol
+  AgentInput, ImageInput, ModelModality, ReasoningEffort, ResponseFormat, ModelCapabilities, ModelDefinition, ProviderInfo, ProviderConfig, ModelSelection, OpenAIProtocol
 } from "./model.js"
 export type {
   CallerPermissions, AgentReport, Delegation, AgentRole, OrchestratorOptions, SpawnRequest
 } from "./orchestration.js"
-export type { NotifyType, Result } from "./result.js"
+export type { ModelErrorKind, NotifyType, Result } from "./result.js"
 export type {
   AgentApprovals, AgentContext, AgentInputQueue, InputQueue, AgentOperations, Outcome, RuntimeOptions, ModelSource, SessionModels, SmithOptions, SmithSessionOptions
 } from "./runtime.js"
@@ -31,7 +31,7 @@ export type {
 export type {
   Visibility, Permission, ToolCapability, ToolSource, ToolInfo, ToolSearchPage, ToolPolicy, Grant,
   ToolGrants, ExecutionScope, BoundExecutionScope, OperationContext, OperationOutcome, ToolPreview, ApprovalBinding,
-  GuardedTool, ToolRegistrationOptions, ScopedTools, ToolGrantRules, ToolCategory, Ask, Answer,
+  GuardedTool, ToolRegistrationOptions, ToolDefinition, ToolContext, ToolPreviewContext, ToolInvocation, ScopedTools, ToolGrantRules, ToolCategory, Ask, Answer,
   ToolScope, PlanSnapshot
 } from "./tools.js"
 export type {

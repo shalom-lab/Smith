@@ -3,7 +3,7 @@ import type { EventOrigin } from "./events.js"
 import type { Result } from "./result.js"
 import { workspaceMountInputSchema, workspaceMountSchema, type WorkspaceMount } from "./workspace.js"
 import { askSchema, toolScopeSchema, type ToolScope } from "./tools.js"
-import { contextUsageSchema, type ToolCall, type Message, type ProviderSelection } from "./model.js"
+import { messageImagesSchema, modelSelectionSchema, type AgentInput, contextUsageSchema, type ToolCall, type Message, type ModelSelection } from "./model.js"
 
 export const pendingQuestionSchema = askSchema.extend({ callId: z.string() })
 
@@ -12,7 +12,7 @@ export type Pending = z.infer<typeof pendingQuestionSchema>
 
 export const sessionMetaSchema = z.object({
   id: z.string().min(1), title: z.string(), createdAt: z.number(), updatedAt: z.number(),
-  providerId: z.string().optional(), modelName: z.string().optional(),
+  ...modelSelectionSchema.partial().shape,
   projectId: z.string().min(1).max(256).regex(/\S/).optional(),
   /** 删除已开始。失败后保留记录，供重试和清理关联。 */
   deleting: z.literal(true).optional(),
@@ -26,7 +26,7 @@ export const sessionMetaSchema = z.object({
     new Set(mounts.map(m => m.workspaceId)).size === mounts.length)
 })
 
-/** 显示在会话列表里的资料，例如标题、模型和所属项目。读取列表时无需加载整段历史。 */
+/** id 是会话的 sessionId。显示在会话列表里的资料，例如标题、模型和所属项目。读取列表时无需加载整段历史。 */
 export type SessionMeta = z.infer<typeof sessionMetaSchema> & { unreadable?: true }
 
 /** 会话列表单独存放标题、归属等轻量元数据，更新时由存储协调并发。 */
@@ -35,12 +35,12 @@ export interface SessionDirectoryStore {
   edit<T>(change: (entries: SessionMeta[]) => Result<T>, committed?: () => void): Promise<Result<T>>
 }
 
-export const newSessionSchema = sessionMetaSchema.pick({ title: true, providerId: true, modelName: true,
+export const newSessionSchema = sessionMetaSchema.pick({ title: true, providerId: true, modelId: true,
   projectId: true }).partial().extend({
   defaultWorkspaceId: z.string().min(1).optional(),
   workspaces: z.array(workspaceMountInputSchema).optional(),
   systemPrompt: z.string().optional(), promptTemplateId: z.string().optional()
-}).strict()
+}).strict().refine(s => (s.providerId === undefined) === (s.modelId === undefined))
 
 /** 宿主新建会话时可填写的资料，例如标题、工作区、系统提示或模板 ID。 */
 export interface NewSession extends z.infer<typeof newSessionSchema> {}
@@ -68,37 +68,37 @@ export interface SessionManager {
   readonly requireExisting: boolean
   create(input?: NewSession): Promise<Result<SessionMeta>>
   list(): Promise<Result<SessionMeta[]>>
-  get(id: string): Promise<Result<SessionMeta | null>>
-  archive(id: string): Promise<Result<void>>
-  restore(id: string): Promise<Result<void>>
-  rename(id: string, title: string): Promise<Result<void>>
-  setPinned(id: string, pinned: boolean): Promise<Result<void>>
+  get(sessionId: string): Promise<Result<SessionMeta | null>>
+  archive(sessionId: string): Promise<Result<void>>
+  restore(sessionId: string): Promise<Result<void>>
+  rename(sessionId: string, title: string): Promise<Result<void>>
+  setPinned(sessionId: string, pinned: boolean): Promise<Result<void>>
   /** 传目标项目 ID 可加入或切换项目，传 null 可移出。保留历史和会话直接关联的工作区。 */
-  setProject(id: string, projectId: string | null): Promise<Result<void>>
-  delete(id: string): Promise<Result<void>>
+  setProject(sessionId: string, projectId: string | null): Promise<Result<void>>
+  delete(sessionId: string): Promise<Result<void>>
   readonly workspaces: SessionWorkspaces
-  getModel(id: string): Promise<Result<ProviderSelection | null>>
-  setModel(id: string, providerId: string, modelName: string): Promise<Result<void>>
-  setModel(id: string, selection: null): Promise<Result<void>>
-  applyPrompt(id: string, templateId: string): Promise<Result<void>>
-  getHistoryWindow?(id: string, minimum?: number): Promise<Result<{
+  getModel(sessionId: string): Promise<Result<ModelSelection | null>>
+  setModel(sessionId: string, providerId: string, modelId: string): Promise<Result<void>>
+  setModel(sessionId: string, selection: null): Promise<Result<void>>
+  applyPrompt(sessionId: string, templateId: string): Promise<Result<void>>
+  getHistoryWindow?(sessionId: string, minimum?: number): Promise<Result<{
     history: StoredMessage[]; offset: number; progress?: { turns: number; steps: number }
   }>>
-  getHistory(id: string): Promise<Result<StoredMessage[]>>
-  addMessage(id: string, message: Message): Promise<Result<void>>
-  addMessages(id: string, messages: readonly Message[]): Promise<Result<void>>
-  deleteMessage(id: string, messageId: string): Promise<Result<void>>
-  clearMessages(id: string): Promise<Result<void>>
+  getHistory(sessionId: string): Promise<Result<StoredMessage[]>>
+  addMessage(sessionId: string, message: Message): Promise<Result<void>>
+  addMessages(sessionId: string, messages: readonly Message[]): Promise<Result<void>>
+  deleteMessage(sessionId: string, messageId: string): Promise<Result<void>>
+  clearMessages(sessionId: string): Promise<Result<void>>
 }
 
 /** 目录管理比执行循环多用到删除和可选的活动时间索引。 */
 export interface ManagedSessionStore extends SessionStore {
-  remove(id: string): Promise<Result<void>>
+  remove(sessionId: string): Promise<Result<void>>
   activityIndex?(): Promise<Result<Map<string, number>>>
-  indexActivity?(id: string): Promise<Result<number | null>>
+  indexActivity?(sessionId: string): Promise<Result<number | null>>
 }
 
-export const expectedModelSchema = z.object({ providerId: z.string(), modelName: z.string(), routeKey: z.string().optional() })
+export const expectedModelSchema = modelSelectionSchema.extend({ routeKey: z.string().optional() })
 
 /** 用户提交输入时选定的模型连接，用于判断排队文字能否交给当前任务。 */
 export type InputRoute = z.infer<typeof expectedModelSchema>
@@ -106,9 +106,9 @@ export type InputRoute = z.infer<typeof expectedModelSchema>
 export const agentModeSchema = z.enum(["execute", "plan"])
 export type AgentMode = z.infer<typeof agentModeSchema>
 
-export const inputQueueEntrySchema = z.object({ mode: agentModeSchema.optional(), id: z.string(), text: z.string(), taskId: z.string().nullable(), expectedModel: expectedModelSchema.optional() })
+export const inputQueueEntrySchema = z.object({ mode: agentModeSchema.optional(), id: z.string(), text: z.string(), images: messageImagesSchema.optional(), taskId: z.string().nullable(), expectedModel: expectedModelSchema.optional() })
 
-/** 队列中已收到的一条输入。id 用于确认消费，taskId 为 null 表示等待作为独立输入处理。 */
+/** 队列中已收到的一条输入。id 是 inputId，用于确认消费，taskId 为 null 表示等待作为独立输入处理。 */
 export type InputQueueEntry = z.infer<typeof inputQueueEntrySchema>
 
 const textRole = z.enum(["user", "assistant"])
@@ -117,7 +117,7 @@ export const searchHistorySchema = z.strictObject({
   query: z.string().trim().min(1).max(128).optional().describe("Literal, case-sensitive text. Omit to browse recent messages."),
   role: textRole.optional(),
   limit: z.number().int().min(1).max(20).optional(),
-  beforeId: z.string().min(1).optional().describe("Continue using nextBeforeId from the preceding page.")
+  beforeId: z.string().min(1).optional().describe("历史消息的 messageId，翻页时使用上一页返回的 nextBeforeId")
 })
 
 export const readMessageSchema = z.strictObject({
@@ -133,7 +133,7 @@ export type MessageRead = z.infer<typeof readMessageSchema>
 
 export const contextUsageSnapshotSchema = z.object({
   usage: contextUsageSchema, measuredAt: z.number().int().nonnegative(),
-  providerId: z.string().optional(), modelName: z.string().optional()
+  providerId: z.string().optional(), modelId: z.string().optional()
 })
 
 /** 记录某种模型配置下估算的上下文占用和测量时间，供会话界面展示。 */
@@ -148,6 +148,8 @@ export interface SessionOwnership {
 
 /** 等用户确认的工具调用。保存预览及对应的状态凭据，恢复后才能核对用户批准的是哪次修改。 */
 export interface PendingApproval {
+  inputKey?: string
+  kind?: "invocation" | "conditional"
   approvalId: string
   call: ToolCall
   preview: string
@@ -210,22 +212,25 @@ type Commit = () => Promise<Result<void>>
 
 /** 模型仍在运行时，宿主也能把用户输入放进队列。收尾时，队列把新到的输入和任务保存协调起来。 */
 export interface SessionInputQueue {
-  read(id: string): Promise<Result<InputQueueEntry[]>>
+  read(sessionId: string): Promise<Result<InputQueueEntry[]>>
   /** 在队列锁下操作尚未领取的条目。回调返回 null 表示移除。成功结果为 false 表示条目已离开队列。 */
-  updatePending(id: string, inputId: string, change: (entry: Readonly<InputQueueEntry>) =>
+  updatePending(sessionId: string, inputId: string, change: (entry: Readonly<InputQueueEntry>) =>
     Promise<Result<Pick<InputQueueEntry, "text" | "taskId"> | null>>): Promise<Result<boolean>>
-  append(id: string, text: string, taskId: string | null, validate?: Commit): Promise<Result<void>>
-  appendRouted?(id: string, text: string, taskId: string | null, expectedModel: InputRoute, validate?: Commit): Promise<Result<void>>
+  /** 带图输入须连同图片、路由和模式原子保存。老队列未提供此方法时明确拒绝图片。 */
+  appendInputs?(sessionId: string, inputs: readonly AgentInput[], taskId: string | null, mode: AgentMode,
+    expectedModel?: InputRoute, validate?: Commit): Promise<Result<void>>
+  append(sessionId: string, text: string, taskId: string | null, validate?: Commit): Promise<Result<void>>
+  appendRouted?(sessionId: string, text: string, taskId: string | null, expectedModel: InputRoute, validate?: Commit): Promise<Result<void>>
   /** 队列必须持久保存规划模式，避免重启后被执行模式领取。 */
-  appendPlan?(id: string, texts: readonly string[], taskId: string | null, expectedModel?: InputRoute, validate?: Commit): Promise<Result<void>>
-  appendBatch?(id: string, texts: readonly string[], expectedModel?: InputRoute, validate?: Commit): Promise<Result<void>>
-  defer?(id: string, receipts: readonly string[]): Promise<Result<void>>
+  appendPlan?(sessionId: string, texts: readonly string[], taskId: string | null, expectedModel?: InputRoute, validate?: Commit): Promise<Result<void>>
+  appendBatch?(sessionId: string, texts: readonly string[], expectedModel?: InputRoute, validate?: Commit): Promise<Result<void>>
+  defer?(sessionId: string, inputIds: readonly string[]): Promise<Result<void>>
   /** 按输入 ID 确认已经消费的条目，使恢复时能区分已处理和待处理的输入。 */
-  acknowledge(id: string, ids: readonly string[]): Promise<Result<void>>
+  acknowledge(sessionId: string, inputIds: readonly string[]): Promise<Result<void>>
   /** 持有队列锁时检查是否还有当前任务的输入。有则返回 false，否则执行提交并报告结果。 */
-  finish(id: string, taskId: string | undefined, commit: Commit, route?: InputRoute): Promise<Result<boolean>>
-  interrupt(id: string, taskId: string | undefined, commit: (inputs: InputQueueEntry[]) => Promise<Result<void>>): Promise<Result<void>>
-  removeSession(id: string, consumed: readonly string[], removeSnapshot: Commit): Promise<Result<void>>
+  finish(sessionId: string, taskId: string | undefined, commit: Commit, route?: InputRoute): Promise<Result<boolean>>
+  interrupt(sessionId: string, taskId: string | undefined, commit: (inputs: InputQueueEntry[]) => Promise<Result<void>>): Promise<Result<void>>
+  removeSession(sessionId: string, consumedInputIds: readonly string[], removeSnapshot: Commit): Promise<Result<void>>
 }
 
 /** 运行时通过 load 取回会话，通过 save 保存进度。宿主可以更换存储方式，也可提供分页读取。 */
@@ -234,18 +239,18 @@ export interface SessionStore {
   readonly inputQueue?: SessionInputQueue
   readonly ownership?: SessionOwnership
   /** 读取完整快照。查询成功但会话不存在时，data 为 null。 */
-  load(id: string, origin?: EventOrigin): Promise<Result<Session | null>>
+  load(sessionId: string, origin?: EventOrigin): Promise<Result<Session | null>>
   /** 保存完整快照。涉及修改较早的消息时，应使用完整读写。 */
-  save(id: string, session: Session): Promise<Result<void>>
-  loadRecent?(id: string, origin?: EventOrigin): Promise<Result<Session | null>>
+  save(sessionId: string, session: Session): Promise<Result<void>>
+  loadRecent?(sessionId: string, origin?: EventOrigin): Promise<Result<Session | null>>
   /** 读取独立的近期快照供界面估算用量，读取过程不会发布运行时的会话加载事件。 */
-  inspectRecent?(id: string): Promise<Result<Session | null>>
+  inspectRecent?(sessionId: string): Promise<Result<Session | null>>
   /** 读取当前快照中以 beforeOffset 为终点的上一页，原快照的历史和位置保持不变。 */
-  readPreviousHistoryPage?(id: string, snapshot: Session, beforeOffset: number): Promise<Result<HistoryPage>>
+  readPreviousHistoryPage?(sessionId: string, snapshot: Session, beforeOffset: number): Promise<Result<HistoryPage>>
   /** 在快照前面补入指定页数的旧消息，传 Infinity 表示读完更早的历史。 */
-  prependHistory?(id: string, state: Session, pages?: number): Promise<Result<void>>
+  prependHistory?(sessionId: string, state: Session, pages?: number): Promise<Result<void>>
   /** 保存进度和新追加的消息。要编辑更早的历史，请使用完整的 load 和 save。 */
-  saveRecent?(id: string, state: Session): Promise<Result<void>>
+  saveRecent?(sessionId: string, state: Session): Promise<Result<void>>
   /** Whole-transcript totals for this snapshot, when indexed. */
   historyProgress?(state: Session): { turns: number; steps: number } | undefined
   archivedCallIds?(state: Session): readonly string[]
@@ -253,18 +258,18 @@ export interface SessionStore {
 
 /** 实现全部四个分页方法后，运行时可以只读写近期历史。只需完整快照时请省略这四个方法。部分实现会导致任务读写返回 400。 */
 export interface PagedSessionStore extends SessionStore {
-  loadRecent(id: string, origin?: EventOrigin): Promise<Result<Session | null>>
-  saveRecent(id: string, state: Session): Promise<Result<void>>
-  prependHistory(id: string, state: Session, pages?: number): Promise<Result<void>>
+  loadRecent(sessionId: string, origin?: EventOrigin): Promise<Result<Session | null>>
+  saveRecent(sessionId: string, state: Session): Promise<Result<void>>
+  prependHistory(sessionId: string, state: Session, pages?: number): Promise<Result<void>>
   archivedCallIds(state: Session): readonly string[]
 }
 
-/** 带稳定 ID 的历史消息，宿主可以在分页或重新加载后按这个 ID 找到它。 */
+/** 历史消息的 id 是 messageId，分页和重新加载后保持稳定。 */
 export type StoredMessage = Message & { id: string }
 
 /** 会话附带的数据，例如另存的计划。删除会话时会调用清理方法，失败后应允许重试。 */
 export interface SessionResource {
-  removeSession(sessionId: string, lastExecution?: string): Promise<Result<void>>
+  removeSession(sessionId: string, lastTaskId?: string): Promise<Result<void>>
 }
 
 /** 宿主读取的状态摘要，用来决定显示空闲、继续任务、回答问题还是审批工具。 */

@@ -11,14 +11,14 @@ function check(value: unknown, reason: string): asserts value {
 }
 const signal = new AbortController().signal
 const request: ModelRequest = {
-  model: { providerId: "fixture", modelName: "actual", temperature: 0, topP: 0.9, maxTokens: 128 },
+  model: { providerId: "fixture", modelId: "actual", temperature: 0, topP: 0.9, maxTokens: 128 },
   messages: [
     { role: "system", content: "工作" }, { role: "user", content: "查询" },
     { role: "assistant", content: "", calls: [{ id: "a", name: "read", args: { id: 1 } }] },
     { role: "tool", callId: "a", result: success("完成") }
   ], tools: [{ name: "read", description: "读取", inputSchema: { type: "object" } }]
 }
-const options = { baseUrl: "https://fixture.invalid/test/v1/", modelName: "fallback" }
+const options = { baseUrl: "https://fixture.invalid/test/v1/", modelId: "fallback" }
 const adapter = new OpenAICompatibleAdapter({ ...options, stream: false, getApiKey: async () => "fixture", async fetch(url, init) {
   check(String(url) === "https://fixture.invalid/test/v1/chat/completions" && init?.method === "POST", "API 地址或方法错误")
   check(new Headers(init.headers).get("Authorization") === "Bearer fixture" && init.signal === signal, "请求依赖未传递")
@@ -192,7 +192,7 @@ test("chat tool context replays reasoning only to the originating model and conn
   const messages = [reply.data, { role: "tool" as const, callId: "t", result: success("ok") }]
   await adapter.generate({ ...request, messages }, signal)
   check(sent!.messages[0].reasoning_content === "private state" && sent!.messages[1].tool_call_id === "t", "Broken tool continuation")
-  for (const model of [{ ...request.model!, providerId: "other" }, { ...request.model!, modelName: "other" }]) {
+  for (const model of [{ ...request.model!, providerId: "other" }, { ...request.model!, modelId: "other" }]) {
     await adapter.generate({ ...request, model, messages }, signal)
     check(!("reasoning_content" in sent!.messages[0]), "Private state crossed a route boundary")
   }

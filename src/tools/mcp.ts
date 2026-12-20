@@ -1,3 +1,4 @@
+import { compileJsonSchema } from "../core/json-schema.js"
 import { z } from "zod"
 import { describe, failure, success } from "../core/result.js"
 import { waitWithSignal } from "../core/abort.js"
@@ -17,54 +18,8 @@ const resultSchema = z.object({
 })
 const parseValidationResult = createToolResultParser(z.void())
 
-// Zod's JSON Schema importer ignores some assertion keywords. Reject those contracts
-// at registration; hosts can inject a full draft-specific validator when needed.
-const annotations = ["$schema", "$id", "description", "title", "default", "examples", "$comment"]
-const supported: Record<string, string[]> = {
-  object: ["properties", "required", "additionalProperties"], array: ["items", "minItems", "maxItems"],
-  string: ["minLength", "maxLength", "pattern"], number: ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"],
-  integer: ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"], boolean: [], null: []
-}
-function checkSchema(value: unknown) {
-  if (typeof value === "boolean") return
-  const schema = jsonObject.parse(value)
-  const type = schema.type
-  const keys = Object.keys(schema).filter(key => !annotations.includes(key))
-  if (type !== undefined && (typeof type !== "string" || !Object.hasOwn(supported, type))) {
-    throw new Error("此 MCP schema 需要宿主提供校验器")
-  }
-  // enum/const short-circuit the Zod importer. Combining them with other
-  // assertions needs a full validator. A matching primitive type is redundant.
-  if ("enum" in schema || "const" in schema) {
-    const values = "enum" in schema ? schema.enum : [schema.const]
-    if (!Array.isArray(values) || keys.some(key => !["type", "enum", "const"].includes(key)) ||
-        ("enum" in schema && "const" in schema) || values.some(val =>
-          (val !== null && !["boolean", "number", "string"].includes(typeof val)) ||
-          (type !== undefined && (type === "integer" ? !Number.isInteger(val) : type !== (val === null ? "null" : typeof val))))) {
-      throw new Error("此 MCP 枚举 schema 需要宿主提供校验器")
-    }
-    return
-  }
-  const allowed = typeof type === "string" ? ["type", ...supported[type]] : []
-  const unsupported = keys.find(key => !allowed.includes(key))
-  if (unsupported) throw new Error("此 MCP schema 关键字需要宿主提供校验器：" + unsupported)
-  if (type === "object") {
-    const props = schema.properties === undefined ? {} : jsonObject.parse(schema.properties)
-    for (const child of Object.values(props)) checkSchema(child)
-    if (schema.required !== undefined && (!Array.isArray(schema.required) ||
-        schema.required.some(key => typeof key !== "string" || !Object.hasOwn(props, key)))) {
-      throw new Error("此 MCP required 定义需要宿主提供校验器")
-    }
-    if (schema.additionalProperties !== undefined) checkSchema(schema.additionalProperties)
-  }
-  if (type === "array") {
-    if (schema.items !== undefined) checkSchema(schema.items)
-    else if ("minItems" in schema || "maxItems" in schema) throw new Error("此数组长度约束需要宿主提供校验器")
-  }
-}
 const compileWithZod: McpSchemaCompiler = schema => {
-  checkSchema(schema)
-  const validator = z.fromJSONSchema(schema)
+  const validator = compileJsonSchema(schema)
   return input => {
     const result = validator.safeParse(input)
     return result.success ? success(undefined) : failure(result.error.message)
@@ -84,20 +39,51 @@ type RemoteEntry = Parameters<ToolRegistry["registerCatalog"]>[0][number]
 
 export async function registerMcpTools(registry: ToolRegistry, namespace: string, client: McpToolClient,
   signal: AbortSignal, options: McpSchemaCompiler | McpCatalogOptions = {}): Promise<Result<string[]>> {
-  const catalog = await discoverMcpTools(namespace, client, signal, options)
+  const catalog = await loadMcpCatalog(namespace, client, signal, options)
   if (!catalog.ok) return catalog
   const added = registry.registerCatalog(catalog.data, typeof options === "function" ? undefined : options.connectionSignal)
   return added.ok ? success(catalog.data.map(entry => entry.name)) : added
 }
 
+/** Public discovery also allows standalone calls outside ToolRegistry. Keep those callbacks validating. */
 export async function discoverMcpTools(namespace: string, client: McpToolClient,
   signal: AbortSignal, options: McpSchemaCompiler | McpCatalogOptions = {}): Promise<Result<RemoteEntry[]>> {
+  const catalog = await loadMcpCatalog(namespace, client, signal, options)
+  if (!catalog.ok) return catalog
+  return success(catalog.data.map(entry => {
+    const { guard, parseInput } = entry
+    return {
+      ...entry,
+      async handler(input, ...rest) {
+        const args = parseInput(input)
+        return args.ok ? entry.handler(args.data, ...rest) : args
+      },
+      guard: guard && {
+        revision: guard.revision,
+        async prepare(input, ...rest) {
+          const args = parseInput(input)
+          return args.ok ? guard.prepare(args.data, ...rest) : args
+        },
+        async executeApproved(input, ...rest) {
+          const args = parseInput(input)
+          return args.ok ? guard.executeApproved(args.data, ...rest) : args
+        }
+      }
+    } satisfies RemoteEntry
+  }))
+}
+
+type ParsedEntry = RemoteEntry & Required<Pick<RemoteEntry, "parseInput">>
+
+/** Internal installation path. The registry calls parseInput before preview and dispatch. */
+export async function loadMcpCatalog(namespace: string, client: McpToolClient,
+  signal: AbortSignal, options: McpSchemaCompiler | McpCatalogOptions = {}): Promise<Result<ParsedEntry[]>> {
   try {
     if (!namespace.trim()) return failure("缺少 MCP 服务名称")
     const { compileSchema = compileWithZod, guardFor, categoryFor, readOnlyFor, connectionSignal, maxPages = 64, maxTools = 1024 } =
       typeof options === "function" ? { compileSchema: options } : options
     if (![maxPages, maxTools].every(n => Number.isSafeInteger(n) && n > 0)) return failure("MCP 目录上限须为正整数")
-    const entries: RemoteEntry[] = []
+    const entries: ParsedEntry[] = []
     const discovery = connectionSignal ? AbortSignal.any([signal, connectionSignal]) : signal
     const callRemote = client.callTool.bind(client)
     const cursors = new Set<string>()
@@ -127,24 +113,18 @@ export async function discoverMcpTools(namespace: string, client: McpToolClient,
           source: { kind: "mcp", namespace, remoteName: tool.name }, category: categoryFor?.(tool.name),
           readOnly: readOnlyFor?.(tool.name) === true,
           capabilities: client.capabilities?.(tool.name) ?? ["network"],
+          parseInput: parseArgs,
           guard: prepare && commit && {
             revision: hostGuard?.revision,
-            async prepare(input, signal, execution) {
-              const args = parseArgs(input)
-              return args.ok ? prepare(args.data, signal, execution) : args
-            },
-            async executeApproved(input, token, signal, progress, context) {
-              const args = parseArgs(input)
-              return args.ok ? commit(args.data, token, signal, progress, context) : args
-            }
+            prepare: (input, signal, execution) => prepare(input as Record<string, unknown>, signal, execution),
+            executeApproved: (input, token, signal, progress, context) =>
+              commit(input as Record<string, unknown>, token, signal, progress, context)
           },
           async handler(input, signal, _progress, context) {
-            const args = parseArgs(input)
-            if (!args.ok) return args
             signal.throwIfAborted()
             const active = connectionSignal ? AbortSignal.any([connectionSignal, signal]) : signal
             const result = resultSchema.parse(await waitWithSignal(active, () =>
-              callRemote({ name: tool.name, arguments: args.data }, { signal: active, operationId: context.operationId })))
+              callRemote({ name: tool.name, arguments: input as Record<string, unknown> }, { signal: active, operationId: context.operationId })))
             signal.throwIfAborted()
             if (result.isError) {
               const msg = result.content.filter(block => block.type === "text" && typeof block.text === "string")

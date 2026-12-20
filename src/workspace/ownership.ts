@@ -13,9 +13,9 @@ export async function withWorkspaceLinks<T>(owner: SessionOwnership | undefined,
   if (!inputs.length) return work()
   if (!owner) return failure("关联工作区需要共享锁")
   const claims = new Map(inputs.map(m => [m.workspaceId, !!m.builtIn]))
-  const ids = [...claims.keys()].sort()
+  const workspaceIds = [...claims.keys()].sort()
   async function locked(i: number): Promise<Result<T>> {
-    if (i < ids.length) return owner!.runExclusive(JSON.stringify(["smith:workspace-link", ids[i]]), () => locked(i + 1))
+    if (i < workspaceIds.length) return owner!.runExclusive(JSON.stringify(["smith:workspace-link", workspaceIds[i]]), () => locked(i + 1))
     const rows = await sessions?.read()
     if (rows && !rows.ok) return rows
     const catalog = await projects?.list(true)

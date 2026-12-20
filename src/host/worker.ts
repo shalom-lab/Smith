@@ -7,6 +7,7 @@ import type { WorkerPort } from "../interfaces/host.js"
 import type { AgentEvent, AgentStandardEvent } from "../interfaces/events.js"
 import type { Result } from "../interfaces/result.js"
 import type { Outcome } from "../interfaces/runtime.js"
+import { agentInputSchema, type AgentInput } from "../interfaces/model.js"
 import { answerSchema, type Answer } from "../interfaces/tools.js"
 import { pendingQuestionSchema } from "../interfaces/session.js"
 import { pendingApprovalSchema } from "../session/codec.js"
@@ -14,7 +15,7 @@ import { pendingApprovalSchema } from "../session/codec.js"
 export type { WorkerPort } from "../interfaces/host.js"
 
 const command = z.discriminatedUnion("action", [
-  z.strictObject({ action: z.literal("run"), input: z.string() }),
+  z.strictObject({ action: z.literal("run"), input: agentInputSchema }),
   z.strictObject({ action: z.literal("resumeTask"), taskId: z.string().min(1) }),
   z.strictObject({ action: z.literal("resume"), callId: z.string(), answers: z.array(answerSchema.strict()) }),
   z.strictObject({ action: z.literal("approve"), approvalId: z.string() }),
@@ -23,7 +24,7 @@ const command = z.discriminatedUnion("action", [
 ])
 type Command = z.infer<typeof command>
 const parseOutcome = createResultParser(z.discriminatedUnion("status", [
-  z.object({ status: z.literal("done"), text: z.string() }),
+  z.object({ status: z.literal("done"), text: z.string(), structured: z.record(z.string(), z.json()).optional() }),
   z.object({ status: z.literal("truncated"), text: z.string() }),
   z.object({ status: z.literal("waiting_user_reply"), pending: pendingQuestionSchema }),
   z.object({ status: z.literal("waiting_approval"), pending: pendingApprovalSchema })
@@ -112,7 +113,11 @@ export class WorkerAgentClient {
     }, () => this.close())
   }
 
-  run(input: string) { return this.request({ action: "run", input }) }
+  run(input: AgentInput) {
+    const parsed = agentInputSchema.safeParse(input)
+    if (!parsed.success) return Promise.resolve(failure("无效的用户输入"))
+    return this.request({ action: "run", input: parsed.data })
+  }
   resumeTask(taskId: string) { return this.request({ action: "resumeTask", taskId }) }
   resume(callId: string, answers: Answer[]) { return this.request({ action: "resume", callId, answers }) }
   approve(approvalId: string) { return this.request({ action: "approve", approvalId }) }
@@ -123,12 +128,12 @@ export class WorkerAgentClient {
   private request(command: Exclude<Command, { action: "stop" }>): Promise<Result<Outcome>>
   private request(command: Command): Promise<Result<Outcome | void>> {
     if (this.closed) return Promise.resolve(failure("Worker 连接已关闭"))
-    const id = crypto.randomUUID()
+    const requestId = crypto.randomUUID()
     const parse = command.action === "stop" ? parseStopped : parseOutcome
     return new Promise(resolve => {
-      this.pending.set(id, raw => resolve(parse(raw, "Worker." + command.action)))
-      try { this.port.postMessage({ type: "smith/command", id, command }) }
-      catch (error) { this.pending.delete(id); resolve(failure(describe(error))) }
+      this.pending.set(requestId, raw => resolve(parse(raw, "Worker." + command.action)))
+      try { this.port.postMessage({ type: "smith/command", id: requestId, command }) }
+      catch (error) { this.pending.delete(requestId); resolve(failure(describe(error))) }
     })
   }
 

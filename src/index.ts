@@ -21,8 +21,9 @@ export { TauriWorkspaceFiles, type TauriWorkspaceFS } from "./workspace/tauri.js
 // Host helpers — optional product wiring (slash commands, workers, config, orchestration)
 export {
   ConfigManager, type PromptTemplate, type PromptInput, type PromptKind, PromptManager,
-  type ProviderSelection, type ProviderInput, type ProviderInfo, type CredentialResolver,
-  type ConnectionProbe, ProviderManager, OPENAI_COMPATIBLE_PRESETS
+  type ProviderConfig, type ProviderInfo, type CredentialResolver,
+  type ConnectionProbe, ProviderManager, OPENAI_COMPATIBLE_PRESETS, getProviderPresets,
+  type ProviderPreset, type ProviderPresetId
 } from "./config/index.js"
 export {
   attachLogger, type LogEntry, type LogLevel, type LogContext, type LogFilter, type LogPage,

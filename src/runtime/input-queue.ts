@@ -1,4 +1,6 @@
-import { selectModel } from "./model-request.js"
+import { agentInputSchema, type AgentInput, type ModelBinding } from "../interfaces/model.js"
+import { checkInput, queuedInput, userMessage } from "../model/input.js"
+import { bindingRoute, selectModel } from "./model-request.js"
 import { readRecent, saveSession } from "./session-io.js"
 import { describe, failure, success } from "../core/result.js"
 import { emitSafely } from "../core/events.js"
@@ -10,20 +12,31 @@ import { sameInputRoute } from "../session/input-queue.js"
 
 export async function appendInput(
   services: RuntimeServices,
-  text: string | readonly string[],
+  input: AgentInput | readonly AgentInput[],
   taskId: string | null,
   expectedModel: InputRoute | undefined,
   abortSignal: AbortSignal | undefined,
-  selectModel: (signal: AbortSignal, stored?: InputRoute) => Promise<Result<unknown>>,
+  selectModel: (signal: AbortSignal, stored?: InputRoute) => Promise<Result<ModelBinding>>,
   validate: () => Promise<Result<void>>
 ): Promise<Result<void>> {
   const inputQueue = services.sessions.inputQueue!
   try {
-    if (expectedModel) {
+    const batch: readonly AgentInput[] = typeof input === "string" || "images" in input ? [input] : input
+    const textOnly = batch.every(item => typeof item === "string")
+    if (expectedModel || !textOnly) {
       if (!inputQueue.defer) return failure("输入队列不支持绑定模型的输入")
       const checked = await selectModel(abortSignal ?? new AbortController().signal, expectedModel)
       if (!checked.ok) return checked
+      if (!textOnly) {
+        if (!inputQueue.appendInputs) return failure("输入队列不支持保存图片", 501)
+        for (const item of batch) {
+          const valid = checkInput(item, checked.data.capabilities)
+          if (!valid.ok) return valid
+        }
+        return await inputQueue.appendInputs(services.sessionId, batch, taskId, services.mode, bindingRoute(checked.data), validate)
+      }
     }
+    const text = batch.length === 1 ? batch[0] : batch
     if (services.mode === "plan") {
       if (!inputQueue.appendPlan) return failure("输入队列不支持保存规划模式", 501)
       return await inputQueue.appendPlan(services.sessionId, typeof text === "string" ? [text] : text, taskId, expectedModel, validate)
@@ -41,7 +54,8 @@ export async function appendInput(
 export async function applySteering(
   services: RuntimeServices,
   state: Session,
-  route?: InputRoute
+  route: InputRoute,
+  capabilities: ModelBinding["capabilities"]
 ): Promise<Result<void>> {
   const { sessions, sessionId } = services
   if (!sessions.inputQueue) return success(undefined)
@@ -52,7 +66,8 @@ export async function applySteering(
   const deferred: string[] = []
   for (const item of queued.data) {
     if (item.taskId === null || receipts.has(item.id)) continue
-    if (item.expectedModel && (item.taskId !== state.taskId || !sameInputRoute(route, item.expectedModel))) {
+    if (item.expectedModel && (item.taskId !== state.taskId || !sameInputRoute(route, item.expectedModel) ||
+        !checkInput(queuedInput(item), capabilities).ok)) {
       deferred.push(item.id)
       continue
     }
@@ -69,7 +84,7 @@ export async function applySteering(
     if (item.expectedModel && (!state.expectedModel || item.expectedModel.routeKey !== undefined)) {
       state.expectedModel = item.expectedModel
     }
-    state.history.push({ role: "user", content: item.text, steer: true })
+    state.history.push(userMessage(queuedInput(item), true))
     receipts.add(item.id)
   }
   const stale = queued.data.filter(item =>
@@ -88,6 +103,8 @@ export async function applySteering(
 // The candidate was withdrawn between selection and admission. Provider/storage failures still propagate.
 export const inputWithdrawn = failure("该输入已离开待处理队列", 404)
 
+const inputs = agentInputSchema.array().nonempty()
+
 /** The host owns execution and cancellation. Queue operations own input identity and admission. */
 export function createInputQueue(options: RuntimeOptions, host: Pick<InputQueue, "drain"> & {
   readRecent(): Promise<Result<Session | null>>
@@ -97,16 +114,11 @@ export function createInputQueue(options: RuntimeOptions, host: Pick<InputQueue,
   checkTarget(taskId: string, route?: InputRoute, activeRoute?: InputRoute): Promise<Result<void>>
   interrupt(taskId: string): void
 }): InputQueue {
-  async function enqueue(text: string | readonly string[]): Promise<Result<void>> {
-    if (typeof text === "string") {
-      if (!text.trim()) return failure("排队输入需要非空文本")
-    } else {
-      if (!Array.isArray(text) || !text.length) return failure("排队输入需要非空文本")
-      // Snapshot before model selection or the input queue lock can yield to the host.
-      const batch = [...text]
-      if (batch.some(item => typeof item !== "string" || !item.trim())) return failure("排队输入需要非空文本")
-      text = batch.length === 1 ? batch[0] : batch
-    }
+  async function enqueue(input: AgentInput | readonly AgentInput[]): Promise<Result<void>> {
+    // Snapshot before model selection or the input queue lock can yield to the host.
+    const parsed = inputs.safeParse(Array.isArray(input) ? input : [input])
+    if (!parsed.success) return failure("排队输入需要非空文本或有效图片", 400)
+    const text = parsed.data.length === 1 ? parsed.data[0] : parsed.data
     if (!options.sessions.inputQueue) return failure("会话仓库未配置输入队列")
     const { abortSignal } = options
     if (abortSignal?.aborted) return failure("执行已停止")
@@ -139,7 +151,10 @@ export function createInputQueue(options: RuntimeOptions, host: Pick<InputQueue,
         const state = loaded.data
         if (state?.consumedInputIds?.includes(inputId)) return failure("该输入已被领取", 409)
         if (!change) return success(null)
-        if ("text" in change) return success({ text: change.text, taskId: null })
+        if ("text" in change) {
+          if (!change.text.trim() && !entry.images) return failure("输入需要非空文本", 400)
+          return success({ text: change.text, taskId: null })
+        }
         const taskId = change.taskId
         if (!state?.active || state.taskId !== taskId || state.pending || state.approval)
           return failure("原任务已结束或正在等待确认", 409)
@@ -175,10 +190,10 @@ export function createInputQueue(options: RuntimeOptions, host: Pick<InputQueue,
       const consumed = new Set(loaded.data?.consumedInputIds)
       return success(consumed.size ? pending.filter(row => !consumed.has(row.id)) : pending)
     },
-    update: (id, text) => typeof text === "string" && text.trim() ? changeQueued(id, { text })
+    update: (inputId, text) => typeof text === "string" ? changeQueued(inputId, { text })
       : Promise.resolve(failure("输入需要非空文本")),
-    delete: id => changeQueued(id, null),
-    steer: (id, taskId) => taskId ? changeQueued(id, { taskId })
+    delete: inputId => changeQueued(inputId, null),
+    steer: (inputId, taskId) => taskId ? changeQueued(inputId, { taskId })
       : Promise.resolve(failure("需要指定正在执行的任务")),
     drain: host.drain
   }

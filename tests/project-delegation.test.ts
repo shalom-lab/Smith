@@ -8,7 +8,7 @@ function value<T>(result: Result<T>): T {
   return result.data
 }
 function model(generate: LLMAdapter["generate"]): ModelBinding {
-  return { adapter: { generate }, supportsTools: true, model: { providerId: "test", modelName: "test" },
+  return { adapter: { generate }, capabilities: { tools: true, vision: false }, model: { providerId: "test", modelId: "test" },
     budget: { window: 8000, reserve: 100, count: () => 2 } }
 }
 const call = (name: string, args: object): Result<Reply> => success({

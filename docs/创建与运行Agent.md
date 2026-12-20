@@ -10,8 +10,8 @@
 import { Smith, success, type ModelBinding } from "smith-agent-harness"
 
 const binding: ModelBinding = {
-  model: { providerId: "local", modelName: "echo" },
-  supportsTools: false,
+  model: { providerId: "local", modelId: "echo" },
+  capabilities: { tools: false, vision: false },
   budget: {
     window: 16000,
     reserve: 1024,
@@ -45,7 +45,7 @@ if (result.data.status === "done") console.log(result.data.text)
 
 | 参数 | 用途和默认行为 |
 | --- | --- |
-| **`currentModel`** | 提供默认的 `ModelBinding`。`model` 指定 `providerId`、`modelName` 和可选采样参数，`adapter`、`supportsTools`、`budget` 指定调用实现、工具支持情况和上下文预算。 |
+| **`currentModel`** | 提供默认的 `ModelBinding`。`model` 指定 `providerId`、`modelId` 和可选采样参数，`adapter`、`capabilities.tools`、`budget` 指定调用实现、工具支持情况和上下文预算。 |
 | `sessionModels` | 可选。通过 `directory` 读取每段聊天保存的模型选择，通过 `resolve` 把该选择变成可调用的模型绑定。 |
 | `sessions` | 会话仓库，默认是 `MemorySessions`。要跨重启续聊，把 IndexedDB 或 SQLite 驱动交给 `StoredSessions`，再将这个仓库传给 Smith。 |
 | `registry` | 工具注册表。省略时 Smith 创建一个，可通过 `smith.registry` 注册工具。每个 Agent 的使用权限由下面的 `grants` 指定。 |
@@ -61,7 +61,7 @@ if (result.data.status === "done") console.log(result.data.text)
 | **`sessionId`**（必填） | 指定这段对话。重新打开相同的会话仓库和 ID，可继续已有对话。独立对话应使用不同的 ID。 |
 | **`systemPrompt`**（必填） | 初始化新会话的系统提示词。已有会话继续使用仓库里保存的提示词。 |
 | `requireExisting` | 打开已由宿主创建的会话。快照已删除时运行返回 404。使用 `SessionManager` 作为模型目录会默认开启，自定义目录可以显式指定。 |
-| `expectedModel` | 发送时传入界面显示的 `providerId` 和 `modelName`。若还需核对服务地址，可提供与模型绑定一致的 `routeKey`，例如由端点和协议组成的公开标识。该约束可随会话和排队输入持久化，请勿包含凭据。首轮不匹配时返回 409，宿主可保留未交付的草稿。 |
+| `expectedModel` | 发送时传入界面显示的 `providerId` 和 `modelId`。若还需核对服务地址，可提供与模型绑定一致的 `routeKey`，例如由端点和协议组成的公开标识。该约束可随会话和排队输入持久化，请勿包含凭据。首轮不匹配时返回 409，宿主可保留未交付的草稿。 |
 | `grants` | 按工具名授权，默认是空表。例如 `new Map([["text_stats", "resident"]] as const)` 会向这个 Agent 开放已注册的 `text_stats`。工具可设置为常驻、按需发现或仅内部调用。 |
 | `allowNetwork`、`allowDelete` | 设为 `false` 时，拒绝声明了对应网络或删除能力的工具。宿主注册工具时应标明这些能力。 |
 | `maxModelRequests` | 一次任务最多请求模型多少次，默认 `16`。可以为子 Agent 设置更小的上限。 |
@@ -109,12 +109,12 @@ if (preview.ok) {
 
 await agent.run("请核对刚才那篇文章的引用")
 const last = await agent.context.getUsage()
-if (last.ok && last.data) console.log(last.data.modelName, last.data.usage)
+if (last.ok && last.data) console.log(last.data.modelId, last.data.usage)
 ```
 
 草稿预估适用于空闲会话和内置构建器。它从当前模型绑定、可见工具及会话历史重新选取材料，只在内存中计算。带外部摘要等副作用的自定义构建器可在实际运行后读取快照。动态材料函数会收到 `{ sessionId, taskId, mode, signal }`，请让预览分支只读取本地材料，并响应取消。
 
-每次实际模型请求的 `context_ready` 事件提供同一份统计。宿主重新打开会话时，可用 `getSessionContextUsage(smith.sessions, id)` 或 `agent.context.getUsage()` 读取最近快照。空会话或升级前从未记录用量的会话返回 `success(null)`。快照按会话保存；清空对话会清除它。回复预留与已用量分别计算，各分项百分比的分母均为该次请求的配置窗口。
+每次实际模型请求的 `context_ready` 事件提供同一份统计。宿主重新打开会话时，可用 `getSessionContextUsage(smith.sessions, sessionId)` 或 `agent.context.getUsage()` 读取最近快照。空会话或升级前从未记录用量的会话返回 `success(null)`。快照按会话保存；清空对话会清除它。回复预留与已用量分别计算，各分项百分比的分母均为该次请求的配置窗口。
 
 ## 给 Agent 开放会话历史与记忆
 
@@ -136,6 +136,60 @@ const agent = app.open({ sessionId: "chat-001", systemPrompt: "你是 Smith。",
 允许模型直接检索时，内核从会话、项目和用户的授权范围内按相关性最多取 3 条，作为可裁剪的参考资料。切到其他模型时，这些资料也会随请求发给新提供方。将检索改为询问、禁用或仅内部使用会关闭自动召回。Plan 只允许检索。清空历史保留记忆，删除记忆不会抹去历史消息中的原文。
 
 持久化宿主可使用 `new StoredMemory(storage, owner, events)`，把同一实例加入 `SessionManager` 的资源列表，以便删除会话时清理。多窗口使用共享锁。存储保留最近 64 次变更的操作标识和摘要，无法核实的旧操作返回 unknown。宿主可订阅 `memory_changed`，事件只携带范围标识和动作。
+
+## 自定义工具
+
+工具作者用 `defineTool` 写名称、输入、可选的结果约束和业务逻辑。宿主集中安装，再按会话授权。下面的示例让模型直接查询，收藏时先取得用户批准。示例用一个内存集合演示条件提交。
+
+```ts
+import { z } from "zod"
+import { createToolGrants, defineTool, failure, STALE_APPROVAL, success, type Smith } from "smith-agent-harness"
+
+export function installVocabulary(smith: Smith, words: Set<string>) {
+  const inputSchema = z.object({ word: z.string().trim().min(1) })
+
+  const lookup = defineTool({
+    name: "lookup_word", title: "查询单词", description: "查询单词是否已收藏",
+    readOnly: true, inputSchema, outputSchema: z.object({ saved: z.boolean() }),
+    execute({ word }) {
+      return success({ saved: words.has(word) })
+    }
+  })
+
+  const save = defineTool({
+    name: "save_word", title: "收藏单词", description: "将新单词加入单词本",
+    inputSchema,
+    prepare({ word }) {
+      if (words.has(word)) return failure("已收藏")
+      return success({ preview: "收藏单词「" + word + "」", preconditionToken: "absent" })
+    },
+    executeApproved({ word }, token, ctx) {
+      ctx.signal.throwIfAborted()
+      if (token !== "absent" || words.has(word)) return failure("单词状态已变化", STALE_APPROVAL)
+      words.add(word)
+      return success({ saved: true })
+    }
+  })
+
+  const installed = smith.registry.registerGroup({ category: "vocabulary", tools: [lookup, save] })
+  if (!installed.ok) throw new Error(installed.msg)
+  const grants = createToolGrants(smith.registry, {
+    categories: { vocabulary: { visibility: "resident", permission: "ask" } },
+    tools: { [lookup.name]: "resident" }
+  })
+  const agent = smith.open({
+    sessionId: "study", systemPrompt: "协助用户学习单词", grants,
+    allowAskUser: false, allowToolDiscovery: false
+  })
+  return { agent, uninstall: installed.data.dispose }
+}
+```
+
+- **注册与卸载**　单个工具用 `smith.registry.register(lookup)`。组内有重名、分类冲突或无效定义，整组都不会安装。`uninstall()` 只移除这次安装的工具。组可供多个会话共享，关闭单个对话无需卸载。重新安装后要重建分类授权，按工具名指定的规则仍按名称匹配。
+- **权限**　工具默认没有授权。`resident` 这个简写包含直接执行许可。希望用户每次确认时须显式设置 `permission: "ask"`。普通工具也可以使用 `ask` 确认参数。涉及目标状态的写入用 `prepare` 和 `executeApproved`，即使授权为 `allow` 也要核对目标。数据库实现应在同一事务或条件写入中核对版本并提交。
+- **交互**　`agent.run(...)` 返回 `waiting_approval` 时，展示 `pending.preview`，用户决定后调用 `agent.approvals.approve(pending.approvalId)` 或 `deny(...)`。继续检查返回状态，目标变更可能产生新审批。未接入主动提问的宿主可关掉 `allowAskUser`。关闭 `allowToolDiscovery` 会关闭检索和展开入口，需要直接提供给模型的工具请设为 `resident`。
+- **执行与结果**　`ctx` 包含 `signal`、`reportProgress`、`invoke`、`operationId`、`sessionId`、`taskId` 和 `toolScope`。预览只能取得取消信号和任务范围。`tool_call` 表示模型提出调用，`tool_start` 表示开始执行，`tool_progress` 和 `tool_result` 通过 `callId` 关联。`outputSchema` 校验成功结果的 `data`，不会回滚已经发生的外部写入。写入工具应按 `operationId` 做幂等处理。
+- **输入**　使用可重复的同步 Zod 校验和转换，审批参数要能无损保存为 JSON。内核按校验后的值生成预览和判断等价调用。用户拒绝后，同一任务内仅空格、字段顺序或默认值不同且解析结果相同的调用不会再次弹窗。`readOnly` 是宿主对规划模式可用性的声明，工具自身仍应遵守实际资源权限。
 
 ## 按工具分类给角色授权
 
@@ -234,7 +288,7 @@ export async function openWritingProject(currentModel: () => ModelBinding) {
     const systemPrompt = "你是写作助手。可以查阅资料，并在主目录保存文稿。"
     const chat = value(await chats.create({ projectId: project.id, title, systemPrompt }))
     const smith = new Smith({ currentModel, sessions, events })
-    const resolveWorkspace = (id: string) => new StorageWorkspaceFiles(store, id, owner)
+    const resolveWorkspace = (workspaceId: string) => new StorageWorkspaceFiles(store, workspaceId, owner)
     value(registerSessionFileTools(smith.registry, chats.workspaces, chat.id, resolveWorkspace))
     const grants = createToolGrants(smith.registry, {
       categories: { file: "discoverable" },
@@ -258,7 +312,7 @@ export async function openWritingProject(currentModel: () => ModelBinding) {
 | 设为只读或移除附加目录 | 下一次文件访问会重新校验。此前预览过的写入也要通过当前权限才能提交。移除后重新添加会得到新的 `mountId`。 |
 | 归档项目 | 关闭项目的目录访问和新项目会话的创建。历史、项目元数据与文件保留。 |
 
-`projects.list()` 返回使用中的项目，`projects.list(true)` 同时返回归档项目。Smith Web 将归档项目的聊天设为只读历史。自定义宿主可据此组织界面，或通过 `projects.get(id)` 单独恢复项目元数据。
+`projects.list()` 返回使用中的项目，`projects.list(true)` 同时返回归档项目。Smith Web 将归档项目的聊天设为只读历史。自定义宿主可据此组织界面，或通过 `projects.get(projectId)` 单独恢复项目元数据。
 
 目录权限按挂载入口生效。若要让一组本地资料在整个项目中只读，宿主应选用与可写目录互不包含的目录树。同一文件经另一个入口访问时，会采用那个入口的权限。
 
@@ -277,7 +331,7 @@ export async function openWritingProject(currentModel: () => ModelBinding) {
 
 表中的 `pending` 是相应分支的 `result.data.pending`。恢复执行后，继续按同样的状态处理下一次结果。[运行时接口](../src/runtime/agent.ts)
 
-刷新页面或重新打开应用时，先用 `chats.getHistory(id)` 还原消息，再用 `getSessionStatus(smith.sessions, id)` 读取当前检查点。这两次读取各自返回读取时的状态。若状态为 `waiting_user_reply` 或 `waiting_approval`，用返回的 ID 接着处理。`unfinished` 表示上次保存时执行尚未结束，另一个标签页可能仍在处理。`idle` 表示当前没有活跃任务，会话不存在时返回 `success(null)`。[状态接口](../src/session/status.ts)
+刷新页面或重新打开应用时，先用 `chats.getHistory(sessionId)` 还原消息，再用 `getSessionStatus(smith.sessions, sessionId)` 读取当前检查点。这两次读取各自返回读取时的状态。若状态为 `waiting_user_reply` 或 `waiting_approval`，用返回的 ID 接着处理。`unfinished` 表示上次保存时执行尚未结束，另一个标签页可能仍在处理。`idle` 表示当前没有活跃任务，会话不存在时返回 `success(null)`。[状态接口](../src/session/status.ts)
 
 进程重启后，若状态为 `unfinished` 且含有 `taskId`，宿主可在运行队列前调用 `agent.resumeTask(taskId)`。它在共享会话锁内接续原计划、轮数和工具范围。过期任务返回 409。同一任务若已转为等待回答或审批，入口返回原待办。若派发的工具缺少已完成回执，恢复会保留检查点；宿主可稍后再次恢复，或显式停止并核实该操作。
 
@@ -296,9 +350,9 @@ async function loadModels(baseUrl: string, getApiKey: () => string, signal: Abor
 }
 ```
 
-宿主用返回的 `id` 做选择值，用 `displayName ?? id` 展示，把用户选中的 ID 写入 `ProviderInput.models`。如果某个私有部署的别名未列出，宿主也可以接收手动填写的 ID。模型是否支持工具调用、上下文预算等能力由宿主在 `ModelBinding` 里声明。[模型接口](../src/model/adapter.ts) · [提供方管理](../src/config/providers.ts)
+宿主用返回的 `id` 做选择值，用 `displayName ?? id` 展示，将选中项以 `{ id }` 写入 `ProviderConfig.models`。如果某个私有部署的别名未列出，宿主也可以接收手动填写的 ID。模型是否支持工具调用、上下文预算等能力由宿主在 `ModelBinding` 里声明。[模型接口](../src/model/adapter.ts) · [提供方管理](../src/config/providers.ts)
 
-同一连接可同时配置纯文本模型和支持工具的模型。将需要关闭工具的模型 ID 放入 `ProviderInput.textOnlyModels`，宿主绑定时取 `supportsTools: !info.textOnlyModels.includes(modelName)`。旧连接读出的 `textOnlyModels` 默认为空数组。
+模型的 `id` 用于调用，`name` 是用户别名，空值回退到 ID。模型 `protocol` 缺省时继承连接协议。`capabilities.tools` 默认开启，`capabilities.vision` 默认关闭，也可以通过 `inputModalities` 声明图片输入。`run`、`send`、`inputQueue.add` 和 `context.previewUsage` 接受原来的字符串或 `{ text, images }`。推理强度和结构化输出可通过 `bind` 第四个参数设置。[图文与结构化输出](../CHANGELOG.md#图文与结构化输出) [配置示例](../CHANGELOG.md)
 
 `createOpenAIAdapter(options)` 为 OpenAI 官方端点选择 Responses 协议，其他兼容端点默认使用 Chat Completions。宿主可传第二个参数显式选择 `"responses"` 或 `"chat-completions"`，适用于自定义代理。Smith CLI 的 `SMITH_API_PROTOCOL` 环境变量也支持这两个值。
 
@@ -325,19 +379,19 @@ const smith = new Smith({
   currentModel: () => bindings[0],
   sessionModels: {
     directory: chats,
-    resolve({ providerId, modelName }) {
-      const selected = bindings.find(b => b.model.providerId === providerId && b.model.modelName === modelName)
+    resolve({ providerId, modelId }) {
+      const selected = bindings.find(b => b.model.providerId === providerId && b.model.modelId === modelId)
       return selected ? success(selected) : failure("所选模型不可用")
     },
   },
 })
 
 // 用户在当前聊天选择了另一个模型。chatId 是 chats.create() 返回的会话 ID。
-const changed = await chats.setModel(chatId, providerId, modelName)
+const changed = await chats.setModel(chatId, providerId, modelId)
 if (!changed.ok) throw new Error(changed.msg)
 ```
 
-每次模型请求开始前，内核会重新读取该聊天的选择。进行中的回复由原模型完成，下次请求使用所选模型、适配器、工具能力和上下文预算。显式选择的模型无法解析时会返回失败，宿主可提示用户重新选择。若宿主需要异步装配适配器，可以在 `resolve(selection, signal)` 中调用 `providers.connect(selection.providerId, createBinding, signal)`。
+每次模型请求开始前，内核会重新读取该聊天的选择。进行中的回复由原模型完成，下次请求使用所选模型、适配器、工具能力和上下文预算。显式选择的模型无法解析时会返回失败，宿主可提示用户重新选择。若宿主需要异步装配适配器，可以在 `resolve(selection, signal)` 中调用 `providers.bind(selection, create, signal)`。
 
 `chats.getModel(chatId)` 用于还原选择器。`chats.setModel(chatId, null)` 清除该聊天的覆盖，下一次请求跟随宿主默认模型。持久化会话和目录后，重启仍保留各聊天的选择。需要固定绑定的角色可以在 `smith.open` 时显式传入 `currentModel`，它优先于目录选择。[会话管理](../src/session/manager.ts) · [跨标签页恢复与切换示例](../tests/fixtures/browser-storage.html)
 

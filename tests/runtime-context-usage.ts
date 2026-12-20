@@ -27,7 +27,7 @@ test("context usage tracks the request in flight and persists the last attempt a
   const gate = new Promise<void>(resolve => { unblock = resolve })
   const started = new Promise<void>(resolve => { entered = resolve })
   let request: ModelRequest | undefined
-  const model: ModelBinding = { model: { providerId: "local", modelName: "alpha" }, supportsTools: true, budget,
+  const model: ModelBinding = { model: { providerId: "local", modelId: "alpha" }, capabilities: { tools: true, vision: false }, budget,
     adapter: { async generate(next) { request = next; entered(); await gate; return success({ role: "assistant", content: "ok" }) } } }
   const smith = new Smith({ sessions, events: bus, currentModel: () => model })
   const open = () => smith.open({ sessionId: chat.id, systemPrompt: "", requireExisting: true })
@@ -35,7 +35,7 @@ test("context usage tracks the request in flight and persists the last attempt a
   let emitted: ContextUsageSnapshot | null | undefined
   bus.subscribe(raw => {
     // Subscribers receive detached public metadata. A renderer can mutate its own copy.
-    if (raw.type === "context_ready" && raw.contextUsage) raw.contextUsage.modelName = "mutated"
+    if (raw.type === "context_ready" && raw.contextUsage) raw.contextUsage.modelId = "mutated"
   })
   bus.subscribeStandard(event => {
     if (event.phase === "context_ready") emitted = event.contextUsage
@@ -47,7 +47,7 @@ test("context usage tracks the request in flight and persists the last attempt a
     assert.ok(request)
     const live = value(await open().context.getUsage())
     assert.ok(live)
-    assert.equal(live.modelName, "alpha")
+    assert.equal(live.modelId, "alpha")
     assert.equal(live.usage.used, budget.count(request))
     assert.equal(live.usage.unit, "bytes")
     assert.equal(live.usage.reserved, 1000)
@@ -64,7 +64,7 @@ test("context usage tracks the request in flight and persists the last attempt a
   const restored = new StoredSessions(storage, undefined, owner)
   assert.deepEqual(value(await getSessionContextUsage(restored, chat.id)), emitted)
   value(await manager.setModel(chat.id, "local", "beta"))
-  assert.equal(value(await getSessionContextUsage(restored, chat.id))?.modelName, "alpha")
+  assert.equal(value(await getSessionContextUsage(restored, chat.id))?.modelId, "alpha")
   value(await manager.clearMessages(chat.id))
   assert.equal(value(await getSessionContextUsage(restored, chat.id)), null)
   value(await manager.delete(chat.id))
@@ -78,7 +78,7 @@ test("adapter errors checkpoint usage and failed metering does not break custom 
   bus.subscribe(event => { if (event.type === "context_ready") events.push(event) })
   let meterFails = false
   const smith = new Smith({ sessions, events: bus, currentModel: () => ({
-    model: { providerId: "test", modelName: "custom" }, supportsTools: true,
+    model: { providerId: "test", modelId: "custom" }, capabilities: { tools: true, vision: false },
     budget: { ...budget, count: req => {
       if (meterFails) throw Error("counter unavailable")
       return budget.count(req)
@@ -86,7 +86,7 @@ test("adapter errors checkpoint usage and failed metering does not break custom 
     adapter: { async generate() { return meterFails ? success({ role: "assistant", content: "normal reply" }) : failure("provider offline") } }
   }) })
   const agent = smith.open({ sessionId: "a", systemPrompt: "", buildContext(_prompt, history, tools) {
-    return success({ model: { providerId: "test", modelName: "custom" }, messages: history, tools })
+    return success({ model: { providerId: "test", modelId: "custom" }, messages: history, tools })
   } })
   assert.equal((await agent.run("first")).ok, false)
   assert.ok(value(await getSessionContextUsage(new StoredSessions(storage, undefined, owner), "a")))
@@ -101,7 +101,7 @@ test("adapter errors checkpoint usage and failed metering does not break custom 
 test("cancelling a prepared request from its event does not replace the last dispatched measurement", async () => {
   const sessions = new StoredSessions(new MemoryStorage(), undefined, new MemoryOwnership()), events = new EventBus()
   let requests = 0
-  const model: ModelBinding = { model: { providerId: "local", modelName: "alpha" }, supportsTools: true, budget,
+  const model: ModelBinding = { model: { providerId: "local", modelId: "alpha" }, capabilities: { tools: true, vision: false }, budget,
     adapter: { async generate() { requests++; return success({ role: "assistant", content: "ok" }) } } }
   const smith = new Smith({ sessions, events, currentModel: () => model })
   const options = { sessionId: "cancel", systemPrompt: "" }

@@ -19,10 +19,11 @@ export const toolScopeSchema = z.object({
   sessionMounts: z.array(z.string().min(1)).readonly().optional()
 })
 
-/** 宿主在任务开始时记录的授权范围和版本。恢复同一任务时沿用这份范围。 */
+/** 宿主在任务开始时记录的授权范围和版本。会话挂载快照的 id 是 sessionId，项目挂载快照的 id 是 projectId。恢复同一任务时沿用这份范围。 */
 export type ToolScope = Readonly<z.infer<typeof toolScopeSchema>>
 
 const questionId = z.string().trim().min(1)
+// 问题的 id 对应 questionId，选项的 id 对应回答中的 optionIds。
 const choice = z.object({ id: questionId, label: questionId })
 const choices = z.array(choice).min(1).refine(xs => new Set(xs.map(x => x.id)).size === xs.length)
 const common = { id: questionId, prompt: questionId }
@@ -69,6 +70,10 @@ export type ToolSource = { readonly kind: "builtin" } | { readonly kind: "local"
 /** 工具目录中的一个条目。界面可以显示用途、来源及是否支持审批。 */
 export interface ToolInfo {
   name: string
+  title?: string
+  readOnly?: boolean
+  capabilities?: readonly ToolCapability[]
+  approvalKind?: "none" | "invocation" | "conditional"
   description: string
   category: ToolCategory
   source: ToolSource
@@ -122,6 +127,8 @@ export type OperationOutcome =
 export interface ToolPreview {
   /** 参数确认不承诺资源版本。旧的受控工具省略此字段。 */
   kind?: "invocation" | "conditional"
+  /** 由注册表根据校验后的参数生成，用于识别同一任务中已拒绝的调用。 */
+  inputKey?: string
   preview: string
   preconditionToken: string
 }
@@ -142,10 +149,53 @@ export interface GuardedTool<A, R> {
 
 /** 注册工具时附加的分类和能力声明，可供授权策略判断。 */
 export interface ToolRegistrationOptions {
+  /** 宿主界面的显示名，不改变模型使用的工具名。 */
+  title?: string
   /** 宿主确认工具只读，允许在规划模式中按原授权使用。 */
   readOnly?: boolean
   category?: ToolCategory
   capabilities?: readonly ToolCapability[]
+}
+
+/** 预览阶段仅提供取消信号和执行范围。 */
+export interface ToolPreviewContext {
+  readonly signal: AbortSignal
+  readonly sessionId?: string
+  readonly taskId?: string
+  readonly toolScope?: ToolScope
+}
+
+/** 声明式工具的执行上下文。独立调用时可没有会话和任务。 */
+export interface ToolContext extends ToolPreviewContext, OperationContext {
+  reportProgress(text: string): void
+}
+
+type ToolReturn<T> = Result<T> | Promise<Result<T>>
+
+/** 普通处理器和条件提交二选一。授权由宿主在打开会话时提供。 */
+export type ToolDefinition<S extends z.ZodType = z.ZodType, O extends z.ZodType = z.ZodType> =
+  ToolRegistrationOptions & {
+    name: string
+    description: string
+    inputSchema: S
+    /** 校验成功结果的 data，失败结果保留原业务错误。 */
+    outputSchema?: O
+  } & ({
+    execute(args: z.output<S>, context: ToolContext): ToolReturn<z.input<O>>
+    prepare?: never
+    executeApproved?: never
+    revision?: never
+  } | {
+    execute?: never
+    revision?: string
+    prepare(args: z.output<S>, context: ToolPreviewContext): ToolReturn<ToolPreview>
+    executeApproved(args: z.output<S>, expectedToken: string, context: ToolContext): ToolReturn<z.input<O>>
+  })
+
+/** 仅本次调度使用，注册表不会把回调和拒绝记录交给工具或写入存储。 */
+export type ToolInvocation = ExecutionScope & {
+  readonly denied?: readonly string[]
+  onStart?(): void
 }
 
 type ScopedInfo = Omit<ToolInfo, "category"> & { category?: ToolCategory }
@@ -166,11 +216,11 @@ export interface ScopedTools {
   checkOutcome(name: string, args: unknown, operationId: string, signal: AbortSignal,
     execution?: ExecutionScope): Promise<Result<OperationOutcome>>
   prepare(name: string, args: unknown, expanded: readonly string[], signal: AbortSignal,
-    previousToken?: string, execution?: ExecutionScope): Promise<Result<ToolPreview>>
+    previousToken?: string, execution?: ToolInvocation): Promise<Result<ToolPreview>>
   executeApproved(name: string, args: unknown, expectedToken: string, expanded: readonly string[], signal: AbortSignal,
-    reportProgress?: (text: string) => void, operationId?: string, execution?: ExecutionScope): Promise<Result<unknown>>
+    reportProgress?: (text: string) => void, operationId?: string, execution?: ToolInvocation): Promise<Result<unknown>>
   execute(name: string, args: unknown, expanded: readonly string[], signal: AbortSignal,
-    reportProgress?: (text: string) => void, operationId?: string, execution?: ExecutionScope): Promise<Result<unknown>>
+    reportProgress?: (text: string) => void, operationId?: string, execution?: ToolInvocation): Promise<Result<unknown>>
 }
 
 /** 宿主可以按分类或工具名授权，由注册表生成此次使用的授权集合。 */

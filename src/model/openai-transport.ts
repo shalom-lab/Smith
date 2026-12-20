@@ -4,7 +4,8 @@ import { z } from "zod"
 import { failure, success } from "../core/result.js"
 import { maxTimerMs, waitWithSignal } from "../core/abort.js"
 import type { OpenAICompatibleOptions, ModelCatalogAdapter, DiscoveredModel } from "../interfaces/model.js"
-import type { Result } from "../interfaces/result.js"
+import { abortedRequest, httpErrorKind, modelFailure, transportError } from "./errors.js"
+import type { ModelErrorKind, Result } from "../interfaces/result.js"
 
 export type { OpenAICompatibleOptions } from "../interfaces/model.js"
 
@@ -12,61 +13,35 @@ const textField = z.string().nullish()
 const modelDirectory = z.object({ data: z.array(z.object({
   id: z.string().trim().min(1), display_name: textField, name: textField
 })) })
-const transportCodes = new Map<string, string>([
-  ["ENOTFOUND", "DNS 找不到主机"], ["EAI_AGAIN", "DNS 暂时无法解析主机"],
-  ["ENETUNREACH", "网络不可达"], ["EHOSTUNREACH", "主机不可达"],
-  ["ECONNREFUSED", "连接被拒绝"], ["ECONNRESET", "连接被重置"],
-  ["ETIMEDOUT", "网络连接超时"], ["UND_ERR_CONNECT_TIMEOUT", "建立连接超时"],
-  ["UND_ERR_HEADERS_TIMEOUT", "等待响应头超时"], ["UND_ERR_BODY_TIMEOUT", "读取响应超时"],
-  ["UND_ERR_SOCKET", "网络连接意外关闭"], ["EACCES", "网络访问被拒绝"], ["EPERM", "网络访问被拒绝"],
-  ["CERT_HAS_EXPIRED", "TLS 证书已过期"], ["ERR_TLS_CERT_ALTNAME_INVALID", "TLS 证书主机名不匹配"],
-  ["UNABLE_TO_VERIFY_LEAF_SIGNATURE", "无法验证 TLS 证书链"],
-  ["UNABLE_TO_GET_ISSUER_CERT_LOCALLY", "缺少受信任的 TLS 签发证书"],
-  ["DEPTH_ZERO_SELF_SIGNED_CERT", "TLS 证书为自签名"], ["SELF_SIGNED_CERT_IN_CHAIN", "TLS 证书链含自签名证书"]
+const providerKinds = new Map<string, ModelErrorKind>([
+  ["insufficient_quota", "quota"], ["quota_exceeded", "quota"], ["billing_hard_limit_reached", "quota"],
+  ["rate_limit_exceeded", "rate_limit"], ["rate_limit_error", "rate_limit"],
+  ["invalid_api_key", "authentication"], ["authentication_error", "authentication"],
+  ["permission_denied", "permission"], ["permission_error", "permission"],
+  ["unsupported_parameter", "protocol"], ["unsupported_protocol", "protocol"],
+  ["invalid_request_error", "invalid_request"], ["context_length_exceeded", "invalid_request"],
+  ["invalid_value", "invalid_request"], ["unsupported_value", "invalid_request"], ["unknown_parameter", "invalid_request"],
+  ["missing_required_parameter", "invalid_request"], ["invalid_function_parameters", "invalid_request"],
+  ["invalid_json_schema", "invalid_request"], ["invalid_model", "invalid_request"], ["model_not_found", "invalid_request"],
+  ["unsupported_model", "invalid_request"], ["model_not_supported", "invalid_request"], ["server_error", "server"]
 ])
 
-/** The error graph may contain credentials, URLs and request bodies. Only return known transport codes. */
-function networkDetails(error: unknown): string {
-  const pending = [error]
-  const seen = new Set<object>()
-  const details = new Set<string>()
-  while (pending.length) {
-    const cause = pending.pop()
-    if (typeof cause !== "object" || cause === null || seen.has(cause)) continue
-    seen.add(cause)
-    if ("code" in cause && typeof cause.code === "string") {
-      const label = transportCodes.get(cause.code)
-      if (label) details.add(label + " (" + cause.code + ")")
-    }
-    if ("cause" in cause) pending.push(cause.cause)
-    if ("errors" in cause && Array.isArray(cause.errors)) {
-      for (const nested of cause.errors) pending.push(nested)
-    }
-  }
-  return [...details].join("；")
-}
-
-const errorCodes = new Set([
-  "invalid_request_error", "unsupported_parameter", "unsupported_value", "invalid_value", "unknown_parameter",
-  "missing_required_parameter", "model_not_found", "unsupported_model", "model_not_supported", "invalid_model",
-  "invalid_function_parameters", "invalid_json_schema", "context_length_exceeded", "insufficient_quota",
-  "rate_limit_exceeded", "invalid_api_key", "authentication_error", "permission_denied", "server_error"
-])
 const parameterNames = new Set([
   "model", "input", "messages", "tools", "tool_choice", "temperature", "top_p", "stream", "store",
   "max_tokens", "max_completion_tokens", "max_output_tokens", "reasoning", "effort", "include",
-  "function", "parameters", "name", "type", "strict", "content", "role", "tool_call_id", "call_id"
+  "function", "parameters", "name", "type", "strict", "content", "role", "tool_call_id", "call_id",
+  "response_format", "json_schema", "schema", "reasoning_effort", "text", "format", "image_url", "detail"
 ])
 
 /** Providers may echo prompts, credentials or URLs in any field. Only expose known protocol vocabulary. */
-export function safeProviderDiagnostic(payload: unknown): string {
+function diagnosticInfo(payload: unknown) {
   const envelope = z.object({ error: z.object({
-    code: z.string().nullish(), type: z.string().nullish(), param: z.string().nullish(), message: z.string().nullish()
+    code: textField.catch(undefined), type: textField.catch(undefined), param: textField.catch(undefined), message: textField.catch(undefined)
   }) }).safeParse(payload)
-  if (!envelope.success) return ""
+  if (!envelope.success) return { hint: "" }
   const { code, type, param, message } = envelope.data.error
   const hints: string[] = []
-  const category = [code, type].find((v): v is string => typeof v === "string" && errorCodes.has(v))
+  const category = [code, type].find((v): v is string => typeof v === "string" && providerKinds.has(v))
   if (category) hints.push(category)
   if (typeof param === "string" && param.length <= 120) {
     const path = /^[a-z_]+(?:\[\d{1,4}\]|\.\d{1,4}|\.[a-z_]+)*$/
@@ -74,12 +49,32 @@ export function safeProviderDiagnostic(payload: unknown): string {
     if (path.test(param) && names?.every(name => parameterNames.has(name))) hints.push("参数 " + param)
   }
   // Some endpoints only identify a protocol mismatch in their prose. Emit a fixed local label.
-  if (message && /not a chat model|only supported (?:in|on|by|with) (?:the )?(?:v1\/|\/v1\/)?responses\b|not supported in the (?:v1\/|\/v1\/)?chat\/completions endpoint/i.test(message))
-    hints.push("服务端提示所用接口不兼容")
-  return hints.length ? "：" + hints.join("，") : ""
+  const mismatch = !!message && /not a chat model|only supported (?:in|on|by|with) (?:the )?(?:v1\/|\/v1\/)?responses\b|not supported in the (?:v1\/|\/v1\/)?chat\/completions endpoint/i.test(message)
+  if (mismatch) hints.push("服务端提示所用接口不兼容")
+  const kind = mismatch ? "protocol" : providerKinds.get(code ?? "") ?? providerKinds.get(type ?? "")
+  return { hint: hints.length ? "：" + hints.join("，") : "", kind }
 }
 
-async function readProviderDiagnostic(response: Response, signal: AbortSignal): Promise<string> {
+export function safeProviderDiagnostic(payload: unknown): string {
+  return diagnosticInfo(payload).hint
+}
+
+/** Provider codes are evidence even in a 200 JSON or SSE error envelope. */
+export function providerFailure(payload: unknown, message = "模型请求失败", status?: number) {
+  const { kind, hint } = diagnosticInfo(payload)
+  const http = httpErrorKind(status ?? 0)
+  // Prefer definitive HTTP statuses over speculative or generic payload labels.
+  if (http === "authentication" || http === "permission" || http === "proxy" || http === "timeout")
+    return modelFailure(http, message + hint, status)
+  const specific = kind === "invalid_request" && http !== "unknown" ? http : kind
+  return modelFailure(specific ?? http, message + hint, status)
+}
+
+export function hasProviderError(payload: unknown) {
+  return !!payload && typeof payload === "object" && "error" in payload && payload.error != null
+}
+
+async function readProviderDiagnostic(response: Response, signal: AbortSignal): Promise<unknown> {
   const mediaType = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase()
   if (mediaType !== "application/json" && !mediaType?.endsWith("+json")) {
     void response.body?.cancel().catch(() => {})
@@ -88,7 +83,7 @@ async function readProviderDiagnostic(response: Response, signal: AbortSignal): 
   try {
     // Preserve the HTTP status even if an error document stalls or is malformed.
     const active = AbortSignal.any([signal, AbortSignal.timeout(1000)])
-    return safeProviderDiagnostic(await readJson(response, active, 16_384))
+    return await readJson(response, active, 16_384)
   } catch { return "" }
 }
 
@@ -102,7 +97,9 @@ export abstract class OpenAITransport implements ModelCatalogAdapter {
 
   listModels(signal: AbortSignal): Promise<Result<DiscoveredModel[]>> {
     return this.request("/models", signal, async (response, active) => {
-      const catalog = modelDirectory.safeParse(await readJson(response, active))
+      const payload = await readJson(response, active)
+      if (hasProviderError(payload)) return providerFailure(payload)
+      const catalog = modelDirectory.safeParse(payload)
       if (!catalog.success) return failure("模型目录格式无效", 422)
       const models = new Map<string, DiscoveredModel>()
       for (const entry of catalog.data.data) {
@@ -116,48 +113,51 @@ export abstract class OpenAITransport implements ModelCatalogAdapter {
 
   protected async request<T>(path: "/chat/completions" | "/responses" | "/models" | "/embeddings", signal: AbortSignal,
     read: (response: Response, signal: AbortSignal) => Promise<Result<T>>, makeBody?: () => string): Promise<Result<T>> {
-    let timeout: AbortSignal | undefined
     let phase: "setup" | "fetch" | "response" = "setup"
     try {
       signal.throwIfAborted()
       if (this.options.timeoutMs !== undefined) {
         if (!Number.isSafeInteger(this.options.timeoutMs) || this.options.timeoutMs < 1 || this.options.timeoutMs > maxTimerMs) {
-          return failure("模型服务超时配置无效")
+          return modelFailure("configuration", "模型服务超时配置无效")
         }
-        timeout = AbortSignal.timeout(this.options.timeoutMs)
-        signal = AbortSignal.any([signal, timeout])
+        signal = AbortSignal.any([signal, AbortSignal.timeout(this.options.timeoutMs)])
       }
+      // Freeze the validated request before an asynchronous credential lookup can yield to the host.
+      const body = makeBody?.()
       let key: string | undefined
       try { key = await waitWithSignal(signal, () => this.options.getApiKey?.(signal)) }
       catch {
         signal.throwIfAborted()
-        return failure("无法读取模型服务凭据")
+        return modelFailure("configuration", "无法读取模型服务凭据")
       }
       signal.throwIfAborted()
       const headers = new Headers(makeBody ? { "Content-Type": "application/json" } : { Accept: "application/json" })
       if (key) headers.set("Authorization", "Bearer " + key)
       const url = new URL(this.options.baseUrl)
       url.pathname = url.pathname.replace(/\/+$/, "") + path
-      const init: RequestInit = makeBody ? { method: "POST", body: makeBody() } : { method: "GET", cache: "no-store" }
+      const init: RequestInit = makeBody ? { method: "POST", body } : { method: "GET", cache: "no-store" }
       phase = "fetch"
       const response = await fetchWithSignal(this.options.fetch ?? globalThis.fetch, url, signal, { ...init, headers })
       phase = "response"
       if (!response.ok) {
         const diagnostic = await readProviderDiagnostic(response, signal)
         signal.throwIfAborted()
-        return failure(`模型服务返回 HTTP ${response.status}（${path}）${diagnostic}`, response.status)
+        return providerFailure(diagnostic, `模型服务返回 HTTP ${response.status}（${path}）`, response.status)
       }
       const result = await read(response, signal)
       signal.throwIfAborted()
-      return result
+      return result.ok || result.errorKind ? result : { ...result, errorKind: "invalid_response" }
     } catch (error) {
-      if (signal.aborted) return failure(timeout?.aborted && signal.reason === timeout.reason ? "模型请求超时" : "模型请求已取消")
-      if (error instanceof ModelResponseError) return failure(error.message)
-      const details = networkDetails(error)
-      if (details) return failure("模型服务网络请求失败：" + details)
-      if (phase === "fetch") return failure("模型服务网络请求失败，请检查网络连接及代理设置")
-      if (phase === "response") return failure("读取模型响应失败，请检查响应格式或网络连接")
-      return failure("无法构造模型请求，请检查服务地址、参数和凭据格式")
+      if (signal.aborted) return abortedRequest(signal)
+      if (error instanceof ModelResponseError && phase !== "fetch")
+        return modelFailure(phase === "setup" ? "invalid_request" : "invalid_response", error.message)
+      const { kind, details } = transportError(error)
+      if (details || kind !== "unknown")
+        return modelFailure(kind, "模型服务网络请求失败" + (details ? "：" + details : ""))
+      if (phase === "fetch") return modelFailure("unknown", "模型服务网络请求失败，请检查网络连接及代理设置")
+      if (phase === "response") return modelFailure(error instanceof SyntaxError || error instanceof z.ZodError ? "invalid_response" : "unknown",
+        "读取模型响应失败，请检查响应格式或网络连接")
+      return modelFailure("configuration", "无法构造模型请求，请检查服务地址、参数和凭据格式")
     }
   }
 }

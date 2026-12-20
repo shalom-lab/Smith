@@ -9,7 +9,7 @@ import type { Grant } from "../src/tools/registry.js"
 
 function check(value: unknown, reason: string): asserts value { if (!value) throw new Error(reason) }
 function binding(generate: LLMAdapter["generate"]): ModelBinding {
-  return { model: { modelName: "test", providerId: "fixture" }, supportsTools: true, adapter: { generate },
+  return { model: { modelId: "test", providerId: "fixture" }, capabilities: { tools: true, vision: false }, adapter: { generate },
     budget: { window: 100_000, reserve: 100, count: data => JSON.stringify(data).length } }
 }
 const done = (content: string) => success<Reply>({ role: "assistant", content })

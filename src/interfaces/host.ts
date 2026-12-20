@@ -20,7 +20,7 @@ export const promptTemplateSchema = promptInputSchema.extend({ id: z.string().mi
 
 /** 用户新建提示词模板时填写的内容。模板 ID 和创建时间由管理器补上。 */
 export type PromptInput = z.input<typeof promptInputSchema>
-/** 已保存的提示词模板，带有 ID，宿主可用它再次打开或编辑同一份模板。 */
+/** 提示词模板的 id 是 templateId，可用来查询、更新或应用模板。 */
 export type PromptTemplate = z.infer<typeof promptTemplateSchema>
 /** 区分系统提示和用户提示，让宿主分别管理两类模板。 */
 export type PromptKind = "system" | "user"

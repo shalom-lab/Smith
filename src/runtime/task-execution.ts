@@ -1,3 +1,4 @@
+import { checkInput, queuedInput, userMessage } from "../model/input.js"
 import { setCheckpoint } from "../session/checkpoint.js"
 import { waitWithSignal } from "../core/abort.js"
 import { describe, failure, success } from "../core/result.js"
@@ -85,15 +86,20 @@ export class TaskExecution {
     let initialModel: ModelBinding | undefined
     const requested = action.kind === "input" ? action.expectedModel : action.kind === "retry" ? undefined : state.expectedModel
     const displayed = this.options.expectedModel
-    const expected = requested && (!displayed || !sameInputRoute(displayed, requested)) ? requested : displayed ?? requested
-    if (expected && !(action.kind === "approval" && !action.approved)) {
+    let expected = requested && (!displayed || !sameInputRoute(displayed, requested)) ? requested : displayed ?? requested
+    if ((action.kind === "input" && typeof action.input !== "string") || (expected && !(action.kind === "approval" && !action.approved))) {
       const checked = await selectModel(this.options, signal, requested)
       if (!checked.ok) return checked
       initialModel = checked.data
+      if (action.kind === "input" && typeof action.input !== "string") expected = bindingRoute(initialModel)
     }
     if (action.kind === "input") {
       if (state.pending || state.approval) return failure("请处理当前待办或停止执行")
-      if (typeof action.input !== "string" || !action.input.trim()) return failure("输入需要非空文本")
+      if (typeof action.input === "string" && !action.input.trim()) return failure("输入需要非空文本", 400)
+      if (initialModel) {
+        const valid = checkInput(action.input, initialModel.capabilities)
+        if (!valid.ok) return valid
+      }
       const ready = await this.prepareNewInput(state, signal)
       if (!ready.ok) return ready
       const capture = this.options.captureToolScope
@@ -107,7 +113,7 @@ export class TaskExecution {
       state.mode = services.mode
       state.taskId = crypto.randomUUID()
       delete state.expectedModel
-      if (!action.receipt) state.history.push({ role: "user", content: action.input })
+      if (!action.receipt) state.history.push(userMessage(action.input))
       state.expanded = []
       state.rounds = 0
       state.denied = []
@@ -157,8 +163,8 @@ export class TaskExecution {
       if (state.approval) return success({ status: "waiting_approval", pending: state.approval })
     }
     if (expected) {
-      const { providerId, modelName, routeKey } = expected
-      state.expectedModel = { providerId, modelName, ...(routeKey !== undefined && { routeKey }) }
+      const { providerId, modelId, routeKey } = expected
+      state.expectedModel = { providerId, modelId, ...(routeKey !== undefined && { routeKey }) }
     } else if (action.kind === "retry") delete state.expectedModel
     state.origin = this.services.origin
     setCheckpoint(state, { kind: "running" })
@@ -167,14 +173,14 @@ export class TaskExecution {
       const receipt = action.receipt
       const claimed = await sessions.inputQueue!.updatePending(sessionId, receipt, async entry => {
         if ((entry.mode ?? "execute") !== services.mode) return failure("排队消息的模式已变更", 409)
-        state.history.push({ role: "user", content: entry.text })
+        state.history.push(userMessage(queuedInput(entry)))
         state.consumedInputIds = [...(state.consumedInputIds ?? []), receipt]
         const saved = await saveSession(services, state)
         return saved.ok ? success(null) : saved
       })
       if (!claimed.ok) return claimed
       if (!claimed.data) return inputWithdrawn
-      state.consumedInputIds = state.consumedInputIds?.filter(id => id !== receipt)
+      state.consumedInputIds = state.consumedInputIds?.filter(inputId => inputId !== receipt)
     }
     this.services.startedTask = state.taskId
     return this.loop(state, signal, initialModel)
@@ -200,9 +206,9 @@ export class TaskExecution {
       const roundSignal = AbortSignal.any([signal, modelWait.signal])
       let round: Awaited<ReturnType<typeof runModelRound>>
       try {
-        const incoming = await applySteering(this.services, state, route)
+        const incoming = await applySteering(this.services, state, route, selection.capabilities)
         if (!incoming.ok) return incoming
-        if (!selection.supportsTools) emitRuntime(services, "model_capabilities", "当前模型支持对话，工具调用不可用")
+        if (!selection.capabilities.tools) emitRuntime(services, "model_capabilities", "当前模型支持对话，工具调用不可用")
         const request = await waitWithSignal(signal, () => modelContext(this.options, state, visible, selection, signal))
         if (!request.ok) return request
         round = await runModelRound(services, state, selection, request.data, state.expectedModel ?? this.options.expectedModel, roundSignal)

@@ -1,3 +1,4 @@
+import { omitImages } from "./input.js"
 import { failure, success } from "../core/result.js"
 import { startsTurn } from "./adapter.js"
 import { buildContext } from "./context.js"
@@ -42,7 +43,7 @@ export function createSummarizingContextBuilder(summarize: HistorySummarizer) {
     const omitted: Message[] = []
     for (let turn = 0; turn < starts.length - kept && turn + 1 < starts.length; turn++) {
       const rows = history.slice(starts[turn], starts[turn + 1]).filter(row => row.role !== "system")
-      if (completeTurn(rows)) for (const row of rows) omitted.push(forContinuationScope(row))
+      if (completeTurn(rows)) for (const row of rows) omitted.push(omitImages(forContinuationScope(row)))
     }
     if (!omitted.length) return baseline
 

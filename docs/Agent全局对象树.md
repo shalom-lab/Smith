@@ -1,5 +1,7 @@
 # Smith Agent 全局对象树
 
+[打开 Excalidraw 架构总图、模块分图与标识速查](blueprints/README.md)
+
 想先判断哪些对象必选、哪些能省略，或对照不同产品的组合方式，见[宿主装配指南](宿主装配指南.md)。
 
 从网页端发一条消息，最短的阅读路线是 `openWebHost → Smith.open → AgentRuntime → TaskExecution`。往下有两条主要调用链：问模型时走 `LLMAdapter`，执行注册工具时走 `ScopedTools`。能跨调用保留的进度在 `Session` 里。
@@ -69,7 +71,7 @@
 【内核侧】模型选择与调用
 ├─ ModelBinding                   把本轮使用的模型和接入能力放在一起
 │  ├─ model                       服务商、模型名及生成参数
-│  ├─ supportsTools               能否接收工具定义和工具回复
+│  ├─ capabilities.tools               能否接收工具定义和工具回复
 │  ├─ budget.count(request)        估算请求大小，结合窗口和输出预留选取历史
 │  └─ adapter: LLMAdapter          generate()，可选 continuationScope()
 ├─ modelContext()                 组合提示词、历史、上下文片段和可用工具
@@ -89,8 +91,10 @@
 
 ```text
 【内核侧】宿主装工具
+├─ defineTool()                              定义参数、结果、普通执行或条件写入
 ├─ ToolRegistry
-│  ├─ register(handler) / registerGuarded(...)  装普通实现或支持预览的实现
+│  ├─ register(definition)                     安装单个工具，兼容位置参数和 registerGuarded
+│  ├─ registerGroup({ category, tools })        原子安装本地工具组，返回本次安装的卸载句柄
 │  ├─ registerBuiltinGroup() / registerCatalog() 成组安装内置工具或外部目录
 │  ├─ list() / describe() / unregister()        查目录、看详情、卸载
 │  └─ scope(grants, policy)                     产出 ScopedTools
@@ -200,7 +204,10 @@
 
 【内核侧】配置与预设
 ├─ ConfigManager.get() / set() / remove()         通用配置
-├─ ProviderManager.test() / saveAfterTest()       测试连接、保存服务商配置
+├─ ProviderManager.list() / get(providerId) / remove(providerId, options?)     查询和删除服务商配置
+│  ├─ test() / save() / importExisting()          测试、按变更保存、离线导入
+│  ├─ discoverModels()                            查询远端候选模型，不写入目录
+│  ├─ bind()                                      按连接与模型 ID 生成运行时绑定
 │  └─ setDefault() / getDefault()                 管理默认模型选择
 └─ PromptManager.create() / update() / setDefault()  管理提示词模板
 ```

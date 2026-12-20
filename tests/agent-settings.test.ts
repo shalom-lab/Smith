@@ -90,14 +90,14 @@ test("configured roles use the selected parent model, respect live revocation an
   const profile = { name: "review", systemPrompt: "Inspect", maxModelRequests: 2, readWorkspace: true }
   assert.equal(team.save({ ...profile, maxModelRequests: 0 }).ok, false)
   assert.ok(team.save(profile).ok)
-  const route = { providerId: "local", modelName: "pinned" }
+  const route = { providerId: "local", modelId: "pinned" }
   const smith = new Smith({
     currentModel: () => { throw Error("unexpected fallback") },
     sessionModels: {
       directory: { getModel: async () => success(route) },
-      resolve: () => success({ model: route, supportsTools: true, budget: { count: () => 1, window: 2000, reserve: 100 },
+      resolve: () => success({ model: route, capabilities: { tools: true, vision: false }, budget: { count: () => 1, window: 2000, reserve: 100 },
         adapter: { async generate(request) {
-          assert.equal(request.model?.modelName, "pinned")
+          assert.equal(request.model?.modelId, "pinned")
           assert.ok(request.messages[0].role === "system" && request.messages[0].content === "Inspect")
           assert.equal(request.tools.some(tool => tool.name === "spawn_agent" || tool.name === "ask_user"), false)
           return success({ role: "assistant" as const, content: "report" })

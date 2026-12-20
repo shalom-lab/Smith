@@ -113,18 +113,18 @@ assert(!(await askRuntime().resume("ask1", [{ questionId: "city", text: "上海"
 assert((await askRuntime().run("开始下一项")).ok, "停止后同会话可发起新执行")
 
 const plain: ModelBinding = {
-  model: { providerId: "b", modelName: "text" }, supportsTools: false, budget,
+  model: { providerId: "b", modelId: "text" }, capabilities: { tools: false, vision: false }, budget,
   adapter: { async generate(request) {
-    assert(request.model?.modelName === "text" && request.tools.length === 0, "切换使用 B 的配置和能力")
+    assert(request.model?.modelId === "text" && request.tools.length === 0, "切换使用 B 的配置和能力")
     assert(request.messages.every(m => m.role !== "tool") && JSON.stringify(request.messages).includes("工具完成"),
       "纯文本模型应能继续阅读先前结果")
     return done()
   } }
 }
 let binding: ModelBinding = {
-  model: { providerId: "a", modelName: "tool" }, supportsTools: true, budget,
+  model: { providerId: "a", modelId: "tool" }, capabilities: { tools: true, vision: false }, budget,
   adapter: { async generate(request) {
-    assert(request.model?.modelName === "tool" && request.tools.some(t => t.name === "read"), "A 应能看见工具")
+    assert(request.model?.modelId === "tool" && request.tools.some(t => t.name === "read"), "A 应能看见工具")
     binding = plain
     return call("read1", "read", {})
   } }
@@ -139,7 +139,7 @@ const switches = new AgentRuntime({ currentModel: () => binding, systemPrompt: "
 assert((await switches.run("读文件")).ok && Number(reads) === 1, "切换模型不应中断已发起的工具调用")
 binding = { ...plain, adapter: { async generate() { return call("bad", "read", {}) } } }
 assert(!(await switches.run("再读一次")).ok && Number(reads) === 1, "纯对话模型生成的调用必须拦截")
-binding = { ...plain, supportsTools: true, adapter: { async generate() {
+binding = { ...plain, capabilities: { tools: true, vision: false }, adapter: { async generate() {
   return success({ role: "assistant", content: "", stopReason: "length", calls: [{ name: "read", id: "cut", args: {} }] })
 } } }
 assert(!(await switches.run("再读")).ok && Number(reads) === 1, "截断的模型回复不可触发工具")

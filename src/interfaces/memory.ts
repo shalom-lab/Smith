@@ -4,6 +4,7 @@ import type { SessionResource } from "./session.js"
 
 export const memoryScopeSchema = z.enum(["session", "project", "user"])
 export type MemoryScope = z.infer<typeof memoryScopeSchema>
+/** scope 决定 id 对应 sessionId、projectId 或 userId。 */
 export interface MemoryOwner { readonly scope: MemoryScope; readonly id: string }
 export interface MemorySnapshot { revision: string; items: MemoryEntry[] }
 const key = z.string().trim().min(1).max(80)

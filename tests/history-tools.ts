@@ -162,7 +162,7 @@ test("an executing Smith agent can retrieve an archived message outside its curr
   value(registerHistoryTools(registry, new SessionHistoryReader(sessions)))
   let requests = 0
   const smith = new Smith({ sessions, registry, currentModel: () => ({
-    model: { providerId: "test", modelName: "test" }, supportsTools: true,
+    model: { providerId: "test", modelId: "test" }, capabilities: { tools: true, vision: false },
     budget: { window: 8000, reserve: 1000, monotonic: true, count: req => JSON.stringify(req).length },
     adapter: { async generate(request) {
       assert.ok(!request.messages.some(message => message.role === "user" && message.content === old))
